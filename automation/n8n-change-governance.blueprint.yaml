@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT
+# Sanitized n8n Workflow Blueprint — CHG-01 Enterprise Change Governance Intake
+# Safety defaults: active=false, outbound HTTP egress nodes disabled=true, REPLACE_ME_* placeholders only.
+
+name: CHG-01 Enterprise Change Governance Intake (Template)
+active: false
+settings:
+  executionOrder: v1
+  errorWorkflow: REPLACE_ME_ERROR_ROUTER_WORKFLOW_ID
+meta:
+  errorRouterRequired: true
+  templateOrigin: "100% synthetic sanitized blueprint — replace REPLACE_ME_* placeholders and enable egress nodes only after human review"
+
+nodes:
+  - id: node-webhook-intake
+    name: Webhook Change Request Intake
+    type: n8n-nodes-base.webhook
+    typeVersion: 2
+    position: [160, 240]
+    parameters:
+      httpMethod: POST
+      path: change-governance-intake
+      responseMode: responseNode
+
+  - id: node-hmac-sod-dmn
+    name: Verify HMAC, SoD and DMN-01 Risk
+    type: n8n-nodes-base.code
+    typeVersion: 2
+    position: [420, 240]
+    parameters:
+      jsCode: |
+        // Reference logic implemented & unit-tested in automation/webhook-handler.mjs:
+        // 1. Verify X-Signature-256 with crypto.timingSafeEqual against $env.REPLACE_ME_WEBHOOK_SECRET
+        // 2. Enforce JSON Schema (automation/schemas/change-request.schema.json) & SoD (requester_id !== approver_id)
+        // 3. Evaluate DMN-01 Change Risk fail-closed (default: CRITICAL / CAB_DUAL_APPROVAL)
+        throw new Error('REPLACE_ME_IMPLEMENT_HMAC_SOD_DMN_BEFORE_ACTIVATION');
+
+  - id: node-route-gate
+    name: Route by DMN-01 Approval Gate
+    type: n8n-nodes-base.if
+    typeVersion: 1
+    position: [680, 240]
+    parameters:
+      conditions:
+        string:
+          - value1: "={{ $json.decision.approval_gate }}"
+            operation: equals
+            value2: AUTO_STANDARD
+
+  - id: node-jira-ticket
+    name: Create Auditable Jira Change Ticket (Disabled in Template)
+    type: n8n-nodes-base.httpRequest
+    typeVersion: 4
+    disabled: true
+    position: [940, 160]
+    parameters:
+      method: POST
+      url: "https://REPLACE_ME_JIRA_BASE_URL/rest/api/3/issue"
+      authentication: genericCredentialType
+      genericAuthType: httpHeaderAuth
+      sendBody: true
+      jsonBody: "={{ { fields: { project: { key: 'REPLACE_ME_JIRA_PROJECT' }, summary: $json.summary } } }}"
+
+  - id: node-cab-notify
+    name: Notify CAB Review Channel (Disabled in Template)
+    type: n8n-nodes-base.httpRequest
+    typeVersion: 4
+    disabled: true
+    position: [940, 340]
+    parameters:
+      method: POST
+      url: "https://REPLACE_ME_CHAT_WEBHOOK_HOST/services/REPLACE_ME_CHANNEL"
+      sendBody: true
+      jsonBody: "={{ { text: 'CAB review required for ' + $json.change_id + ' (' + $json.decision.dmn_rule + ')' } }}"
+
+  - id: node-respond
+    name: Respond Governance Receipt
+    type: n8n-nodes-base.respondToWebhook
+    typeVersion: 1
+    position: [1200, 240]
+    parameters:
+      respondWith: json
+      responseBody: "={{ { status: 'recorded', change_id: $json.change_id, dmn_rule: $json.decision.dmn_rule } }}"
+
+connections:
+  Webhook Change Request Intake:
+    main:
+      - - node: Verify HMAC, SoD and DMN-01 Risk
+          type: main
+          index: 0
+  Verify HMAC, SoD and DMN-01 Risk:
+    main:
+      - - node: Route by DMN-01 Approval Gate
+          type: main
+          index: 0
+  Route by DMN-01 Approval Gate:
+    main:
+      - - node: Create Auditable Jira Change Ticket (Disabled in Template)
+          type: main
+          index: 0
+      - - node: Notify CAB Review Channel (Disabled in Template)
+          type: main
+          index: 0
+  Create Auditable Jira Change Ticket (Disabled in Template):
+    main:
+      - - node: Respond Governance Receipt
+          type: main
+          index: 0
+  Notify CAB Review Channel (Disabled in Template):
+    main:
+      - - node: Respond Governance Receipt
+          type: main
+          index: 0

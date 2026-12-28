@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/enterprise-bpm-grc-studio/schemas/change-request.schema.json",
+  "title": "Enterprise Change Request",
+  "description": "Synthetic schema for CHG-01 change intake and DMN-01 risk evaluation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "change_id",
+    "requester_id",
+    "change_scope",
+    "touches_regulated_data",
+    "has_automated_rollback",
+    "service_tier",
+    "summary"
+  ],
+  "properties": {
+    "change_id": {
+      "type": "string",
+      "pattern": "^CHG-[0-9]{4}-[0-9]{4}$",
+      "description": "Unique synthetic change ticket identifier (e.g. CHG-2026-1001)."
+    },
+    "requester_id": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9._-]+$"
+    },
+    "approver_id": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9._-]+$"
+    },
+    "change_scope": {
+      "type": "string",
+      "enum": [
+        "iam_security_policy",
+        "database_schema",
+        "application_code",
+        "workflow_automation",
+        "standard_config",
+        "documentation"
+      ]
+    },
+    "touches_regulated_data": {
+      "type": "boolean"
+    },
+    "has_automated_rollback": {
+      "type": "boolean"
+    },
+    "service_tier": {
+      "type": "string",
+      "enum": [
+        "tier-1",
+        "tier-2",
+        "tier-3"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 240
+    }
+  }
+}

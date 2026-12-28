@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Decision: DMN-02 · Enterprise Incident Severity & SLA Routing (OMG DMN 1.5)
+  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+-->
+<definitions
+  xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+  xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
+  xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/"
+  xmlns:di="https://www.omg.org/spec/DMN/20180521/DI/"
+  id="Defs_DMN_02_IncidentSeverity"
+  name="DMN-02 Enterprise Incident Severity Routing"
+  namespace="https://example.org/enterprise-bpm-grc-studio/dmn/dmn-02">
+
+  <inputData id="Input_SecExposure" name="security_or_data_exposure"/>
+  <inputData id="Input_Tier1Outage" name="service_outage_tier1"/>
+  <inputData id="Input_Recurrence7d" name="recurrence_7d"/>
+  <knowledgeSource id="KS_IncidentPolicy" name="Enterprise ITSM Incident &amp; SLA Policy"/>
+
+  <decision id="Decision_IncidentSeverity" name="Incident Severity and SLA Routing">
+    <informationRequirement id="IR_IS_1"><requiredInput href="#Input_SecExposure"/></informationRequirement>
+    <informationRequirement id="IR_IS_2"><requiredInput href="#Input_Tier1Outage"/></informationRequirement>
+    <informationRequirement id="IR_IS_3"><requiredInput href="#Input_Recurrence7d"/></informationRequirement>
+    <authorityRequirement id="AR_IS_1"><requiredAuthority href="#KS_IncidentPolicy"/></authorityRequirement>
+
+    <decisionTable id="Table_DMN_02_IncidentSeverity" hitPolicy="PRIORITY">
+      <input id="In_SecExp" label="Security or Data Exposure">
+        <inputExpression id="InExpr_SecExp" typeRef="boolean"><text>security_or_data_exposure</text></inputExpression>
+      </input>
+      <input id="In_Outage" label="Tier-1 Service Outage">
+        <inputExpression id="InExpr_Outage" typeRef="boolean"><text>service_outage_tier1</text></inputExpression>
+      </input>
+      <input id="In_Rec7d" label="Occurrences in 7 Days">
+        <inputExpression id="InExpr_Rec7d" typeRef="number"><text>recurrence_7d</text></inputExpression>
+      </input>
+
+      <output id="Out_Sev" label="Severity" name="severity" typeRef="string">
+        <outputValues id="OV_Sev"><text>"SEV-1","SEV-2","SEV-3"</text></outputValues>
+        <defaultOutputEntry id="Def_Sev"><text>"SEV-1"</text></defaultOutputEntry>
+      </output>
+      <output id="Out_Sla" label="Response SLA" name="response_sla" typeRef="string">
+        <outputValues id="OV_Sla"><text>"15m_SECURITY_COMMANDER","2h_ONCALL_SRE","1BD_QUEUE"</text></outputValues>
+        <defaultOutputEntry id="Def_Sla"><text>"15m_SECURITY_COMMANDER"</text></defaultOutputEntry>
+      </output>
+      <output id="Out_Pir" label="PIR Requirement" name="pir_requirement" typeRef="string">
+        <outputValues id="OV_Pir"><text>"MANDATORY_PIR_AND_RCM_UPDATE","MANDATORY_PIR_AND_TEST","LOG_AND_TREND"</text></outputValues>
+        <defaultOutputEntry id="Def_Pir"><text>"MANDATORY_PIR_AND_RCM_UPDATE"</text></defaultOutputEntry>
+      </output>
+
+      <rule id="INC_R1">
+        <description>Security or regulated data exposure triggers SEV-1</description>
+        <inputEntry id="IR1_I1"><text>true</text></inputEntry>
+        <inputEntry id="IR1_I2"><text>-</text></inputEntry>
+        <inputEntry id="IR1_I3"><text>-</text></inputEntry>
+        <outputEntry id="IR1_O1"><text>"SEV-1"</text></outputEntry>
+        <outputEntry id="IR1_O2"><text>"15m_SECURITY_COMMANDER"</text></outputEntry>
+        <outputEntry id="IR1_O3"><text>"MANDATORY_PIR_AND_RCM_UPDATE"</text></outputEntry>
+      </rule>
+
+      <rule id="INC_R2">
+        <description>Tier-1 outage without security exposure triggers SEV-2</description>
+        <inputEntry id="IR2_I1"><text>false</text></inputEntry>
+        <inputEntry id="IR2_I2"><text>true</text></inputEntry>
+        <inputEntry id="IR2_I3"><text>-</text></inputEntry>
+        <outputEntry id="IR2_O1"><text>"SEV-2"</text></outputEntry>
+        <outputEntry id="IR2_O2"><text>"2h_ONCALL_SRE"</text></outputEntry>
+        <outputEntry id="IR2_O3"><text>"MANDATORY_PIR_AND_TEST"</text></outputEntry>
+      </rule>
+
+      <rule id="INC_R3">
+        <description>Recurring minor failures (&gt;= 3 in 7 days) escalate to SEV-2</description>
+        <inputEntry id="IR3_I1"><text>false</text></inputEntry>
+        <inputEntry id="IR3_I2"><text>false</text></inputEntry>
+        <inputEntry id="IR3_I3"><text>&gt;= 3</text></inputEntry>
+        <outputEntry id="IR3_O1"><text>"SEV-2"</text></outputEntry>
+        <outputEntry id="IR3_O2"><text>"2h_ONCALL_SRE"</text></outputEntry>
+        <outputEntry id="IR3_O3"><text>"MANDATORY_PIR_AND_TEST"</text></outputEntry>
+      </rule>
+
+      <rule id="INC_R4">
+        <description>Isolated non-blocking defect (1-2 occurrences in 7 days) routes to SEV-3</description>
+        <inputEntry id="IR4_I1"><text>false</text></inputEntry>
+        <inputEntry id="IR4_I2"><text>false</text></inputEntry>
+        <inputEntry id="IR4_I3"><text>[1..2]</text></inputEntry>
+        <outputEntry id="IR4_O1"><text>"SEV-3"</text></outputEntry>
+        <outputEntry id="IR4_O2"><text>"1BD_QUEUE"</text></outputEntry>
+        <outputEntry id="IR4_O3"><text>"LOG_AND_TREND"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

@@ -1,0 +1,28 @@
+{
+  "name": "enterprise-bpm-grc-studio",
+  "version": "1.0.0",
+  "description": "Zero-dependency OMG BPMN 2.0.2, DMN 1.5, GRC Risk & Control Matrix, fail-closed webhook automation, and process mining reference studio.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "validate": "node tools/validate-models.mjs --json",
+    "mine": "node automation/event-log-miner.mjs --in automation/sample-event-log.json --json",
+    "test": "node --test tests/governance.test.mjs",
+    "ci": "npm run validate && npm run mine && npm test"
+  },
+  "keywords": [
+    "bpm",
+    "bpmn",
+    "dmn",
+    "grc",
+    "process-mining",
+    "change-management",
+    "incident-management",
+    "automation"
+  ],
+  "author": "Nacira Brizuela"
+}

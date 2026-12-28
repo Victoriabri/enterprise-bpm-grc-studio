@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Model: INC-01 · Enterprise Incident Triage, SLA Escalation & Post-Incident Review (OMG BPMN 2.0.2 + DI)
+  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+-->
+<bpmn:definitions
+  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  id="Defs_INC_01"
+  targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01">
+
+  <bpmn:collaboration id="Collab_INC_01" name="INC-01 Incident Triage &amp; SLA Escalation">
+    <bpmn:participant id="Pool_Monitoring_02" name="Alerting &amp; ITSM Intake (Black-Box)"/>
+    <bpmn:participant id="Pool_SRE_02" name="SRE &amp; Security Incident Response" processRef="Process_SRE_02"/>
+
+    <bpmn:messageFlow id="MF_INC_Alert" name="Structured Incident Alert" sourceRef="Pool_Monitoring_02" targetRef="Start_Alert_02"/>
+    <bpmn:messageFlow id="MF_INC_Update" name="Stakeholder SLA Status Update" sourceRef="Task_SendSlaUpdate_02" targetRef="Pool_Monitoring_02"/>
+  </bpmn:collaboration>
+
+  <bpmn:process id="Process_SRE_02" name="SRE Incident Triage &amp; Remediation" isExecutable="false">
+    <bpmn:laneSet id="LaneSet_SRE_02">
+      <bpmn:lane id="Lane_Triage_02" name="Automated Classification (DMN-02)">
+        <bpmn:flowNodeRef>Start_Alert_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_EvalDMN02_02</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_Response_02" name="Incident Commander &amp; On-Call SRE">
+        <bpmn:flowNodeRef>GW_SevRoute_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_Sev1Containment_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Sub_RootCauseFix_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Boundary_SecEscalation_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Boundary_SlaUpdate_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_SendSlaUpdate_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_SlaUpdateSent_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_LogMinorSev3_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_Sev3Closed_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_MergePIR_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_PublishPIR_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_IncidentResolved_02</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+
+    <bpmn:startEvent id="Start_Alert_02" name="Incident alert received">
+      <bpmn:messageEventDefinition id="MsgDef_IncStart_02"/>
+    </bpmn:startEvent>
+    <bpmn:businessRuleTask id="Task_EvalDMN02_02" name="Evaluate incident severity &amp; SLA (DMN-02)"/>
+    <bpmn:exclusiveGateway id="GW_SevRoute_02" name="Assigned severity?" default="SF_I_DefaultSev1"/>
+
+    <bpmn:userTask id="Task_Sev1Containment_02" name="Execute SEV-1 containment &amp; Security Commander handoff"/>
+
+    <bpmn:subProcess id="Sub_RootCauseFix_02" name="Root-Cause Trace &amp; Verified Remediation">
+      <bpmn:startEvent id="Start_SubRC_02" name="Investigation started"/>
+      <bpmn:task id="Task_TraceRC_02" name="Collect read-only telemetry &amp; 5 Whys trace"/>
+      <bpmn:exclusiveGateway id="GW_SecExposure_02" name="Security or data exposure found?" default="SF_RC_DefaultEsc"/>
+      <bpmn:endEvent id="End_RC_EscThrow_02" name="Escalate to SEV-1">
+        <bpmn:escalationEventDefinition id="EscDef_RCThrow_02"/>
+      </bpmn:endEvent>
+      <bpmn:task id="Task_ApplyFix_02" name="Apply minimal fix &amp; regression test"/>
+      <bpmn:endEvent id="End_SubRC_02" name="Remediation verified"/>
+
+      <bpmn:sequenceFlow id="SF_RC01" sourceRef="Start_SubRC_02" targetRef="Task_TraceRC_02"/>
+      <bpmn:sequenceFlow id="SF_RC02" sourceRef="Task_TraceRC_02" targetRef="GW_SecExposure_02"/>
+      <bpmn:sequenceFlow id="SF_RC_DefaultEsc" name="default · security impact" sourceRef="GW_SecExposure_02" targetRef="End_RC_EscThrow_02"/>
+      <bpmn:sequenceFlow id="SF_RC_Safe" name="no security impact" sourceRef="GW_SecExposure_02" targetRef="Task_ApplyFix_02">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">security_exposure_detected == false</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="SF_RC03" sourceRef="Task_ApplyFix_02" targetRef="End_SubRC_02"/>
+    </bpmn:subProcess>
+
+    <bpmn:boundaryEvent id="Boundary_SecEscalation_02" name="Security impact discovered" attachedToRef="Sub_RootCauseFix_02" cancelActivity="true">
+      <bpmn:escalationEventDefinition id="EscDef_Catch_02"/>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="Boundary_SlaUpdate_02" name="Every 30m SLA update" attachedToRef="Sub_RootCauseFix_02" cancelActivity="false">
+      <bpmn:timerEventDefinition id="TimerDef_SlaUpd_02"/>
+    </bpmn:boundaryEvent>
+    <bpmn:sendTask id="Task_SendSlaUpdate_02" name="Publish non-interrupting SLA update"/>
+    <bpmn:endEvent id="End_SlaUpdateSent_02" name="SLA update published"/>
+
+    <bpmn:task id="Task_LogMinorSev3_02" name="Log SEV-3 minor incident &amp; monitor 7d threshold"/>
+    <bpmn:endEvent id="End_Sev3Closed_02" name="SEV-3 logged"/>
+
+    <bpmn:exclusiveGateway id="GW_MergePIR_02" name="Proceed to Post-Incident Review"/>
+    <bpmn:userTask id="Task_PublishPIR_02" name="Publish blameless PIR &amp; update RCM controls"/>
+    <bpmn:endEvent id="End_IncidentResolved_02" name="Incident resolved &amp; RCM updated"/>
+
+    <bpmn:sequenceFlow id="SF_I01" sourceRef="Start_Alert_02" targetRef="Task_EvalDMN02_02"/>
+    <bpmn:sequenceFlow id="SF_I02" sourceRef="Task_EvalDMN02_02" targetRef="GW_SevRoute_02"/>
+    <bpmn:sequenceFlow id="SF_I_DefaultSev1" name="default · SEV-1 (fail-closed)" sourceRef="GW_SevRoute_02" targetRef="Task_Sev1Containment_02"/>
+    <bpmn:sequenceFlow id="SF_I_Sev2" name="SEV-2 service degradation" sourceRef="GW_SevRoute_02" targetRef="Sub_RootCauseFix_02">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">severity == "SEV-2"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_I_Sev3" name="SEV-3 minor (&lt; 3 in 7d)" sourceRef="GW_SevRoute_02" targetRef="Task_LogMinorSev3_02">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">severity == "SEV-3"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_I03" sourceRef="Boundary_SecEscalation_02" targetRef="Task_Sev1Containment_02"/>
+    <bpmn:sequenceFlow id="SF_I04" sourceRef="Boundary_SlaUpdate_02" targetRef="Task_SendSlaUpdate_02"/>
+    <bpmn:sequenceFlow id="SF_I05" sourceRef="Task_SendSlaUpdate_02" targetRef="End_SlaUpdateSent_02"/>
+    <bpmn:sequenceFlow id="SF_I06" sourceRef="Task_Sev1Containment_02" targetRef="GW_MergePIR_02"/>
+    <bpmn:sequenceFlow id="SF_I07" sourceRef="Sub_RootCauseFix_02" targetRef="GW_MergePIR_02"/>
+    <bpmn:sequenceFlow id="SF_I08" sourceRef="Task_LogMinorSev3_02" targetRef="End_Sev3Closed_02"/>
+    <bpmn:sequenceFlow id="SF_I09" sourceRef="GW_MergePIR_02" targetRef="Task_PublishPIR_02"/>
+    <bpmn:sequenceFlow id="SF_I10" sourceRef="Task_PublishPIR_02" targetRef="End_IncidentResolved_02"/>
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="Diagram_INC_01">
+    <bpmndi:BPMNPlane id="Plane_INC_01" bpmnElement="Collab_INC_01">
+      <bpmndi:BPMNShape id="Shape_Pool_Monitoring_02" bpmnElement="Pool_Monitoring_02" isHorizontal="true"><dc:Bounds x="60" y="50" width="1540" height="90"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pool_SRE_02" bpmnElement="Pool_SRE_02" isHorizontal="true"><dc:Bounds x="60" y="190" width="1540" height="640"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Lane_Triage_02" bpmnElement="Lane_Triage_02" isHorizontal="true"><dc:Bounds x="90" y="190" width="1510" height="120"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Lane_Response_02" bpmnElement="Lane_Response_02" isHorizontal="true"><dc:Bounds x="90" y="310" width="1510" height="520"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Sub_RootCauseFix_02" bpmnElement="Sub_RootCauseFix_02" isExpanded="true"><dc:Bounds x="440" y="440" width="660" height="185"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_Alert_02" bpmnElement="Start_Alert_02"><dc:Bounds x="140" y="232" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_EvalDMN02_02" bpmnElement="Task_EvalDMN02_02"><dc:Bounds x="230" y="210" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_SevRoute_02" bpmnElement="GW_SevRoute_02" isMarkerVisible="true"><dc:Bounds x="290" y="495" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_Sev1Containment_02" bpmnElement="Task_Sev1Containment_02"><dc:Bounds x="500" y="330" width="200" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_SubRC_02" bpmnElement="Start_SubRC_02"><dc:Bounds x="462" y="482" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_TraceRC_02" bpmnElement="Task_TraceRC_02"><dc:Bounds x="530" y="468" width="140" height="64"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_SecExposure_02" bpmnElement="GW_SecExposure_02" isMarkerVisible="true"><dc:Bounds x="705" y="475" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_ApplyFix_02" bpmnElement="Task_ApplyFix_02"><dc:Bounds x="815" y="468" width="140" height="64"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_SubRC_02" bpmnElement="End_SubRC_02"><dc:Bounds x="1015" y="482" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_RC_EscThrow_02" bpmnElement="End_RC_EscThrow_02"><dc:Bounds x="712" y="566" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_SecEscalation_02" bpmnElement="Boundary_SecEscalation_02"><dc:Bounds x="582" y="422" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_SlaUpdate_02" bpmnElement="Boundary_SlaUpdate_02"><dc:Bounds x="752" y="607" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_LogMinorSev3_02" bpmnElement="Task_LogMinorSev3_02"><dc:Bounds x="440" y="700" width="190" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_Sev3Closed_02" bpmnElement="End_Sev3Closed_02"><dc:Bounds x="670" y="722" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_SendSlaUpdate_02" bpmnElement="Task_SendSlaUpdate_02"><dc:Bounds x="820" y="690" width="180" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_SlaUpdateSent_02" bpmnElement="End_SlaUpdateSent_02"><dc:Bounds x="1045" y="712" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_MergePIR_02" bpmnElement="GW_MergePIR_02" isMarkerVisible="true"><dc:Bounds x="1160" y="495" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_PublishPIR_02" bpmnElement="Task_PublishPIR_02"><dc:Bounds x="1260" y="480" width="180" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_IncidentResolved_02" bpmnElement="End_IncidentResolved_02"><dc:Bounds x="1490" y="502" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_MF_INC_Alert" bpmnElement="MF_INC_Alert">
+        <di:waypoint x="158" y="140"/>
+        <di:waypoint x="158" y="232"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_INC_Update" bpmnElement="MF_INC_Update">
+        <di:waypoint x="910" y="770"/>
+        <di:waypoint x="910" y="805"/>
+        <di:waypoint x="1565" y="805"/>
+        <di:waypoint x="1565" y="140"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I01" bpmnElement="SF_I01">
+        <di:waypoint x="176" y="250"/>
+        <di:waypoint x="230" y="250"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I02" bpmnElement="SF_I02">
+        <di:waypoint x="315" y="290"/>
+        <di:waypoint x="315" y="495"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I_DefaultSev1" bpmnElement="SF_I_DefaultSev1">
+        <di:waypoint x="340" y="505"/>
+        <di:waypoint x="385" y="505"/>
+        <di:waypoint x="385" y="370"/>
+        <di:waypoint x="500" y="370"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I_Sev2" bpmnElement="SF_I_Sev2">
+        <di:waypoint x="340" y="520"/>
+        <di:waypoint x="440" y="520"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I_Sev3" bpmnElement="SF_I_Sev3">
+        <di:waypoint x="315" y="545"/>
+        <di:waypoint x="315" y="740"/>
+        <di:waypoint x="440" y="740"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I03" bpmnElement="SF_I03">
+        <di:waypoint x="600" y="422"/>
+        <di:waypoint x="600" y="410"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I04" bpmnElement="SF_I04">
+        <di:waypoint x="770" y="643"/>
+        <di:waypoint x="770" y="730"/>
+        <di:waypoint x="820" y="730"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I05" bpmnElement="SF_I05">
+        <di:waypoint x="1000" y="730"/>
+        <di:waypoint x="1045" y="730"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I06" bpmnElement="SF_I06">
+        <di:waypoint x="700" y="370"/>
+        <di:waypoint x="1185" y="370"/>
+        <di:waypoint x="1185" y="495"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I07" bpmnElement="SF_I07">
+        <di:waypoint x="1100" y="520"/>
+        <di:waypoint x="1160" y="520"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I08" bpmnElement="SF_I08">
+        <di:waypoint x="630" y="740"/>
+        <di:waypoint x="670" y="740"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I09" bpmnElement="SF_I09">
+        <di:waypoint x="1210" y="520"/>
+        <di:waypoint x="1260" y="520"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I10" bpmnElement="SF_I10">
+        <di:waypoint x="1440" y="520"/>
+        <di:waypoint x="1490" y="520"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_RC01" bpmnElement="SF_RC01">
+        <di:waypoint x="498" y="500"/>
+        <di:waypoint x="530" y="500"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_RC02" bpmnElement="SF_RC02">
+        <di:waypoint x="670" y="500"/>
+        <di:waypoint x="705" y="500"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_RC_DefaultEsc" bpmnElement="SF_RC_DefaultEsc">
+        <di:waypoint x="730" y="525"/>
+        <di:waypoint x="730" y="566"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_RC_Safe" bpmnElement="SF_RC_Safe">
+        <di:waypoint x="755" y="500"/>
+        <di:waypoint x="815" y="500"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_RC03" bpmnElement="SF_RC03">
+        <di:waypoint x="955" y="500"/>
+        <di:waypoint x="1015" y="500"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
