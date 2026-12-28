@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Decision: DMN-01 · Enterprise Change Risk & Approval Matrix (OMG DMN 1.5)
+  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+-->
+<definitions
+  xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+  xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
+  xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/"
+  xmlns:di="https://www.omg.org/spec/DMN/20180521/DI/"
+  id="Defs_DMN_01_ChangeRisk"
+  name="DMN-01 Enterprise Change Risk and Approval Matrix"
+  namespace="https://example.org/enterprise-bpm-grc-studio/dmn/dmn-01">
+
+  <inputData id="Input_ChangeScope" name="change_scope"/>
+  <inputData id="Input_RegulatedData" name="touches_regulated_data"/>
+  <inputData id="Input_AutoRollback" name="has_automated_rollback"/>
+  <inputData id="Input_ServiceTier" name="service_tier"/>
+  <knowledgeSource id="KS_ChangePolicy" name="Enterprise Change Governance Policy &amp; RCM-01..06"/>
+
+  <decision id="Decision_ChangeRiskMatrix" name="Change Risk and Approval Gate">
+    <informationRequirement id="IR_CR_1"><requiredInput href="#Input_ChangeScope"/></informationRequirement>
+    <informationRequirement id="IR_CR_2"><requiredInput href="#Input_RegulatedData"/></informationRequirement>
+    <informationRequirement id="IR_CR_3"><requiredInput href="#Input_AutoRollback"/></informationRequirement>
+    <informationRequirement id="IR_CR_4"><requiredInput href="#Input_ServiceTier"/></informationRequirement>
+    <authorityRequirement id="AR_CR_1"><requiredAuthority href="#KS_ChangePolicy"/></authorityRequirement>
+
+    <decisionTable id="Table_DMN_01_ChangeRisk" hitPolicy="FIRST">
+      <input id="In_Scope" label="Change Scope">
+        <inputExpression id="InExpr_Scope" typeRef="string"><text>change_scope</text></inputExpression>
+      </input>
+      <input id="In_RegData" label="Touches Regulated Data">
+        <inputExpression id="InExpr_RegData" typeRef="boolean"><text>touches_regulated_data</text></inputExpression>
+      </input>
+      <input id="In_Rollback" label="Automated Rollback Verified">
+        <inputExpression id="InExpr_Rollback" typeRef="boolean"><text>has_automated_rollback</text></inputExpression>
+      </input>
+      <input id="In_Tier" label="Service Tier">
+        <inputExpression id="InExpr_Tier" typeRef="string"><text>service_tier</text></inputExpression>
+      </input>
+
+      <output id="Out_Risk" label="Risk Level" name="risk_level" typeRef="string">
+        <defaultOutputEntry id="Def_Risk"><text>"CRITICAL"</text></defaultOutputEntry>
+      </output>
+      <output id="Out_Gate" label="Approval Gate" name="approval_gate" typeRef="string">
+        <defaultOutputEntry id="Def_Gate"><text>"CAB_DUAL_APPROVAL"</text></defaultOutputEntry>
+      </output>
+      <output id="Out_Rule" label="DMN Rule ID" name="dmn_rule" typeRef="string">
+        <defaultOutputEntry id="Def_Rule"><text>"DMN-01 R6"</text></defaultOutputEntry>
+      </output>
+
+      <rule id="CHG_R1">
+        <description>Security/IAM control plane or database schema change touching regulated data</description>
+        <inputEntry id="CR1_I1"><text>"iam_security_policy","database_schema"</text></inputEntry>
+        <inputEntry id="CR1_I2"><text>true</text></inputEntry>
+        <inputEntry id="CR1_I3"><text>-</text></inputEntry>
+        <inputEntry id="CR1_I4"><text>-</text></inputEntry>
+        <outputEntry id="CR1_O1"><text>"CRITICAL"</text></outputEntry>
+        <outputEntry id="CR1_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR1_O3"><text>"DMN-01 R1"</text></outputEntry>
+      </rule>
+
+      <rule id="CHG_R2">
+        <description>Any change missing verified automated rollback requires CAB review</description>
+        <inputEntry id="CR2_I1"><text>-</text></inputEntry>
+        <inputEntry id="CR2_I2"><text>-</text></inputEntry>
+        <inputEntry id="CR2_I3"><text>false</text></inputEntry>
+        <inputEntry id="CR2_I4"><text>-</text></inputEntry>
+        <outputEntry id="CR2_O1"><text>"HIGH"</text></outputEntry>
+        <outputEntry id="CR2_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <outputEntry id="CR2_O3"><text>"DMN-01 R2"</text></outputEntry>
+      </rule>
+
+      <rule id="CHG_R3">
+        <description>Tier-1 production application or workflow change with automated rollback</description>
+        <inputEntry id="CR3_I1"><text>"application_code","workflow_automation","database_schema"</text></inputEntry>
+        <inputEntry id="CR3_I2"><text>-</text></inputEntry>
+        <inputEntry id="CR3_I3"><text>true</text></inputEntry>
+        <inputEntry id="CR3_I4"><text>"tier-1"</text></inputEntry>
+        <outputEntry id="CR3_O1"><text>"HIGH"</text></outputEntry>
+        <outputEntry id="CR3_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <outputEntry id="CR3_O3"><text>"DMN-01 R3"</text></outputEntry>
+      </rule>
+
+      <rule id="CHG_R4">
+        <description>Tier-2 application or workflow change without regulated data and with rollback</description>
+        <inputEntry id="CR4_I1"><text>"application_code","workflow_automation"</text></inputEntry>
+        <inputEntry id="CR4_I2"><text>false</text></inputEntry>
+        <inputEntry id="CR4_I3"><text>true</text></inputEntry>
+        <inputEntry id="CR4_I4"><text>"tier-2"</text></inputEntry>
+        <outputEntry id="CR4_O1"><text>"MEDIUM"</text></outputEntry>
+        <outputEntry id="CR4_O2"><text>"PEER_AND_OWNER_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR4_O3"><text>"DMN-01 R4"</text></outputEntry>
+      </rule>
+
+      <rule id="CHG_R5">
+        <description>Pre-approved low-risk Standard change (docs/config) on non-Tier-1 with rollback</description>
+        <inputEntry id="CR5_I1"><text>"documentation","standard_config"</text></inputEntry>
+        <inputEntry id="CR5_I2"><text>false</text></inputEntry>
+        <inputEntry id="CR5_I3"><text>true</text></inputEntry>
+        <inputEntry id="CR5_I4"><text>"tier-2","tier-3"</text></inputEntry>
+        <outputEntry id="CR5_O1"><text>"LOW"</text></outputEntry>
+        <outputEntry id="CR5_O2"><text>"AUTO_STANDARD"</text></outputEntry>
+        <outputEntry id="CR5_O3"><text>"DMN-01 R5"</text></outputEntry>
+      </rule>
+
+      <rule id="CHG_R6_Default">
+        <description>Fail-closed default for unclassified or incomplete change requests</description>
+        <inputEntry id="CR6_I1"><text>-</text></inputEntry>
+        <inputEntry id="CR6_I2"><text>-</text></inputEntry>
+        <inputEntry id="CR6_I3"><text>-</text></inputEntry>
+        <inputEntry id="CR6_I4"><text>-</text></inputEntry>
+        <outputEntry id="CR6_O1"><text>"CRITICAL"</text></outputEntry>
+        <outputEntry id="CR6_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR6_O3"><text>"DMN-01 R6"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

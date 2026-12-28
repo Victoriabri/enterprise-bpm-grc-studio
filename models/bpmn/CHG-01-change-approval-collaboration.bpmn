@@ -1,0 +1,348 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: MIT
+  Model: CHG-01 · Enterprise Change & CAB Approval Collaboration (OMG BPMN 2.0.2 + DI)
+  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+-->
+<bpmn:definitions
+  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  id="Defs_CHG_01"
+  targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01">
+
+  <bpmn:collaboration id="Collab_CHG_01" name="CHG-01 Enterprise Change &amp; CAB Approval Collaboration">
+    <bpmn:participant id="Pool_Engineering_01" name="Engineering &amp; Change Requester" processRef="Process_Engineering_01"/>
+    <bpmn:participant id="Pool_Governance_01" name="Automated Risk Control &amp; Change Advisory Board (CAB)" processRef="Process_Governance_01"/>
+
+    <bpmn:messageFlow id="MF_CHG_Submit" name="Signed Change Request (HMAC-SHA256)" sourceRef="Task_SubmitRFC_01" targetRef="Start_MsgRFC_01"/>
+    <bpmn:messageFlow id="MF_CHG_Approved" name="Approval Token &amp; Release Window" sourceRef="Task_SendApproval_01" targetRef="Catch_Approved_01"/>
+    <bpmn:messageFlow id="MF_CHG_Rejected" name="Rejection / Rework Notice" sourceRef="Task_SendRejection_01" targetRef="Catch_Rejected_01"/>
+  </bpmn:collaboration>
+
+  <bpmn:process id="Process_Engineering_01" name="Engineering Change Submission &amp; Release" isExecutable="false">
+    <bpmn:laneSet id="LaneSet_Eng_01">
+      <bpmn:lane id="Lane_Requester_01" name="Change Requester &amp; Release Engineer">
+        <bpmn:flowNodeRef>Start_ChangeNeed_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_SubmitRFC_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_WaitCAB_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Catch_Approved_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Catch_Rejected_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Catch_SlaTimeout_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_ExecuteRelease_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Boundary_DeployError_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Boundary_CompRollback_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_AutoRollback_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Throw_CompRollback_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Call_OpenIncident_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_IncidentOpened_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_ChangeReleased_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_CloseRejected_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_ChangeRejected_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_EscalateSla_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_SlaEscalated_01</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+
+    <bpmn:startEvent id="Start_ChangeNeed_01" name="Production change requested"/>
+    <bpmn:sendTask id="Task_SubmitRFC_01" name="Submit RFC via HMAC-signed webhook"/>
+    <bpmn:eventBasedGateway id="GW_WaitCAB_01" name="Await governance verdict or 24h SLA"/>
+    <bpmn:intermediateCatchEvent id="Catch_Approved_01" name="Approval received">
+      <bpmn:messageEventDefinition id="MsgDef_App_01"/>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="Catch_Rejected_01" name="Rejection received">
+      <bpmn:messageEventDefinition id="MsgDef_Rej_01"/>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="Catch_SlaTimeout_01" name="24h CAB SLA elapsed">
+      <bpmn:timerEventDefinition id="TimerDef_Sla_01"/>
+    </bpmn:intermediateCatchEvent>
+
+    <bpmn:serviceTask id="Task_ExecuteRelease_01" name="Execute gated production release"/>
+    <bpmn:boundaryEvent id="Boundary_DeployError_01" name="Smoke test / release failure" attachedToRef="Task_ExecuteRelease_01" cancelActivity="true">
+      <bpmn:errorEventDefinition id="ErrDef_Deploy_01"/>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="Boundary_CompRollback_01" name="Rollback triggered" attachedToRef="Task_ExecuteRelease_01" cancelActivity="false">
+      <bpmn:compensateEventDefinition id="CompDef_Deploy_01"/>
+    </bpmn:boundaryEvent>
+    <bpmn:serviceTask id="Task_AutoRollback_01" name="Run automated deterministic rollback" isForCompensation="true"/>
+    <bpmn:intermediateThrowEvent id="Throw_CompRollback_01" name="Trigger automated rollback">
+      <bpmn:compensateEventDefinition id="CompThrowDef_01"/>
+    </bpmn:intermediateThrowEvent>
+    <bpmn:callActivity id="Call_OpenIncident_01" name="Escalate to Incident Triage (INC-01)" calledElement="Process_SRE_02"/>
+    <bpmn:endEvent id="End_IncidentOpened_01" name="Release failed; incident opened"/>
+    <bpmn:endEvent id="End_ChangeReleased_01" name="Change deployed &amp; verified"/>
+
+    <bpmn:userTask id="Task_CloseRejected_01" name="Record rejection &amp; plan remediation"/>
+    <bpmn:endEvent id="End_ChangeRejected_01" name="Change closed (rejected)"/>
+
+    <bpmn:userTask id="Task_EscalateSla_01" name="Escalate overdue CAB SLA to Release Manager"/>
+    <bpmn:endEvent id="End_SlaEscalated_01" name="Escalated on SLA breach">
+      <bpmn:escalationEventDefinition id="EscDef_Sla_01"/>
+    </bpmn:endEvent>
+
+    <bpmn:association id="Assoc_Rollback_01" associationDirection="One" sourceRef="Boundary_CompRollback_01" targetRef="Task_AutoRollback_01"/>
+
+    <bpmn:sequenceFlow id="SF_E01" sourceRef="Start_ChangeNeed_01" targetRef="Task_SubmitRFC_01"/>
+    <bpmn:sequenceFlow id="SF_E02" sourceRef="Task_SubmitRFC_01" targetRef="GW_WaitCAB_01"/>
+    <bpmn:sequenceFlow id="SF_E03" sourceRef="GW_WaitCAB_01" targetRef="Catch_Approved_01"/>
+    <bpmn:sequenceFlow id="SF_E04" sourceRef="GW_WaitCAB_01" targetRef="Catch_Rejected_01"/>
+    <bpmn:sequenceFlow id="SF_E05" sourceRef="GW_WaitCAB_01" targetRef="Catch_SlaTimeout_01"/>
+    <bpmn:sequenceFlow id="SF_E06" sourceRef="Catch_Approved_01" targetRef="Task_ExecuteRelease_01"/>
+    <bpmn:sequenceFlow id="SF_E07" sourceRef="Task_ExecuteRelease_01" targetRef="End_ChangeReleased_01"/>
+    <bpmn:sequenceFlow id="SF_E08a" sourceRef="Boundary_DeployError_01" targetRef="Throw_CompRollback_01"/>
+    <bpmn:sequenceFlow id="SF_E08b" sourceRef="Throw_CompRollback_01" targetRef="Call_OpenIncident_01"/>
+    <bpmn:sequenceFlow id="SF_E09" sourceRef="Call_OpenIncident_01" targetRef="End_IncidentOpened_01"/>
+    <bpmn:sequenceFlow id="SF_E10" sourceRef="Catch_Rejected_01" targetRef="Task_CloseRejected_01"/>
+    <bpmn:sequenceFlow id="SF_E11" sourceRef="Task_CloseRejected_01" targetRef="End_ChangeRejected_01"/>
+    <bpmn:sequenceFlow id="SF_E12" sourceRef="Catch_SlaTimeout_01" targetRef="Task_EscalateSla_01"/>
+    <bpmn:sequenceFlow id="SF_E13" sourceRef="Task_EscalateSla_01" targetRef="End_SlaEscalated_01"/>
+  </bpmn:process>
+
+  <bpmn:process id="Process_Governance_01" name="Automated Risk Control &amp; CAB Review" isExecutable="false">
+    <bpmn:laneSet id="LaneSet_Gov_01">
+      <bpmn:lane id="Lane_AutoGate_01" name="Automated Policy &amp; DMN Engine">
+        <bpmn:flowNodeRef>Start_MsgRFC_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_VerifyHmacSod_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_SodValid_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_EvalDMN01_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_RiskRoute_01</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_CAB_01" name="Change Advisory Board (CAB · SoD Independent)">
+        <bpmn:flowNodeRef>Task_CabReview_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_CabOutcome_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_MergeApprove_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_SendApproval_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_GovApproved_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_MergeReject_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_SendRejection_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_GovRejected_01</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+
+    <bpmn:startEvent id="Start_MsgRFC_01" name="Webhook RFC received">
+      <bpmn:messageEventDefinition id="MsgDef_StartGov_01"/>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="Task_VerifyHmacSod_01" name="Verify HMAC-SHA256, JSON Schema &amp; SoD (requester != approver)"/>
+    <bpmn:exclusiveGateway id="GW_SodValid_01" name="Signature, schema &amp; SoD valid?" default="SF_G_DefaultRejectSod"/>
+    <bpmn:businessRuleTask id="Task_EvalDMN01_01" name="Classify change risk &amp; approval gate (DMN-01)"/>
+    <bpmn:exclusiveGateway id="GW_RiskRoute_01" name="Pre-approved Standard change?" default="SF_G_DefaultCab"/>
+    <bpmn:userTask id="Task_CabReview_01" name="Perform independent CAB risk &amp; rollback review"/>
+    <bpmn:exclusiveGateway id="GW_CabOutcome_01" name="CAB approves release?" default="SF_G_DefaultCabReject"/>
+    <bpmn:exclusiveGateway id="GW_MergeApprove_01" name="Consolidate approval"/>
+    <bpmn:sendTask id="Task_SendApproval_01" name="Emit signed approval &amp; update ITSM ticket"/>
+    <bpmn:endEvent id="End_GovApproved_01" name="Approval emitted"/>
+    <bpmn:exclusiveGateway id="GW_MergeReject_01" name="Consolidate rejection"/>
+    <bpmn:sendTask id="Task_SendRejection_01" name="Emit rejection &amp; audit trail entry"/>
+    <bpmn:endEvent id="End_GovRejected_01" name="Rejection emitted"/>
+
+    <bpmn:sequenceFlow id="SF_G01" sourceRef="Start_MsgRFC_01" targetRef="Task_VerifyHmacSod_01"/>
+    <bpmn:sequenceFlow id="SF_G02" sourceRef="Task_VerifyHmacSod_01" targetRef="GW_SodValid_01"/>
+    <bpmn:sequenceFlow id="SF_G_DefaultRejectSod" name="default · invalid HMAC/SoD" sourceRef="GW_SodValid_01" targetRef="GW_MergeReject_01"/>
+    <bpmn:sequenceFlow id="SF_G_SodOk" name="valid &amp; SoD compliant" sourceRef="GW_SodValid_01" targetRef="Task_EvalDMN01_01">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">hmac_valid == true and schema_valid == true and sod_compliant == true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_G03" sourceRef="Task_EvalDMN01_01" targetRef="GW_RiskRoute_01"/>
+    <bpmn:sequenceFlow id="SF_G_DefaultCab" name="default · Normal / High / Critical -&gt; CAB" sourceRef="GW_RiskRoute_01" targetRef="Task_CabReview_01"/>
+    <bpmn:sequenceFlow id="SF_G_Standard" name="Standard low-risk" sourceRef="GW_RiskRoute_01" targetRef="GW_MergeApprove_01">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approval_gate == "AUTO_STANDARD"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_G04" sourceRef="Task_CabReview_01" targetRef="GW_CabOutcome_01"/>
+    <bpmn:sequenceFlow id="SF_G_DefaultCabReject" name="default · CAB rejected" sourceRef="GW_CabOutcome_01" targetRef="GW_MergeReject_01"/>
+    <bpmn:sequenceFlow id="SF_G_CabApproved" name="CAB approved" sourceRef="GW_CabOutcome_01" targetRef="GW_MergeApprove_01">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">cab_verdict == "APPROVED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_G05" sourceRef="GW_MergeApprove_01" targetRef="Task_SendApproval_01"/>
+    <bpmn:sequenceFlow id="SF_G06" sourceRef="Task_SendApproval_01" targetRef="End_GovApproved_01"/>
+    <bpmn:sequenceFlow id="SF_G07" sourceRef="GW_MergeReject_01" targetRef="Task_SendRejection_01"/>
+    <bpmn:sequenceFlow id="SF_G08" sourceRef="Task_SendRejection_01" targetRef="End_GovRejected_01"/>
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="Diagram_CHG_01">
+    <bpmndi:BPMNPlane id="Plane_CHG_01" bpmnElement="Collab_CHG_01">
+      <bpmndi:BPMNShape id="Shape_Pool_Engineering_01" bpmnElement="Pool_Engineering_01" isHorizontal="true"><dc:Bounds x="60" y="50" width="1480" height="460"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pool_Governance_01" bpmnElement="Pool_Governance_01" isHorizontal="true"><dc:Bounds x="60" y="560" width="1480" height="380"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Lane_Requester_01" bpmnElement="Lane_Requester_01" isHorizontal="true"><dc:Bounds x="90" y="50" width="1450" height="460"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Lane_AutoGate_01" bpmnElement="Lane_AutoGate_01" isHorizontal="true"><dc:Bounds x="90" y="560" width="1450" height="140"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Lane_CAB_01" bpmnElement="Lane_CAB_01" isHorizontal="true"><dc:Bounds x="90" y="700" width="1450" height="240"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_ChangeNeed_01" bpmnElement="Start_ChangeNeed_01"><dc:Bounds x="120" y="222" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_SubmitRFC_01" bpmnElement="Task_SubmitRFC_01"><dc:Bounds x="200" y="200" width="150" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_WaitCAB_01" bpmnElement="GW_WaitCAB_01"><dc:Bounds x="395" y="215" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_Approved_01" bpmnElement="Catch_Approved_01"><dc:Bounds x="500" y="92" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_ExecuteRelease_01" bpmnElement="Task_ExecuteRelease_01"><dc:Bounds x="600" y="70" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_CompRollback_01" bpmnElement="Boundary_CompRollback_01"><dc:Bounds x="622" y="132" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_DeployError_01" bpmnElement="Boundary_DeployError_01"><dc:Bounds x="712" y="132" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_AutoRollback_01" bpmnElement="Task_AutoRollback_01"><dc:Bounds x="560" y="200" width="160" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Throw_CompRollback_01" bpmnElement="Throw_CompRollback_01"><dc:Bounds x="800" y="222" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Call_OpenIncident_01" bpmnElement="Call_OpenIncident_01"><dc:Bounds x="910" y="200" width="180" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_IncidentOpened_01" bpmnElement="End_IncidentOpened_01"><dc:Bounds x="1160" y="222" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_ChangeReleased_01" bpmnElement="End_ChangeReleased_01"><dc:Bounds x="1440" y="92" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_Rejected_01" bpmnElement="Catch_Rejected_01"><dc:Bounds x="500" y="337" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CloseRejected_01" bpmnElement="Task_CloseRejected_01"><dc:Bounds x="600" y="315" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_ChangeRejected_01" bpmnElement="End_ChangeRejected_01"><dc:Bounds x="830" y="337" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Catch_SlaTimeout_01" bpmnElement="Catch_SlaTimeout_01"><dc:Bounds x="500" y="437" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_EscalateSla_01" bpmnElement="Task_EscalateSla_01"><dc:Bounds x="600" y="415" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_SlaEscalated_01" bpmnElement="End_SlaEscalated_01"><dc:Bounds x="830" y="437" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_MsgRFC_01" bpmnElement="Start_MsgRFC_01"><dc:Bounds x="257" y="612" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_VerifyHmacSod_01" bpmnElement="Task_VerifyHmacSod_01"><dc:Bounds x="340" y="590" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_SodValid_01" bpmnElement="GW_SodValid_01" isMarkerVisible="true"><dc:Bounds x="560" y="605" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_EvalDMN01_01" bpmnElement="Task_EvalDMN01_01"><dc:Bounds x="660" y="590" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_RiskRoute_01" bpmnElement="GW_RiskRoute_01" isMarkerVisible="true"><dc:Bounds x="880" y="605" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_CabReview_01" bpmnElement="Task_CabReview_01"><dc:Bounds x="660" y="720" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_CabOutcome_01" bpmnElement="GW_CabOutcome_01" isMarkerVisible="true"><dc:Bounds x="880" y="735" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_MergeApprove_01" bpmnElement="GW_MergeApprove_01" isMarkerVisible="true"><dc:Bounds x="1010" y="735" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_SendApproval_01" bpmnElement="Task_SendApproval_01"><dc:Bounds x="1120" y="720" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_GovApproved_01" bpmnElement="End_GovApproved_01"><dc:Bounds x="1350" y="742" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_MergeReject_01" bpmnElement="GW_MergeReject_01" isMarkerVisible="true"><dc:Bounds x="1010" y="845" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_SendRejection_01" bpmnElement="Task_SendRejection_01"><dc:Bounds x="1120" y="830" width="170" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_GovRejected_01" bpmnElement="End_GovRejected_01"><dc:Bounds x="1350" y="852" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_MF_CHG_Submit" bpmnElement="MF_CHG_Submit">
+        <di:waypoint x="275" y="280"/>
+        <di:waypoint x="275" y="612"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_CHG_Approved" bpmnElement="MF_CHG_Approved">
+        <di:waypoint x="1205" y="720"/>
+        <di:waypoint x="1205" y="530"/>
+        <di:waypoint x="1320" y="530"/>
+        <di:waypoint x="1320" y="58"/>
+        <di:waypoint x="518" y="58"/>
+        <di:waypoint x="518" y="92"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_CHG_Rejected" bpmnElement="MF_CHG_Rejected">
+        <di:waypoint x="1290" y="870"/>
+        <di:waypoint x="1315" y="870"/>
+        <di:waypoint x="1315" y="545"/>
+        <di:waypoint x="472" y="545"/>
+        <di:waypoint x="472" y="355"/>
+        <di:waypoint x="500" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E01" bpmnElement="SF_E01">
+        <di:waypoint x="156" y="240"/>
+        <di:waypoint x="200" y="240"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E02" bpmnElement="SF_E02">
+        <di:waypoint x="350" y="240"/>
+        <di:waypoint x="395" y="240"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E03" bpmnElement="SF_E03">
+        <di:waypoint x="420" y="215"/>
+        <di:waypoint x="420" y="110"/>
+        <di:waypoint x="500" y="110"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E04" bpmnElement="SF_E04">
+        <di:waypoint x="420" y="265"/>
+        <di:waypoint x="420" y="355"/>
+        <di:waypoint x="500" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E05" bpmnElement="SF_E05">
+        <di:waypoint x="420" y="265"/>
+        <di:waypoint x="420" y="455"/>
+        <di:waypoint x="500" y="455"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E06" bpmnElement="SF_E06">
+        <di:waypoint x="536" y="110"/>
+        <di:waypoint x="600" y="110"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E07" bpmnElement="SF_E07">
+        <di:waypoint x="770" y="110"/>
+        <di:waypoint x="1440" y="110"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Assoc_Rollback_01" bpmnElement="Assoc_Rollback_01">
+        <di:waypoint x="640" y="168"/>
+        <di:waypoint x="640" y="200"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E08a" bpmnElement="SF_E08a">
+        <di:waypoint x="730" y="168"/>
+        <di:waypoint x="730" y="240"/>
+        <di:waypoint x="800" y="240"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E08b" bpmnElement="SF_E08b">
+        <di:waypoint x="836" y="240"/>
+        <di:waypoint x="910" y="240"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E09" bpmnElement="SF_E09">
+        <di:waypoint x="1090" y="240"/>
+        <di:waypoint x="1160" y="240"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E10" bpmnElement="SF_E10">
+        <di:waypoint x="536" y="355"/>
+        <di:waypoint x="600" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E11" bpmnElement="SF_E11">
+        <di:waypoint x="770" y="355"/>
+        <di:waypoint x="830" y="355"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E12" bpmnElement="SF_E12">
+        <di:waypoint x="536" y="455"/>
+        <di:waypoint x="600" y="455"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E13" bpmnElement="SF_E13">
+        <di:waypoint x="770" y="455"/>
+        <di:waypoint x="830" y="455"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G01" bpmnElement="SF_G01">
+        <di:waypoint x="293" y="630"/>
+        <di:waypoint x="340" y="630"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G02" bpmnElement="SF_G02">
+        <di:waypoint x="510" y="630"/>
+        <di:waypoint x="560" y="630"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_DefaultRejectSod" bpmnElement="SF_G_DefaultRejectSod">
+        <di:waypoint x="585" y="655"/>
+        <di:waypoint x="585" y="870"/>
+        <di:waypoint x="1010" y="870"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_SodOk" bpmnElement="SF_G_SodOk">
+        <di:waypoint x="610" y="630"/>
+        <di:waypoint x="660" y="630"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G03" bpmnElement="SF_G03">
+        <di:waypoint x="830" y="630"/>
+        <di:waypoint x="880" y="630"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_DefaultCab" bpmnElement="SF_G_DefaultCab">
+        <di:waypoint x="905" y="655"/>
+        <di:waypoint x="905" y="695"/>
+        <di:waypoint x="745" y="695"/>
+        <di:waypoint x="745" y="720"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_Standard" bpmnElement="SF_G_Standard">
+        <di:waypoint x="930" y="630"/>
+        <di:waypoint x="1035" y="630"/>
+        <di:waypoint x="1035" y="735"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G04" bpmnElement="SF_G04">
+        <di:waypoint x="830" y="760"/>
+        <di:waypoint x="880" y="760"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_DefaultCabReject" bpmnElement="SF_G_DefaultCabReject">
+        <di:waypoint x="905" y="785"/>
+        <di:waypoint x="905" y="820"/>
+        <di:waypoint x="1035" y="820"/>
+        <di:waypoint x="1035" y="845"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_CabApproved" bpmnElement="SF_G_CabApproved">
+        <di:waypoint x="930" y="760"/>
+        <di:waypoint x="1010" y="760"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G05" bpmnElement="SF_G05">
+        <di:waypoint x="1060" y="760"/>
+        <di:waypoint x="1120" y="760"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G06" bpmnElement="SF_G06">
+        <di:waypoint x="1290" y="760"/>
+        <di:waypoint x="1350" y="760"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G07" bpmnElement="SF_G07">
+        <di:waypoint x="1060" y="870"/>
+        <di:waypoint x="1120" y="870"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G08" bpmnElement="SF_G08">
+        <di:waypoint x="1290" y="870"/>
+        <di:waypoint x="1350" y="870"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
