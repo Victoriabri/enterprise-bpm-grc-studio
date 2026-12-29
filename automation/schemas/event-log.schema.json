@@ -116,6 +116,16 @@
         "linked_change_id": {
           "type": ["string", "null"],
           "pattern": "^CHG-[A-Za-z0-9._-]{1,60}$"
+        },
+        "requester_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "approver_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     }

@@ -31,29 +31,38 @@ const CHANGE_ID_RE = /^CHG-\d{4}-\d{4}$/;
 const ACTOR_ID_RE = /^[a-z0-9._-]{3,64}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
+const MIN_HMAC_SECRET_LEN = 16;
+const DEFAULT_REPLAY_WINDOW_SEC = 300;
+
 /**
  * Compute HMAC-SHA256 signature header ("sha256=<64-hex>").
+ * When timestampSec is provided, signs `${timestampSec}.${rawBody}` for anti-replay binding.
  */
-export function computeHmacSignature(rawBody, secret) {
+export function computeHmacSignature(rawBody, secret, timestampSec = null) {
   if (typeof rawBody !== 'string' && !Buffer.isBuffer(rawBody)) {
     throw new TypeError('rawBody must be a string or Buffer');
   }
-  if (typeof secret !== 'string' || secret.length === 0) {
-    throw new TypeError('secret must be a non-empty string');
+  if (typeof secret !== 'string' || secret.length < MIN_HMAC_SECRET_LEN) {
+    throw new TypeError(`secret must be a string of at least ${MIN_HMAC_SECRET_LEN} characters`);
   }
-  const digest = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  const hmac = crypto.createHmac('sha256', secret);
+  if (timestampSec !== null && timestampSec !== undefined) {
+    hmac.update(`${String(timestampSec)}.`);
+  }
+  const digest = hmac.update(rawBody).digest('hex');
   return `sha256=${digest}`;
 }
 
 /**
  * Verify HMAC-SHA256 signature in constant time (fail-closed).
+ * Supports optional anti-replay timestamp binding (options.timestampHeader + options.nowMs).
  */
-export function verifyHmacSignature(rawBody, signatureHeader, secret) {
+export function verifyHmacSignature(rawBody, signatureHeader, secret, options = {}) {
   if (
     (typeof rawBody !== 'string' && !Buffer.isBuffer(rawBody)) ||
     typeof signatureHeader !== 'string' ||
     typeof secret !== 'string' ||
-    secret.length === 0
+    secret.length < MIN_HMAC_SECRET_LEN
   ) {
     return false;
   }
@@ -64,7 +73,29 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret) {
   if (!HEX64_RE.test(providedHex)) {
     return false;
   }
-  const expectedHex = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  const tsHeader = options?.timestampHeader;
+  const requireTs = options?.requireTimestamp === true;
+  if (requireTs && (tsHeader === undefined || tsHeader === null || tsHeader === '')) {
+    return false;
+  }
+  let tsPrefix = null;
+  if (tsHeader !== undefined && tsHeader !== null && tsHeader !== '') {
+    if (!/^\d{10,13}$/.test(String(tsHeader).trim())) {
+      return false;
+    }
+    const tsSec = Number(String(tsHeader).trim());
+    const nowSec = Math.floor((options?.nowMs ?? Date.now()) / 1000);
+    const maxSkewSec = options?.maxSkewSec ?? DEFAULT_REPLAY_WINDOW_SEC;
+    if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > maxSkewSec) {
+      return false;
+    }
+    tsPrefix = `${tsSec}.`;
+  }
+  const hmac = crypto.createHmac('sha256', secret);
+  if (tsPrefix !== null) {
+    hmac.update(tsPrefix);
+  }
+  const expectedHex = hmac.update(rawBody).digest('hex');
   const providedBuf = Buffer.from(providedHex.toLowerCase(), 'hex');
   const expectedBuf = Buffer.from(expectedHex.toLowerCase(), 'hex');
   if (providedBuf.length !== expectedBuf.length) {
@@ -184,7 +215,11 @@ export function createMockTicketStore() {
     },
     upsert(changeId, record) {
       if (tickets.has(changeId)) {
-        return { duplicate: true, ticket: tickets.get(changeId) };
+        const existing = tickets.get(changeId);
+        if (record.payload_sha256 && existing.payload_sha256 && record.payload_sha256 !== existing.payload_sha256) {
+          return { duplicate: true, conflict: true, ticket: existing };
+        }
+        return { duplicate: true, conflict: false, ticket: existing };
       }
       seq += 1;
       const ticket = Object.freeze({
@@ -193,7 +228,7 @@ export function createMockTicketStore() {
         ...record,
       });
       tickets.set(changeId, ticket);
-      return { duplicate: false, ticket };
+      return { duplicate: false, conflict: false, ticket };
     },
     size() {
       return tickets.size;
@@ -208,14 +243,15 @@ export function createMockTicketStore() {
  *   3. Evaluate DMN-01 Change Risk directly from canonical XML fail-closed (RCM-03)
  *   4. Persist idempotently in Jira store
  */
-export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore }) {
-  if (!verifyHmacSignature(rawBody, signatureHeader, secret)) {
+export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore, timestampHeader, nowMs, requireTimestamp = false }) {
+  if (!verifyHmacSignature(rawBody, signatureHeader, secret, { timestampHeader, nowMs, requireTimestamp })) {
     return { status: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] };
   }
 
+  const rawText = typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8');
   let payload;
   try {
-    payload = JSON.parse(typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8'));
+    payload = JSON.parse(rawText);
   } catch {
     return { status: 400, code: 'INVALID_JSON', errors: ['Request body is not valid JSON'] };
   }
@@ -227,14 +263,24 @@ export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketSto
 
   const decision = evaluateChangeRisk(payload);
   const store = ticketStore ?? createMockTicketStore();
-  const { duplicate, ticket } = store.upsert(payload.change_id, {
+  const payloadSha256 = crypto.createHash('sha256').update(rawText).digest('hex');
+  const { duplicate, conflict, ticket } = store.upsert(payload.change_id, {
     requester_id: payload.requester_id,
     approver_id: payload.approver_id,
     change_scope: payload.change_scope,
     service_tier: payload.service_tier,
+    payload_sha256: payloadSha256,
     decision,
     status: decision.approval_gate === 'AUTO_STANDARD' ? 'AUTO_APPROVED' : 'PENDING_APPROVAL',
   });
+
+  if (conflict) {
+    return {
+      status: 409,
+      code: 'IDEMPOTENCY_CONFLICT',
+      errors: [`change_id '${payload.change_id}' already exists with a different payload`],
+    };
+  }
 
   return {
     status: duplicate ? 200 : 201,

@@ -262,6 +262,36 @@ function isValidFeelUnaryAtom(atom) {
   return false;
 }
 
+const MAX_XML_ELEMENTS = 20000;
+
+function extractTopLevelNot(expr) {
+  const t = (expr ?? '').trim();
+  const m = /^not\s*\(/.exec(t);
+  if (!m) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = m[0].length - 1; i < t.length; i += 1) {
+    const ch = t[i];
+    if (esc) { esc = false; continue; }
+    if (inStr) {
+      if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        if (i !== t.length - 1) return null;
+        return t.slice(m[0].length, i).trim();
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Validate FEEL 1.5 unary test syntax for DMN <inputEntry>.
  */
@@ -269,8 +299,13 @@ export function isValidFeelUnaryTest(raw) {
   const t = (raw ?? '').trim();
   if (t === '' || t === '-') return true;
   if (/==|\bin\s*\(/.test(t)) return false;
-  const notMatch = /^not\s*\(([\s\S]+)\)$/.exec(t);
-  if (notMatch) return isValidFeelUnaryTest(notMatch[1]);
+  const notInner = extractTopLevelNot(t);
+  if (notInner !== null) {
+    if (notInner === '' || notInner === '-') return false;
+    const innerParts = splitFeelList(notInner);
+    if (innerParts.length === 0) return false;
+    return innerParts.every((p) => p !== '-' && isValidFeelUnaryAtom(p));
+  }
   const parts = splitFeelList(t);
   if (parts.length === 0) return false;
   return parts.every(isValidFeelUnaryAtom);
@@ -328,13 +363,26 @@ function nonNumericCellsCanOverlap(exprA, exprB) {
   const a = (exprA ?? '').trim();
   const b = (exprB ?? '').trim();
   if (a === '-' || b === '-' || a === '' || b === '') return true;
+  const notA = extractTopLevelNot(a);
+  const notB = extractTopLevelNot(b);
+  if (notA !== null && notB !== null) return true;
+  if (notA !== null) {
+    const excludedA = new Set(splitFeelList(notA));
+    const listB = splitFeelList(b);
+    return listB.some((item) => !excludedA.has(item));
+  }
+  if (notB !== null) {
+    const excludedB = new Set(splitFeelList(notB));
+    const listA = splitFeelList(a);
+    return listA.some((item) => !excludedB.has(item));
+  }
   const setA = new Set(splitFeelList(a));
   const setB = splitFeelList(b);
   return setB.some((item) => setA.has(item));
 }
 
 /**
- * Validate a single BPMN 2.0.2 XML string (OMG XSD order, Analytic typing, FEEL 1.5, Soundness, strict DI).
+ * Validate a single BPMN 2.0.2 XML string (OMG XSD order, Analytic typing, FEEL 1.5, Structural Soundness Heuristic, strict DI).
  */
 export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   const errors = [];
@@ -342,9 +390,16 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     return errors;
   }
   const xml = stripComments(rawXml);
+  const elemCount = (xml.match(/<[A-Za-z_]/g) ?? []).length;
+  if (elemCount > MAX_XML_ELEMENTS) {
+    errors.push({ code: 'BPMN_ELEMENT_CAP_EXCEEDED', file: fileLabel, detail: `XML element count (${elemCount}) exceeds cap (${MAX_XML_ELEMENTS})` });
+    return errors;
+  }
 
-  if (!xml.includes(BPMN_NS)) {
-    errors.push({ code: 'BPMN_MISSING_OMG_NS', file: fileLabel, detail: `Missing OMG BPMN 2.0.2 namespace (${BPMN_NS})` });
+  const defTag = extractOpenTags(xml, 'definitions')[0];
+  const hasBpmnNs = defTag && Object.values(defTag.attrs).includes(BPMN_NS);
+  if (!hasBpmnNs) {
+    errors.push({ code: 'BPMN_MISSING_OMG_NS', file: fileLabel, detail: `Missing OMG BPMN 2.0.2 namespace (${BPMN_NS}) on <definitions>` });
   }
 
   // Collect participants / pools
@@ -518,7 +573,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         errors.push({ code: 'BPMN_SEQFLOW_BROKEN_REF', file: fileLabel, detail: `SequenceFlow ${id ?? '?'} references node outside process ${procId} (cross-pool or missing)` });
         continue;
       }
-      outMap.get(sourceRef).push({ id, targetRef });
+      outMap.get(sourceRef).push({ id, targetRef, hasCondition: conds.length > 0 });
       inMap.get(targetRef).push({ id, sourceRef });
     }
 
@@ -543,29 +598,81 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
     for (const [beId, be] of boundaryInfo.entries()) {
-      if (be.isComp && !compAssociatedSources.has(beId)) {
-        errors.push({ code: 'BPMN_COMPENSATION_MISSING_ASSOC', file: fileLabel, detail: `Compensation boundary ${beId} lacks an <association> to a compensation handler` });
+      if (be.isComp) {
+        if (!compAssociatedSources.has(beId)) {
+          errors.push({ code: 'BPMN_COMPENSATION_MISSING_ASSOC', file: fileLabel, detail: `Compensation boundary ${beId} lacks an <association> to a compensation handler` });
+        }
+        if ((outMap.get(beId) ?? []).length > 0) {
+          errors.push({ code: 'BPMN_COMPENSATION_HAS_SEQFLOW', file: fileLabel, detail: `Compensation boundary ${beId} must not have outgoing sequenceFlow (OMG BPMN 2.0.2 §10.4.4)` });
+        }
       }
     }
 
-    // XOR gateways with >= 2 outgoing flows must declare a valid default
+    // Gateway rules: XOR default & no condition on default, Event-Based Gateway targets (§10.5.5)
     for (const [id, info] of flowNodes.entries()) {
-      if (info.tag === 'exclusiveGateway') {
-        const outs = outMap.get(id) ?? [];
+      const outs = outMap.get(id) ?? [];
+      if (info.tag === 'exclusiveGateway' || info.tag === 'inclusiveGateway') {
         if (outs.length >= 2) {
           const defId = info.attrs.default;
-          if (!defId || !outs.some((o) => o.id === defId)) {
-            errors.push({ code: 'BPMN_XOR_MISSING_DEFAULT', file: fileLabel, detail: `ExclusiveGateway ${id} splits into ${outs.length} paths without a valid default flow` });
+          const defEdge = outs.find((o) => o.id === defId);
+          if (!defId || !defEdge) {
+            errors.push({ code: 'BPMN_XOR_MISSING_DEFAULT', file: fileLabel, detail: `${info.tag} ${id} splits into ${outs.length} paths without a valid default flow` });
+          } else if (defEdge.hasCondition) {
+            errors.push({ code: 'BPMN_DEFAULT_HAS_CONDITION', file: fileLabel, detail: `Default flow ${defId} on ${id} must not declare <conditionExpression> (OMG BPMN 2.0.2 §10.5.2)` });
+          }
+        }
+      }
+      if (info.tag === 'eventBasedGateway') {
+        for (const o of outs) {
+          const tgt = flowNodes.get(o.targetRef);
+          if (o.hasCondition) {
+            errors.push({ code: 'BPMN_EBG_CONDITION_FORBIDDEN', file: fileLabel, detail: `EventBasedGateway ${id} outgoing flow ${o.id} must not have <conditionExpression>` });
+          }
+          if (tgt && tgt.tag !== 'intermediateCatchEvent' && tgt.tag !== 'receiveTask') {
+            errors.push({ code: 'BPMN_EBG_INVALID_TARGET', file: fileLabel, detail: `EventBasedGateway ${id} target ${o.targetRef} (${tgt.tag}) must be intermediateCatchEvent or receiveTask (§10.5.5)` });
           }
         }
       }
     }
 
-    // Soundness BFS (process scope)
+    // Static Reachability & Structural Gateway Antipattern Check (Heuristic — not full Petri-net reachability)
     const nestedIds = new Set(nodeToSubProcess.keys());
     const topNodes = [...flowNodes.entries()].filter(([id]) => !nestedIds.has(id));
     const starts = topNodes.filter(([, info]) => info.tag === 'startEvent').map(([id]) => id);
     const ends = topNodes.filter(([, info]) => info.tag === 'endEvent').map(([id]) => id);
+
+    // Heuristic gateway-mismatch check: XOR-split -> AND-join (deadlock) and AND-split -> XOR-join (lack of sync)
+    for (const [gwId, gwInfo] of topNodes) {
+      if (gwInfo.tag !== 'parallelGateway' && gwInfo.tag !== 'exclusiveGateway') continue;
+      const ins = inMap.get(gwId) ?? [];
+      if (ins.length < 2) continue;
+      const upstreamSplits = new Set();
+      for (const inEdge of ins) {
+        let cur = inEdge.sourceRef;
+        const seen = new Set([gwId]);
+        while (cur && !seen.has(cur)) {
+          seen.add(cur);
+          const curInfo = flowNodes.get(cur);
+          const curOuts = outMap.get(cur) ?? [];
+          if (curOuts.length >= 2 && (curInfo?.tag === 'exclusiveGateway' || curInfo?.tag === 'parallelGateway')) {
+            upstreamSplits.add(`${curInfo.tag}:${cur}`);
+            break;
+          }
+          const curIns = inMap.get(cur) ?? [];
+          if (curIns.length !== 1) break;
+          cur = curIns[0].sourceRef;
+        }
+      }
+      if (upstreamSplits.size === 1) {
+        const [splitDesc] = [...upstreamSplits];
+        const [splitTag, splitId] = splitDesc.split(':');
+        if (splitTag === 'exclusiveGateway' && gwInfo.tag === 'parallelGateway') {
+          errors.push({ code: 'BPMN_GATEWAY_DEADLOCK_XOR_TO_AND', file: fileLabel, detail: `Structural deadlock: XOR-split ${splitId} merges into parallelGateway ${gwId}` });
+        } else if (splitTag === 'parallelGateway' && gwInfo.tag === 'exclusiveGateway') {
+          errors.push({ code: 'BPMN_GATEWAY_LACK_OF_SYNC_AND_TO_XOR', file: fileLabel, detail: `Lack of synchronization: AND-split ${splitId} merges into exclusiveGateway ${gwId}` });
+        }
+      }
+    }
 
     if (starts.length === 0) {
       errors.push({ code: 'BPMN_NO_START_EVENT', file: fileLabel, detail: `Process ${procId} has no StartEvent` });
@@ -874,9 +981,16 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     return errors;
   }
   const xml = stripComments(rawXml);
+  const elemCount = (xml.match(/<[A-Za-z_]/g) ?? []).length;
+  if (elemCount > MAX_XML_ELEMENTS) {
+    errors.push({ code: 'DMN_ELEMENT_CAP_EXCEEDED', file: fileLabel, detail: `XML element count (${elemCount}) exceeds cap (${MAX_XML_ELEMENTS})` });
+    return errors;
+  }
 
-  if (!xml.includes(DMN15_NS)) {
-    errors.push({ code: 'DMN_MISSING_15_NS', file: fileLabel, detail: `Missing OMG DMN 1.5 namespace (${DMN15_NS})` });
+  const defTag = extractOpenTags(xml, 'definitions')[0];
+  const hasDmnNs = defTag && Object.values(defTag.attrs).includes(DMN15_NS);
+  if (!hasDmnNs) {
+    errors.push({ code: 'DMN_MISSING_15_NS', file: fileLabel, detail: `Missing OMG DMN 1.5 namespace (${DMN15_NS}) on <definitions>` });
   }
 
   // Collect DRD IDs & requirements for href and DMNDI integrity
@@ -1042,22 +1156,43 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       }
     }
 
-    // DMN 1.5 §8.2.11 rule overlap check for UNIQUE tables (numeric AND non-numeric columns).
+    // DMN 1.5 §8.2.11 rule overlap check for UNIQUE tables (numeric AND non-numeric columns, incl. itemDefinition & not()).
     // Note: overlaps are legal and intended in PRIORITY tables (resolved by <outputValues> order).
     if (hp === 'UNIQUE') {
+      const itemDefBaseType = new Map();
+      for (const idef of extractTags(xml, 'itemDefinition')) {
+        const name = idef.attrs.name;
+        const tr = extractTags(idef.body, 'typeRef')[0];
+        if (name && tr) itemDefBaseType.set(name, unescapeXml(tr.body).trim());
+      }
       const colTypes = inputs.map((inp) => {
         const expr = extractOpenTags(inp.body, 'inputExpression')[0];
-        return expr?.attrs?.typeRef ?? 'string';
+        const rawType = expr?.attrs?.typeRef ?? 'string';
+        return itemDefBaseType.get(rawType) ?? rawType;
       });
+
+      const parseNumericIntervalList = (expr) => {
+        const parts = splitFeelList(expr);
+        if (parts.length === 0) return null;
+        const intervals = [];
+        for (const p of parts) {
+          const iv = parseNumericInterval(p);
+          if (!iv) return null;
+          intervals.push(iv);
+        }
+        return intervals;
+      };
 
       const cellsCanOverlap = (exprA, exprB, typeRef) => {
         const a = (exprA ?? '').trim();
         const b = (exprB ?? '').trim();
         if (a === '-' || b === '-' || a === '' || b === '') return true;
         if (typeRef === 'number') {
-          const intA = parseNumericInterval(a);
-          const intB = parseNumericInterval(b);
-          if (intA && intB) return intervalsOverlap(intA, intB);
+          const listA = parseNumericIntervalList(a);
+          const listB = parseNumericIntervalList(b);
+          if (listA && listB) {
+            return listA.some((ia) => listB.some((ib) => intervalsOverlap(ia, ib)));
+          }
         }
         return nonNumericCellsCanOverlap(a, b);
       };
@@ -1137,7 +1272,9 @@ export function validateModelDirectories({ bpmnDir, dmnDir }) {
     for (const proc of extractTags(doc.xml, 'process')) {
       const pid = proc.attrs.id;
       if (!pid) continue;
-      const hasNoneStart = extractTags(proc.body, 'startEvent').some(
+      // Exclude nested <subProcess> bodies so internal subProcess startEvents cannot mask a missing top-level None Start Event
+      const topLevelBody = proc.body.replace(/<(?:[A-Za-z0-9_-]+:)?subProcess\b[\s\S]*?<\/(?:[A-Za-z0-9_-]+:)?subProcess>/g, '');
+      const hasNoneStart = extractTags(topLevelBody, 'startEvent').some(
         (se) => !/<(?:[A-Za-z0-9_-]+:)?(?:message|timer|signal|conditional|error|escalation|compensate)EventDefinition\b/.test(se.body),
       );
       processIndex.set(`${tns}#${pid}`, { label: doc.label, pid, hasNoneStart });
@@ -1147,6 +1284,19 @@ export function validateModelDirectories({ bpmnDir, dmnDir }) {
   for (const doc of bpmnDocs) {
     const defs = extractOpenTags(doc.xml, 'definitions')[0]?.attrs ?? {};
     const imports = extractOpenTags(doc.xml, 'import').map((im) => im.attrs);
+    for (const im of imports) {
+      if (im.location && bpmnDir) {
+        const baseDir = path.resolve(bpmnDir);
+        const resolvedLoc = path.resolve(baseDir, im.location);
+        if (!resolvedLoc.startsWith(`${baseDir}${path.sep}`) || !fs.existsSync(resolvedLoc)) {
+          errors.push({
+            code: 'BPMN_IMPORT_MISSING_FILE',
+            file: doc.label,
+            detail: `<bpmn:import location="${im.location}"> escapes or does not exist in BPMN directory`,
+          });
+        }
+      }
+    }
     for (const ca of extractOpenTags(doc.xml, 'callActivity')) {
       const ce = ca.attrs.calledElement;
       if (!ce) continue;
