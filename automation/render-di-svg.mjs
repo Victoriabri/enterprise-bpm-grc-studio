@@ -291,6 +291,8 @@ export function renderBpmnToSvg(rawXml) {
     'textAnnotation',
     'dataObjectReference',
     'dataStoreReference',
+    'dataInputAssociation',
+    'dataOutputAssociation',
     'sequenceFlow',
     'messageFlow',
     'association',
@@ -407,6 +409,9 @@ export function renderBpmnToSvg(rawXml) {
   parts.push(`    </marker>`);
   parts.push(`    <marker id="arrow-assoc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
   parts.push(`      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${OKABE_ITO.vermilion}" stroke-width="1.5"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`    <marker id="arrow-data-assoc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
+  parts.push(`      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${OKABE_ITO.blue}" stroke-width="1.5"/>`);
   parts.push(`    </marker>`);
   parts.push(`  </defs>`);
   parts.push(`  <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${OKABE_ITO.canvasBg}"/>`);
@@ -609,7 +614,18 @@ export function renderBpmnToSvg(rawXml) {
         parts.push(`    <text x="${x + 8}" y="${y + 14}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="${stroke}">${badge}</text>`);
       }
       const maxChars = Math.max(12, Math.floor((w - 16) / 6.2));
-      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 4), x + w / 2, y + h / 2 + 4, 10.5, OKABE_ITO.ink, '500')}`);
+      const miNode = findDirectChild(el.node, 'multiInstanceLoopCharacteristics', BPMN_NS);
+      const textCy = miNode ? y + h / 2 : y + h / 2 + 4;
+      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 4), x + w / 2, textCy, 10.5, OKABE_ITO.ink, '500')}`);
+      if (miNode) {
+        const mx = x + w / 2;
+        const my = y + h - 8;
+        if (miNode.attrs?.isSequential === 'true') {
+          parts.push(`    <path data-icon="multi-instance-sequential" d="M ${mx - 6} ${my - 4} H ${mx + 6} M ${mx - 6} ${my} H ${mx + 6} M ${mx - 6} ${my + 4} H ${mx + 6}" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round"/>`);
+        } else {
+          parts.push(`    <path data-icon="multi-instance-parallel" d="M ${mx - 4} ${my - 5} V ${my + 5} M ${mx} ${my - 5} V ${my + 5} M ${mx + 4} ${my - 5} V ${my + 5}" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round"/>`);
+        }
+      }
       parts.push(`  </g>`);
     }
   }
@@ -632,6 +648,10 @@ export function renderBpmnToSvg(rawXml) {
       stroke = OKABE_ITO.vermilion;
       dash = ' stroke-dasharray="3 3"';
       marker = 'url(#arrow-assoc)';
+    } else if (el.tag === 'dataInputAssociation' || el.tag === 'dataOutputAssociation') {
+      stroke = OKABE_ITO.blue;
+      dash = ' stroke-dasharray="3 3"';
+      marker = 'url(#arrow-data-assoc)';
     }
 
     parts.push(`  <g data-element-id="${escapeXml(e.ref)}" data-type="${escapeXml(el.tag)}">`);

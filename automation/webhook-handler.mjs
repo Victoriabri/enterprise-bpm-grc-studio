@@ -277,7 +277,7 @@ export function validateChangeRequest(payload) {
 }
 
 /**
- * Direct XML-backed evaluator for models/dmn/DMN-01-change-risk-matrix.dmn (Hit Policy: FIRST).
+ * Direct XML-backed evaluator for models/dmn/DMN-01-change-risk-matrix.dmn (Hit Policy: UNIQUE).
  * Enforces complete input domain fail-closed via <defaultOutputEntry> to DMN-01 DEFAULT (CRITICAL / CAB_DUAL_APPROVAL).
  */
 export function evaluateChangeRisk(input) {
@@ -285,7 +285,7 @@ export function evaluateChangeRisk(input) {
   return {
     risk_level: result.output.risk_level,
     approval_gate: result.output.approval_gate,
-    dmn_rule: result.output.dmn_rule,
+    dmn_rule: result.output.dmn_rule ?? (result.ruleId ? result.ruleId.replace(/^CHG_/, 'DMN-01 ') : 'DMN-01 DEFAULT'),
   };
 }
 

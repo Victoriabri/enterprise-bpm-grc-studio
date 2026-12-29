@@ -56,7 +56,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `models/bpmn/CHG-01-change-approval-collaboration.bpmn` | OMG BPMN 2.0.2 XML | Multi-pool Change Management collaboration (`Event-Based Gateway`, `Boundary Error`, `Compensation`, `Call Activity` to `INC-01`, full BPMN DI). |
 | `models/bpmn/INC-01-incident-triage-escalation.bpmn` | OMG BPMN 2.0.2 XML | Incident Triage & Escalation (`Black-Box Pool`, `Embedded Sub-Process`, `Escalation` & `Non-Interrupting Timer` SLA boundary events, full BPMN DI). |
-| `models/dmn/DMN-01-change-risk-matrix.dmn` | OMG DMN 1.5 XML | `FIRST` hit-policy Change Risk & Approval Matrix (`8` rules: monotonic `CHG_R1..R8` covering all `72` valid input states + fail-closed `<defaultOutputEntry>` `CRITICAL / CAB_DUAL_APPROVAL`). |
+| `models/dmn/DMN-01-change-risk-matrix.dmn` | OMG DMN 1.5 XML | `UNIQUE` hit-policy Change Risk & Approval Matrix (`8` disjoint monotonic rules `CHG_R1..R8` covering all `72` valid input states + fail-closed `<defaultOutputEntry>` `CRITICAL / CAB_DUAL_APPROVAL`). |
 | `models/dmn/DMN-02-incident-severity-routing.dmn` | OMG DMN 1.5 XML | `UNIQUE` hit-policy Incident Severity & SLA routing (`4` disjoint rules `INC_R1..R4` covering `recurrence_7d >= 0` + `<outputValues>` + fail-closed `<defaultOutputEntry>` `SEV-1`). |
 | `governance/RCM_Control_Matrix.md` | GRC Documentation | SOX / Big-4 ITGC Risk & Control Matrix (`RCM-01..06`) with Inherent/Residual Risk, ToD vs. ToE separation, IPE (`COSO P13`), and 7-year evidence retention. |
 | `governance/CASE_STUDY_AS_IS_TO_BE.md` | Lean BPM Case Study | End-to-end As-Is → To-Be redesign of Change & Incident Governance with SIPOC, VA/BVA/NVA time analysis calibrated 1:1 to `event-log-miner.mjs`, and Devil's Quadrangle trade-offs. |
