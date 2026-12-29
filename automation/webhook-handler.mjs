@@ -80,7 +80,7 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
   }
   let tsPrefix = null;
   if (tsHeader !== undefined && tsHeader !== null && tsHeader !== '') {
-    if (!/^\d{10,13}$/.test(String(tsHeader).trim())) {
+    if (!/^\d{10}$/.test(String(tsHeader).trim())) {
       return false;
     }
     const tsSec = Number(String(tsHeader).trim());
@@ -122,6 +122,7 @@ export function validateChangeRequest(payload) {
     'change_id',
     'requester_id',
     'approver_id',
+    'secondary_approver_id',
     'change_scope',
     'touches_regulated_data',
     'has_automated_rollback',
@@ -143,6 +144,12 @@ export function validateChangeRequest(payload) {
   if (typeof payload.approver_id !== 'string' || !ACTOR_ID_RE.test(payload.approver_id)) {
     errors.push('approver_id is required and must be 3-64 lowercase alphanumeric/._- chars');
   }
+  if (
+    payload.secondary_approver_id !== undefined &&
+    (typeof payload.secondary_approver_id !== 'string' || !ACTOR_ID_RE.test(payload.secondary_approver_id))
+  ) {
+    errors.push('secondary_approver_id, when provided, must be 3-64 lowercase alphanumeric/._- chars');
+  }
   if (!ALLOWED_CHANGE_SCOPES.includes(payload.change_scope)) {
     errors.push(`change_scope must be one of: ${ALLOWED_CHANGE_SCOPES.join(', ')}`);
   }
@@ -163,13 +170,24 @@ export function validateChangeRequest(payload) {
     return { valid: false, status: 400, code: 'SCHEMA_VALIDATION_FAILED', errors };
   }
 
-  // RCM-02: Segregation of Duties — requester cannot self-approve.
+  // RCM-02: Segregation of Duties — requester cannot self-approve; secondary approver must be distinct.
   if (payload.approver_id === payload.requester_id) {
     return {
       valid: false,
       status: 403,
       code: 'SOD_VIOLATION',
       errors: ['approver_id must differ from requester_id (Segregation of Duties)'],
+    };
+  }
+  if (
+    payload.secondary_approver_id !== undefined &&
+    (payload.secondary_approver_id === payload.requester_id || payload.secondary_approver_id === payload.approver_id)
+  ) {
+    return {
+      valid: false,
+      status: 403,
+      code: 'SOD_VIOLATION',
+      errors: ['secondary_approver_id must differ from both requester_id and approver_id (Dual Approval SoD)'],
     };
   }
 
@@ -236,14 +254,25 @@ export function createMockTicketStore() {
   };
 }
 
+function canonicalJsonStringify(value) {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJsonStringify(v)).join(',')}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonStringify(value[k])}`).join(',')}}`;
+}
+
 /**
  * End-to-end idempotent webhook processor:
- *   1. Verify HMAC-SHA256 in constant time (RCM-01)
+ *   1. Verify HMAC-SHA256 in constant time with fail-closed anti-replay timestamp (RCM-01)
  *   2. Parse JSON & enforce schema + SoD (RCM-02)
  *   3. Evaluate DMN-01 Change Risk directly from canonical XML fail-closed (RCM-03)
- *   4. Persist idempotently in Jira store
+ *   4. Persist idempotently in Jira store using canonicalized JSON digest
  */
-export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore, timestampHeader, nowMs, requireTimestamp = false }) {
+export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore, timestampHeader, nowMs, requireTimestamp = true }) {
   if (!verifyHmacSignature(rawBody, signatureHeader, secret, { timestampHeader, nowMs, requireTimestamp })) {
     return { status: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] };
   }
@@ -263,15 +292,22 @@ export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketSto
 
   const decision = evaluateChangeRisk(payload);
   const store = ticketStore ?? createMockTicketStore();
-  const payloadSha256 = crypto.createHash('sha256').update(rawText).digest('hex');
+  const payloadSha256 = crypto.createHash('sha256').update(canonicalJsonStringify(payload)).digest('hex');
+  const initialStatus =
+    decision.approval_gate === 'AUTO_STANDARD'
+      ? 'AUTO_APPROVED'
+      : decision.approval_gate === 'CAB_DUAL_APPROVAL' && !payload.secondary_approver_id
+        ? 'PENDING_DUAL_APPROVAL'
+        : 'PENDING_APPROVAL';
   const { duplicate, conflict, ticket } = store.upsert(payload.change_id, {
     requester_id: payload.requester_id,
     approver_id: payload.approver_id,
+    ...(payload.secondary_approver_id ? { secondary_approver_id: payload.secondary_approver_id } : {}),
     change_scope: payload.change_scope,
     service_tier: payload.service_tier,
     payload_sha256: payloadSha256,
     decision,
-    status: decision.approval_gate === 'AUTO_STANDARD' ? 'AUTO_APPROVED' : 'PENDING_APPROVAL',
+    status: initialStatus,
   });
 
   if (conflict) {

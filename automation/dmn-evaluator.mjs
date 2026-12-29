@@ -6,19 +6,21 @@
 // and all 7 OMG DMN 1.5 hit policies.
 
 import fs from 'node:fs';
+import path from 'node:path';
 
 const MAX_XML_BYTES = 1_048_576; // 1 MiB cap
 const MAX_XML_DEPTH = 64;
+const MAX_FEEL_DEPTH = 32;
 export const MAX_XML_ELEMENTS = 10_000;
 const ALLOWED_DMN_NAMESPACES = new Set(['https://www.omg.org/spec/DMN/20230324/MODEL/']);
 const XML_ENTITY_RE = /&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g;
-const ISO_INTERVAL_AT_RE = /^[\[\(\]]\s*-?\d+(?:\.\d+)?\s*\.\.\s*-?\d+(?:\.\d+)?\s*[\]\)\[]/;
-const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/;
+const ISO_INTERVAL_AT_RE = /^[\[\(\]]\s*-?(?:\d+(?:\.\d+)?|\.\d+)\s*\.\.\s*-?(?:\d+(?:\.\d+)?|\.\d+)\s*[\]\)\[]/;
+const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*\.\.\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*([\]\)\[])$/;
 const FEEL_STRING_RE = /^"(?:[^"\\]|\\.)*"$/;
-const FEEL_CMP_RE = /^(<=|>=|<|>)\s*(.+)$/;
-const SIMPLE_INPUT_EXPR_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const FEEL_CMP_RE = /^(<=|>=|<|>|=(?!=))\s*(.+)$/;
+const SIMPLE_INPUT_EXPR_RE = /^[A-Za-z_][A-Za-z0-9_ ]*(?:\.[A-Za-z_][A-Za-z0-9_ ]*)*$/;
 
-function unescapeXml(str, fileLabel = '<memory.dmn>') {
+export function unescapeXml(str, fileLabel = '<memory.dmn>') {
   return String(str ?? '').replace(XML_ENTITY_RE, (match, hex, dec, named) => {
     if (hex !== undefined || dec !== undefined) {
       const cp = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
@@ -46,6 +48,9 @@ function parseTagAttrs(raw, fileLabel = '<memory.dmn>') {
   const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
   while ((m = re.exec(raw)) !== null) {
+    if (Object.prototype.hasOwnProperty.call(attrs, m[1])) {
+      throw new Error(`Duplicate XML attribute '${m[1]}' in ${fileLabel}`);
+    }
     attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3], fileLabel);
   }
   return attrs;
@@ -273,19 +278,32 @@ export function splitFeelList(expr) {
 
 function decodeFeelString(raw) {
   const inner = raw.slice(1, -1);
-  return inner.replace(/\\(.)/g, (_, ch) => {
+  return inner.replace(/\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{6})|(.))/g, (match, u4, u6, ch) => {
+    if (u4 !== undefined || u6 !== undefined) {
+      const cp = Number.parseInt(u4 ?? u6, 16);
+      if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        throw new Error(`Invalid FEEL Unicode escape '${match}'`);
+      }
+      return String.fromCodePoint(cp);
+    }
     if (ch === 'n') return '\n';
     if (ch === 'r') return '\r';
     if (ch === 't') return '\t';
+    if (ch === 'b') return '\b';
+    if (ch === 'f') return '\f';
+    if (ch === '\\' || ch === '"' || ch === "'") return ch;
     return ch;
   });
 }
 
 /**
  * Parse a FEEL scalar or list literal (string, boolean, number, null, list).
- * Throws explicitly on unsupported FEEL literals (no silent string fallback).
+ * Throws explicitly on unsupported FEEL literals or excessive nesting depth.
  */
-export function parseFeelLiteral(raw) {
+export function parseFeelLiteral(raw, depth = 0) {
+  if (depth > MAX_FEEL_DEPTH) {
+    throw new Error(`FEEL_MAX_DEPTH_EXCEEDED: FEEL literal nesting exceeds ${MAX_FEEL_DEPTH}`);
+  }
   const trimmed = String(raw ?? '').trim();
   if (trimmed === 'true') return true;
   if (trimmed === 'false') return false;
@@ -293,13 +311,13 @@ export function parseFeelLiteral(raw) {
   if (FEEL_STRING_RE.test(trimmed)) {
     return decodeFeelString(trimmed);
   }
-  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+  if (/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
     return Number(trimmed);
   }
   if (trimmed.startsWith('[') && trimmed.endsWith(']') && !ISO_INTERVAL_FULL_RE.test(trimmed)) {
     const inner = trimmed.slice(1, -1).trim();
     if (inner === '') return [];
-    return splitFeelList(inner).map(parseFeelLiteral);
+    return splitFeelList(inner).map((item) => parseFeelLiteral(item, depth + 1));
   }
   throw new Error(`Unsupported FEEL literal: '${trimmed}'`);
 }
@@ -318,7 +336,7 @@ function feelDeepEqual(a, b) {
   return false;
 }
 
-function extractTopLevelNot(expr) {
+export function extractTopLevelNot(expr) {
   const m = /^not\s*\(/.exec(expr);
   if (!m || !expr.endsWith(')')) return null;
   let depth = 0;
@@ -360,14 +378,17 @@ function extractTopLevelNot(expr) {
  * Per OMG DMN 1.5 §10.3.2.15, ordering (<, <=, >, >=) is only defined on ordered types
  * (number, string) — never boolean — and comparisons against null or NaN yield null.
  */
-function evalSingleFeelAtom(testExpr, value) {
+function evalSingleFeelAtom(testExpr, value, depth = 0) {
+  if (depth > MAX_FEEL_DEPTH) {
+    throw new Error(`FEEL_MAX_DEPTH_EXCEEDED: FEEL unary test nesting exceeds ${MAX_FEEL_DEPTH}`);
+  }
   const t = testExpr.trim();
   if (t === '-' || t === '') return true;
 
   // Negation: not(...) — non-greedy balanced parenthesis check
   const notInner = extractTopLevelNot(t);
   if (notInner !== null) {
-    const inner = evalFeelUnaryTest(notInner, value);
+    const inner = evalFeelUnaryTest(notInner, value, depth + 1);
     return inner === null ? null : !inner;
   }
 
@@ -390,11 +411,17 @@ function evalSingleFeelAtom(testExpr, value) {
     return leftOk && rightOk;
   }
 
-  // Standard S-FEEL ordering comparison: <=, >=, <, > (no non-standard !=; booleans are NOT orderable)
+  // Standard S-FEEL comparison: <=, >=, <, >, = (no non-standard !=; booleans are NOT orderable)
   const cmpMatch = FEEL_CMP_RE.exec(t);
   if (cmpMatch) {
     const op = cmpMatch[1];
-    const rhs = parseFeelLiteral(cmpMatch[2]);
+    const rhs = parseFeelLiteral(cmpMatch[2], depth + 1);
+    if (op === '=') {
+      if (rhs === null) return value === null || value === undefined;
+      if (value === null || value === undefined) return false;
+      if (typeof value === 'number' && !Number.isFinite(value)) return null;
+      return feelDeepEqual(value, rhs);
+    }
     if (
       value === null ||
       value === undefined ||
@@ -412,7 +439,7 @@ function evalSingleFeelAtom(testExpr, value) {
   }
 
   // Literal equality (string, boolean, number, null, list)
-  const lit = parseFeelLiteral(t);
+  const lit = parseFeelLiteral(t, depth + 1);
   if (lit === null) return value === null || value === undefined;
   if (value === null || value === undefined) return false;
   if (typeof value === 'number' && !Number.isFinite(value)) return null;
@@ -422,7 +449,10 @@ function evalSingleFeelAtom(testExpr, value) {
 /**
  * Evaluate a FEEL 1.5 unary test expression using three-valued logic (returns true | false | null).
  */
-export function evalFeelUnaryTest(expr, value) {
+export function evalFeelUnaryTest(expr, value, depth = 0) {
+  if (depth > MAX_FEEL_DEPTH) {
+    throw new Error(`FEEL_MAX_DEPTH_EXCEEDED: FEEL unary test nesting exceeds ${MAX_FEEL_DEPTH}`);
+  }
   const trimmed = String(expr ?? '').trim();
   if (trimmed === '-' || trimmed === '') return true;
 
@@ -432,14 +462,14 @@ export function evalFeelUnaryTest(expr, value) {
     if (innerTrimmed === '' || innerTrimmed === '-') {
       throw new Error(`Invalid FEEL not() expression: '${trimmed}' requires a non-empty unary test`);
     }
-    const inner = evalFeelUnaryTest(innerTrimmed, value);
+    const inner = evalFeelUnaryTest(innerTrimmed, value, depth + 1);
     return inner === null ? null : !inner;
   }
 
   const parts = splitFeelList(trimmed);
   let sawNull = false;
   for (const part of parts) {
-    const res = evalSingleFeelAtom(part, value);
+    const res = evalSingleFeelAtom(part, value, depth + 1);
     if (res === true) return true;
     if (res === null) sawNull = true;
   }
@@ -541,13 +571,16 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
         if (FORBIDDEN_OUTPUT_KEYS.has(outName)) {
           throw new Error(`DMN_FORBIDDEN_OUTPUT_NAME: forbidden output name '${outName}'`);
         }
+        const outTypeRef = out.attrs.typeRef ?? 'string';
+        const outDef = itemDefs.get(outTypeRef);
+        const resolvedOutputValues = rawOv
+          ? rawOv.map((v) => (ISO_INTERVAL_FULL_RE.test(v) || FEEL_CMP_RE.test(v) ? v : parseFeelLiteral(v)))
+          : (outDef?.allowedValues ?? null);
         return {
           id: out.attrs.id ?? '',
           name: outName,
-          typeRef: out.attrs.typeRef ?? 'string',
-          outputValues: rawOv
-            ? rawOv.map((v) => (ISO_INTERVAL_FULL_RE.test(v) || FEEL_CMP_RE.test(v) ? v : parseFeelLiteral(v)))
-            : null,
+          typeRef: outDef?.baseType ?? outTypeRef,
+          outputValues: resolvedOutputValues,
           outputValuesRaw: rawOv,
           hasDefault: Boolean(defNode),
           defaultValue: defNode ? parseFeelLiteral(childText(defNode, 'text')) : undefined,
@@ -601,9 +634,13 @@ export function parseDmnDecisionTable(rawXml, fileLabel = '<memory.dmn>') {
 }
 
 function readDmnFileSafe(filePath) {
-  const stat = fs.lstatSync(filePath);
+  const resolved = path.resolve(filePath);
+  const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink()) {
     throw new Error(`Symlink rejected for DMN model: ${filePath}`);
+  }
+  if (fs.realpathSync(resolved) !== resolved) {
+    throw new Error(`Symlinked ancestor directory rejected for DMN model: ${filePath}`);
   }
   if (!stat.isFile()) {
     throw new Error(`DMN model path is not a regular file: ${filePath}`);
@@ -611,7 +648,7 @@ function readDmnFileSafe(filePath) {
   if (stat.size > MAX_XML_BYTES) {
     throw new Error(`DMN file exceeds ${MAX_XML_BYTES} byte cap: ${filePath}`);
   }
-  return fs.readFileSync(filePath, 'utf8');
+  return fs.readFileSync(resolved, 'utf8');
 }
 
 /**
@@ -637,7 +674,7 @@ function resolveInputValue(input, expr) {
     return input[s];
   }
   if (s.includes('.')) {
-    const parts = s.split('.');
+    const parts = s.split('.').map((p) => p.trim());
     let cur = input;
     for (const part of parts) {
       if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, part)) {

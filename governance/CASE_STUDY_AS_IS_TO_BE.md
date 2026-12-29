@@ -72,7 +72,7 @@ flowchart TB
     classDef neutral fill:#56B4E9,stroke:#1B6B93,color:#000000
     classDef tension fill:#E69F00,stroke:#8C5E00,color:#000000
 
-    Q["Quality and Compliance: STRONG GAIN (0 SoD bypass, fail-closed DMN)"]:::gain
+    Q["Quality and Compliance: STRONG GAIN (SoD pre-check + audit, fail-closed DMN)"]:::gain
     T["Time / Lead Time: STRONG GAIN (-89.8% CHG-01 E2E, auto LOW path)"]:::gain
     C["Cost: CONTROLLED (0 EUR runtime deps, upfront modeling effort)"]:::neutral
     F["Flexibility: DELIBERATE TENSION (strict schema, no ad-hoc hotfix bypass)"]:::tension
@@ -86,7 +86,7 @@ flowchart TB
 | Dimension | Direction | Concrete Impact in `To-Be` | Honest Trade-Off & Mitigation |
 | :--- | :---: | :--- | :--- |
 | **Time** | **Strong Gain (`↑↑`)** | End-to-end `CHG-01` Lead Time drops from `54.92 h` (`3,295 min`) to `5.62 h` (`337.27 min` avg, `p50: 157.0 min`); failed releases correlate to `INC-01` within `3–12 min` from `CHANGE_DEPLOYED`. | `HIGH` and `CRITICAL` changes still incur bounded CAB waiting time (`<= 24 h` timer; `23` SLA breaches / `10.45%` in synthetic log) by design to preserve governance integrity. |
-| **Quality & Compliance** | **Strong Gain (`↑↑`)** | `100%` deterministic risk/severity classification (`DMN-01`/`DMN-02`), fail-closed defaults on missing/null data, `0` self-approvals (`403 SOD_VIOLATION`), anti-XXE XML validation, and continuous `NON_CONFORMANT` bypass detection (`RCM-01..06`). | Automated checks catch structural and policy violations early, but still require periodic operational ToE sampling (`RCM §2.2`) to ensure real-world effectiveness. |
+| **Quality & Compliance** | **Strong Gain (`↑↑`)** | `100%` deterministic risk/severity classification (`DMN-01`/`DMN-02`), fail-closed defaults on missing/null data, deterministic self-approval pre-check (`403 SOD_VIOLATION`) + `sod_audit`, anti-XXE XML validation, and continuous `NON_CONFORMANT` bypass detection (`RCM-01..06`). | Automated checks catch structural and policy violations early, but production SOX SoD still requires IdP/OIDC identity binding and periodic operational ToE sampling (`RCM §2.2`). |
 | **Cost** | **Controlled (`→`)** | Zero commercial BPMN/DMN engine licenses or third-party runtime dependencies (`Node.js >= 22` ESM, `MIT`, `0` external SaaS fees). | Shifts cost from recurring manual coordination/audit-chasing to **upfront engineering discipline** (maintaining `.bpmn`/`.dmn` XML, DI layouts, and golden test vectors in CI). |
 | **Flexibility** | **Deliberate Tension (`↓`)** | Strict JSON schema (`400`), mandatory HMAC (`401`), SoD enforcement (`403`), and canonical BPMN paths **intentionally prevent** informal "shoulder-tap" deployments or undocumented hotfixes. | **Mitigation:** High-severity production outages follow the explicit `INC-01` emergency lane (`SEV-1` `15m` SLA) with mandatory post-hoc `PIR` and `RCM` review, preserving agility under crisis without breaking auditability. |
 

@@ -33,6 +33,13 @@
       "maxLength": 64,
       "pattern": "^[a-z0-9._-]+$"
     },
+    "secondary_approver_id": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9._-]+$",
+      "description": "Optional second distinct CAB approver for CAB_DUAL_APPROVAL (DMN-01 R1 / DEFAULT)."
+    },
     "change_scope": {
       "type": "string",
       "enum": [

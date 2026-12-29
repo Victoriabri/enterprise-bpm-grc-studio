@@ -1,7 +1,16 @@
 {
-  "file": "automation/sample-event-log.json",
+  "schema_version": "1.0.0",
+  "schema": "automation/schemas/event-log.schema.json",
+  "file": "sample-event-log.json",
   "algorithm": "sha256",
   "sha256": "6f8ed32edde962dfa459f28e4498e18a65c754a5ccc5b0faa6de209d4464084e",
-  "ipe_control": "IPE-01",
-  "schema": "automation/schemas/event-log.schema.json"
+  "bytes": 457299,
+  "dataset_version": "2.0.0",
+  "seed": 20260301,
+  "events_count": 1553,
+  "cases_summary": {
+    "total": 320,
+    "CHG-01": 220,
+    "INC-01": 100
+  }
 }
