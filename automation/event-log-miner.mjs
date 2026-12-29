@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Offline Process Mining CLI & Library (Zero-Dep Node.js ESM)
-// Derives CHG-01 conformance dynamically from the canonical BPMN 2.0.2 XML graph (ORIGINAL_SYNTHESIS).
+// Derives CHG-01 conformance dynamically from the canonical BPMN 2.0.2 XML graph.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +14,8 @@ const MAX_XML_BYTES = 1_048_576;
 export const CHG01_MILESTONE_NODE_MAP = Object.freeze({
   REQUEST_SUBMITTED: ['Task_SubmitRFC_01'],
   RISK_EVALUATED: ['Task_EvalDMN01_01'],
-  APPROVAL_DECIDED: ['Task_SendApproval_01', 'Task_SendRejection_01'],
+  APPROVAL_GRANTED: ['Task_SendApproval_01'],
+  APPROVAL_REJECTED: ['Task_SendRejection_01'],
   CHANGE_DEPLOYED: ['Task_ExecuteRelease_01'],
   COMPENSATED_AND_ESCALATED: ['Throw_CompRollback_01', 'Call_OpenIncident_01'],
   CLOSED: ['End_ChangeReleased_01', 'End_IncidentOpened_01', 'End_ChangeRejected_01', 'End_SlaEscalated_01'],
@@ -175,6 +176,9 @@ export function loadBpmnTransitionGraph(bpmnPath = DEFAULT_CHG01_BPMN, milestone
   if (!stat.isFile()) {
     throw new Error(`BPMN model path is not a regular file: ${bpmnPath}`);
   }
+  if (stat.size > MAX_XML_BYTES) {
+    throw new Error(`BPMN model exceeds ${MAX_XML_BYTES} byte cap: ${bpmnPath}`);
+  }
   const rawXml = fs.readFileSync(bpmnPath, 'utf8');
   return extractBpmnTransitionGraph(rawXml, milestoneNodeMap);
 }
@@ -284,7 +288,14 @@ export function mineEventLog(events, options = {}) {
   let chg01FirstPass = 0;
 
   for (const c of casesMap.values()) {
-    c.events.sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+    c.events.sort((a, b) => {
+      const ta = Date.parse(a.timestamp);
+      const tb = Date.parse(b.timestamp);
+      if (Number.isFinite(ta) && Number.isFinite(tb)) return ta - tb;
+      if (Number.isFinite(ta)) return -1;
+      if (Number.isFinite(tb)) return 1;
+      return 0;
+    });
     const trace = c.events.map((e) => e.activity);
     const variantKey = `${c.process_id}: ${trace.join(' -> ')}`;
     variantCounts.set(variantKey, (variantCounts.get(variantKey) ?? 0) + 1);
