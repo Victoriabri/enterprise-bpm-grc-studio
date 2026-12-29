@@ -149,7 +149,7 @@ export function validateChangeRequest(payload) {
 
 /**
  * Direct XML-backed evaluator for models/dmn/DMN-01-change-risk-matrix.dmn (Hit Policy: FIRST).
- * Enforces complete input domain fail-closed to DMN-01 R9 (CRITICAL / CAB_DUAL_APPROVAL).
+ * Enforces complete input domain fail-closed via <defaultOutputEntry> to DMN-01 DEFAULT (CRITICAL / CAB_DUAL_APPROVAL).
  */
 export function evaluateChangeRisk(input) {
   const result = evaluateDmnTable(DMN01_TABLE, input, { enforceCompleteDomain: true });
