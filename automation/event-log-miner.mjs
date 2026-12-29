@@ -216,22 +216,76 @@ export function verifyManifestSignature(manifest, publicKeyPem) {
   }
 }
 
+function computeCaseEventsDigest(caseEvents) {
+  const sorted = [...caseEvents].sort(
+    (a, b) =>
+      String(a.start_ts ?? '').localeCompare(String(b.start_ts ?? '')) ||
+      String(a.complete_ts ?? '').localeCompare(String(b.complete_ts ?? '')) ||
+      String(a.activity ?? '').localeCompare(String(b.activity ?? '')) ||
+      String(a.resource ?? '').localeCompare(String(b.resource ?? '')) ||
+      String(a.outcome ?? '').localeCompare(String(b.outcome ?? '')),
+  );
+  const canonical = sorted.map((ev) => canonicalizeValue(ev));
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
 /**
- * Reconcile distinct case_ids in an event log against an external source ledger (IPE-01 C&A: delta == 0).
+ * Build a deterministic COSO P13 IPE-01 reconciliation ledger (v2.0.0) binding distinct case_ids,
+ * total events_count, and per-case event counts + SHA-256 digests.
  */
-export function reconcileEventLogCaseIds(events, expectedCaseIds) {
+export function buildEventLogLedger(dataset) {
+  if (!dataset || typeof dataset !== 'object' || !Array.isArray(dataset.events)) {
+    throw new TypeError('dataset must be an object with an events array');
+  }
+  const byCase = new Map();
+  for (const ev of dataset.events) {
+    if (!ev || typeof ev.case_id !== 'string' || ev.case_id.length === 0) continue;
+    if (!byCase.has(ev.case_id)) byCase.set(ev.case_id, []);
+    byCase.get(ev.case_id).push(ev);
+  }
+  const caseIds = [...byCase.keys()].sort();
+  const caseDigests = {};
+  for (const cid of caseIds) {
+    const evs = byCase.get(cid);
+    caseDigests[cid] = {
+      events_count: evs.length,
+      events_sha256: computeCaseEventsDigest(evs),
+    };
+  }
+  return {
+    schema_version: '2.0.0',
+    origin: 'SYNTHETIC / ILLUSTRATIVE (IPE-01 offline CI reconciliation fixture)',
+    dataset_version: dataset.dataset_version ?? null,
+    seed: dataset.seed ?? null,
+    cases_count: caseIds.length,
+    events_count: dataset.events.length,
+    hash_algorithm: 'sha256',
+    case_ids: caseIds,
+    case_digests: caseDigests,
+  };
+}
+
+/**
+ * Reconcile distinct case_ids (and in v2.0.0 ledgers, per-case event counts & SHA-256 digests)
+ * against an external source ledger (IPE-01 C&A: delta == 0).
+ */
+export function reconcileEventLogCaseIds(events, expected) {
   if (!Array.isArray(events)) {
     throw new TypeError('events must be an array');
   }
+  const isLedgerObj = expected && typeof expected === 'object' && !Array.isArray(expected);
+  const expectedCaseIds = isLedgerObj ? expected.case_ids : expected;
   if (!Array.isArray(expectedCaseIds)) {
-    throw new TypeError('expectedCaseIds must be an array');
+    throw new TypeError('expectedCaseIds must be an array or v2.0.0 ledger object');
   }
-  const logIds = new Set();
+  const byCase = new Map();
   for (const ev of events) {
     if (ev && typeof ev.case_id === 'string' && ev.case_id.length > 0) {
-      logIds.add(ev.case_id);
+      if (!byCase.has(ev.case_id)) byCase.set(ev.case_id, []);
+      byCase.get(ev.case_id).push(ev);
     }
   }
+  const logIds = new Set(byCase.keys());
   const ledgerIds = new Set();
   for (const id of expectedCaseIds) {
     if (typeof id !== 'string' || id.length === 0) {
@@ -244,14 +298,51 @@ export function reconcileEventLogCaseIds(events, expectedCaseIds) {
   }
   const missingFromLog = [...ledgerIds].filter((id) => !logIds.has(id)).sort();
   const extraInLog = [...logIds].filter((id) => !ledgerIds.has(id)).sort();
-  const delta = missingFromLog.length + extraInLog.length;
+  const eventCountMismatches = [];
+  const digestMismatches = [];
+  let level = 'case_id_only';
+  if (isLedgerObj && expected.case_digests && typeof expected.case_digests === 'object' && !Array.isArray(expected.case_digests)) {
+    level = 'case_and_event_digest';
+    for (const cid of ledgerIds) {
+      const logEvs = byCase.get(cid);
+      if (!logEvs) continue;
+      const entry = expected.case_digests[cid];
+      if (!entry || typeof entry.events_count !== 'number' || typeof entry.events_sha256 !== 'string' || !HEX64_RE.test(entry.events_sha256)) {
+        digestMismatches.push(cid);
+        continue;
+      }
+      if (logEvs.length !== entry.events_count) {
+        eventCountMismatches.push(cid);
+      } else {
+        const actualDig = computeCaseEventsDigest(logEvs);
+        const aBuf = Buffer.from(actualDig, 'hex');
+        const eBuf = Buffer.from(entry.events_sha256.toLowerCase(), 'hex');
+        if (aBuf.length !== eBuf.length || !crypto.timingSafeEqual(aBuf, eBuf)) {
+          digestMismatches.push(cid);
+        }
+      }
+    }
+  }
+  const totalEventsMismatch =
+    isLedgerObj && typeof expected.events_count === 'number' && events.length !== expected.events_count ? 1 : 0;
+  const delta =
+    missingFromLog.length +
+    extraInLog.length +
+    eventCountMismatches.length +
+    digestMismatches.length +
+    totalEventsMismatch;
   return {
     valid: delta === 0,
     delta,
+    reconciliation_level: level,
     ledger_count: ledgerIds.size,
     log_count: logIds.size,
+    ledger_events_count: isLedgerObj && typeof expected.events_count === 'number' ? expected.events_count : null,
+    log_events_count: events.length,
     missing_from_log: missingFromLog,
     extra_in_log: extraInLog,
+    event_count_mismatches: eventCountMismatches,
+    digest_mismatches: digestMismatches,
   };
 }
 
@@ -510,20 +601,24 @@ function resolveInc01Severity(events, trace, dmn02Table = null) {
   if (trace.includes('CONTAINED')) {
     return 'SEV-1';
   }
-  const sevEv = events.find((e) => e.activity === 'SEVERITY_CLASSIFIED');
-  if (sevEv) {
+  const sevEvents = events.filter((e) => e.activity === 'SEVERITY_CLASSIFIED');
+  if (sevEvents.length > 0) {
     const candidates = [];
-    // Re-evaluate dmn_inputs directly when present so spoofed outcome='SEV-3' cannot suppress SLA breach
-    if (dmn02Table && sevEv.dmn_inputs && typeof sevEv.dmn_inputs === 'object' && !Array.isArray(sevEv.dmn_inputs)) {
-      const evalRes = evaluateDmnTable(dmn02Table, sevEv.dmn_inputs, { enforceCompleteDomain: true });
-      const evalSev = evalRes?.output?.severity;
-      if (evalSev && SEV_ORDER[evalSev]) candidates.push(evalSev);
-    }
-    if (sevEv.dmn_rule === 'DMN-02 R1' || sevEv.dmn_rule === 'DMN-02 DEFAULT') candidates.push('SEV-1');
-    else if (sevEv.dmn_rule === 'DMN-02 R2' || sevEv.dmn_rule === 'DMN-02 R3') candidates.push('SEV-2');
-    else if (sevEv.dmn_rule === 'DMN-02 R4') candidates.push('SEV-3');
-    if (sevEv.outcome === 'SEV-1' || sevEv.outcome === 'SEV-2' || sevEv.outcome === 'SEV-3') {
-      candidates.push(sevEv.outcome);
+    for (const sevEv of sevEvents) {
+      // Re-evaluate dmn_inputs directly when present so spoofed outcome='SEV-3' or prior classification cannot suppress SLA breach
+      const hasInputs = sevEv.dmn_inputs && typeof sevEv.dmn_inputs === 'object' && !Array.isArray(sevEv.dmn_inputs);
+      if (dmn02Table && hasInputs) {
+        const evalRes = evaluateDmnTable(dmn02Table, sevEv.dmn_inputs, { enforceCompleteDomain: true });
+        const evalSev = evalRes?.output?.severity;
+        if (evalSev && SEV_ORDER[evalSev]) candidates.push(evalSev);
+      }
+      if (sevEv.dmn_rule === 'DMN-02 R1' || sevEv.dmn_rule === 'DMN-02 DEFAULT') candidates.push('SEV-1');
+      else if (sevEv.dmn_rule === 'DMN-02 R2' || sevEv.dmn_rule === 'DMN-02 R3') candidates.push('SEV-2');
+      else if (sevEv.dmn_rule === 'DMN-02 R4') candidates.push('SEV-3');
+      else if (!hasInputs) candidates.push('SEV-1'); // fail-closed on unknown rule without dmn_inputs
+      if (sevEv.outcome === 'SEV-1' || sevEv.outcome === 'SEV-2' || sevEv.outcome === 'SEV-3') {
+        candidates.push(sevEv.outcome);
+      }
     }
     if (candidates.length > 0) {
       return candidates.reduce((strictest, cur) => (SEV_ORDER[cur] > SEV_ORDER[strictest] ? cur : strictest));
@@ -1266,10 +1361,35 @@ export function mineEventLog(events, options = {}) {
     overallWaitMs.push(caseWaitMs);
 
     // RCM-02 automated Segregation of Duties audit on CHG-01 AND INC-01 (IPE-01)
-    const normActor = (v) =>
-      typeof v === 'string' && v.trim().length > 0
-        ? v.normalize('NFKC').replace(/\p{Cf}/gu, '').trim().toLowerCase()
-        : null;
+    const ACTOR_ASCII_RE = /^[a-z0-9._-]+$/;
+    const NON_HUMAN_SERVICE_ACCOUNTS = new Set([
+      'auto-gate',
+      'dmn-engine',
+      'release-pipeline',
+      'alert-router',
+      'ci-runner',
+      'audit-bot',
+    ]);
+    const CONFUSABLE_MAP = {
+      '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c',
+      '\u0443': 'y', '\u0445': 'x', '\u0456': 'i', '\u0455': 's', '\u0458': 'j',
+      '\u03b1': 'a', '\u03bf': 'o', '\u03c1': 'p',
+    };
+    const toConfusableSkeleton = (s) =>
+      s ? s.replace(/[\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0455\u0458\u03b1\u03bf\u03c1]/g, (ch) => CONFUSABLE_MAP[ch] ?? ch) : s;
+    const normActor = (v) => {
+      if (typeof v !== 'string' || v.trim().length === 0) return null;
+      const base = v.normalize('NFKC').replace(/\p{Cf}/gu, '').trim().toLowerCase();
+      const cleaned = base.replace(/\p{Mn}/gu, '');
+      return cleaned.length > 0 ? cleaned : null;
+    };
+    const emittedCaseReasons = new Set();
+    const pushCaseViolation = (obj) => {
+      const dedupKey = `${obj.case_id}:${obj.reason}:${obj.requester_actor ?? ''}:${obj.approver_actor ?? ''}:${obj.deployer_actor ?? ''}`;
+      if (emittedCaseReasons.has(dedupKey)) return;
+      emittedCaseReasons.add(dedupKey);
+      sodAuditViolations.push(obj);
+    };
     if (c.process_id === 'CHG-01') {
       const dmn01Table = getCachedDmnTable(options.dmn01Path ?? DEFAULT_DMN01_PATH);
       const submitEvents = c.events.filter((e) => e.activity === 'REQUEST_SUBMITTED');
@@ -1288,7 +1408,7 @@ export function mineEventLog(events, options = {}) {
           evalRule = evalRes?.output?.dmn_rule ?? (evalRes?.ruleId ? evalRes.ruleId.replace(/^CHG_/, 'DMN-01 ') : 'DMN-01 DEFAULT');
           evalRank = getDmn01Rank(evalRule);
           if (evalRule !== re.dmn_rule) {
-            sodAuditViolations.push({
+            pushCaseViolation({
               case_id: c.case_id,
               process_id: 'CHG-01',
               declared_rule: re.dmn_rule,
@@ -1300,12 +1420,17 @@ export function mineEventLog(events, options = {}) {
             allRiskEventsReverifiedR8 = false;
           }
         } else {
-          // Fail-closed: missing/null dmn_inputs can NEVER justify AUTO_STANDARD (DMN-01 R8) or unknown rule
+          // Fail-closed (F-02): missing/null dmn_inputs ALWAYS escalates to DMN-01 DEFAULT (Dual CAB) for any rule R1..R8
           allRiskEventsReverifiedR8 = false;
-          if (!declaredValid || re.dmn_rule === 'DMN-01 R8') {
-            evalRule = 'DMN-01 DEFAULT';
-            evalRank = 9;
-          }
+          evalRule = 'DMN-01 DEFAULT';
+          evalRank = 9;
+          pushCaseViolation({
+            case_id: c.case_id,
+            process_id: 'CHG-01',
+            declared_rule: re.dmn_rule ?? null,
+            evaluated_rule: 'DMN-01 DEFAULT',
+            reason: 'missing_dmn01_inputs',
+          });
         }
         const rank = Math.max(declaredRank, evalRank);
         const chosenRule = evalRank >= declaredRank ? evalRule : re.dmn_rule;
@@ -1328,7 +1453,7 @@ export function mineEventLog(events, options = {}) {
       if (riskEvents.length > 0 && approveEvents.length > 0) {
         const minRiskCompleteMs = Math.min(...riskEvents.map((r) => r._completeMs));
         if (approveEvents.some((a) => a._startMs < minRiskCompleteMs)) {
-          sodAuditViolations.push({
+          pushCaseViolation({
             case_id: c.case_id,
             process_id: 'CHG-01',
             reason: 'approval_before_risk_eval_complete',
@@ -1336,43 +1461,118 @@ export function mineEventLog(events, options = {}) {
         }
       }
 
-      // Temporal check: every CHANGE_DEPLOYED must be preceded by an APPROVAL_GRANTED as the MOST RECENT completed decision,
-      // and we collect the exact authorizing approval window per deploy so post-deploy rejections cannot erase SoD checks.
+      // Collect requester actors from ALL events in the case (F-03) + submitEvents resources, and deploy actors in O(D)
+      const reqActors = new Set();
+      const reqSkeletons = new Set();
+      for (const ev of c.events) {
+        const r1 = normActor(ev.requester_id);
+        if (r1) {
+          reqActors.add(r1);
+          reqSkeletons.add(toConfusableSkeleton(r1));
+        }
+      }
+      for (const se of submitEvents) {
+        const r2 = normActor(se.resource);
+        if (r2) {
+          reqActors.add(r2);
+          reqSkeletons.add(toConfusableSkeleton(r2));
+        }
+      }
+      const deployActors = new Set();
+      const deploySkeletons = new Set();
+      for (const dep of deployEvents) {
+        const da = normActor(dep.resource);
+        if (da) {
+          deployActors.add(da);
+          deploySkeletons.add(toConfusableSkeleton(da));
+        }
+      }
+
+      // O((D + A + R) log(D + A + R)) two-pointer incremental epoch sweep (closes F-01 O(D^2 * A) DoS)
+      const sortedDeploys = [...deployEvents].sort((a, b) => a._startMs - b._startMs || a._seq - b._seq);
       let hadDeployBypass = false;
-      const perDeployAuthorizingApprovals = [];
-      if (deployEvents.length > 0) {
-        let bypassReason = null;
-        for (const dep of deployEvents) {
-          const priorDecisions = decisionEvents.filter(
-            (ev) => ev._completeMs < dep._startMs || (ev._completeMs === dep._startMs && ev._seq < dep._seq),
-          );
-          if (priorDecisions.length === 0) {
+      let bypassReason = null;
+      const auditedApprovals = [];
+      const auditedApprovalSeqs = new Set();
+      const deployEpochSnapshots = [];
+
+      const recordEpochApproval = (ev, epochState) => {
+        const appRawId = normActor(ev.approver_id);
+        const appRes = normActor(ev.resource);
+        const appActor = appRawId ?? appRes;
+        const secActor = normActor(ev.secondary_approver_id);
+        if (!(appRes === 'auto-gate' && appRawId === null)) {
+          epochState.allAutoGate = false;
+        }
+        const resValidAscii = appRes !== null && ACTOR_ASCII_RE.test(appRes);
+        const appValidAscii = appActor !== null && ACTOR_ASCII_RE.test(appActor);
+        const isResBot = appRes !== null && NON_HUMAN_SERVICE_ACCOUNTS.has(appRes);
+        const hasResMismatch = appRawId !== null && appRes !== null && !isResBot && appRawId !== appRes;
+        if (hasResMismatch) {
+          if (resValidAscii && !isResBot) epochState.distinctApprovers.add(appRes);
+        } else if (appValidAscii && !NON_HUMAN_SERVICE_ACCOUNTS.has(appActor) && !isResBot) {
+          epochState.distinctApprovers.add(appActor);
+        }
+        if (
+          secActor &&
+          ACTOR_ASCII_RE.test(secActor) &&
+          !NON_HUMAN_SERVICE_ACCOUNTS.has(secActor) &&
+          !isResBot &&
+          !hasResMismatch &&
+          secActor !== appActor &&
+          secActor !== appRes
+        ) {
+          epochState.distinctApprovers.add(secActor);
+        }
+        epochState.approvals.push(ev);
+      };
+
+      const makeEpoch = () => ({ approvals: [], distinctApprovers: new Set(), allAutoGate: true });
+      let decIdx = 0;
+      let latestDecision = null;
+      let hadEarlierApproval = false;
+      let curEpoch = makeEpoch();
+
+      if (sortedDeploys.length > 0) {
+        for (const dep of sortedDeploys) {
+          while (
+            decIdx < decisionEvents.length &&
+            (decisionEvents[decIdx]._completeMs < dep._startMs ||
+              (decisionEvents[decIdx]._completeMs === dep._startMs && decisionEvents[decIdx]._seq < dep._seq))
+          ) {
+            const dev = decisionEvents[decIdx++];
+            latestDecision = dev;
+            if (dev.activity === 'APPROVAL_GRANTED') {
+              hadEarlierApproval = true;
+              recordEpochApproval(dev, curEpoch);
+            } else {
+              curEpoch = makeEpoch();
+            }
+          }
+          if (!latestDecision) {
             bypassReason = 'unapproved_deploy_bypass';
             break;
           }
-          const latestDecision = priorDecisions[priorDecisions.length - 1];
           if (latestDecision.activity !== 'APPROVAL_GRANTED') {
-            const hadEarlierApproval = priorDecisions.some((ev) => ev.activity === 'APPROVAL_GRANTED');
             bypassReason = hadEarlierApproval ? 'deployed_after_approval_revocation' : 'unapproved_deploy_bypass';
             break;
           }
-          let lastRejBeforeDep = null;
-          for (const pd of priorDecisions) {
-            if (pd.activity === 'APPROVAL_REJECTED') lastRejBeforeDep = pd;
+          deployEpochSnapshots.push({
+            count: curEpoch.approvals.length,
+            distinctApprovers: new Set(curEpoch.distinctApprovers),
+            allAutoGate: curEpoch.allAutoGate,
+          });
+          for (const aev of curEpoch.approvals) {
+            if (!auditedApprovalSeqs.has(aev._seq)) {
+              auditedApprovalSeqs.add(aev._seq);
+              auditedApprovals.push(aev);
+            }
           }
-          const authApps = priorDecisions.filter(
-            (ev) =>
-              ev.activity === 'APPROVAL_GRANTED' &&
-              (!lastRejBeforeDep ||
-                ev._completeMs > lastRejBeforeDep._completeMs ||
-                (ev._completeMs === lastRejBeforeDep._completeMs && ev._seq > lastRejBeforeDep._seq)),
-          );
-          perDeployAuthorizingApprovals.push({ dep, authApps });
         }
         if (bypassReason) {
           hadDeployBypass = true;
           sodUnapprovedDeployBypasses += 1;
-          sodAuditViolations.push({
+          pushCaseViolation({
             case_id: c.case_id,
             process_id: 'CHG-01',
             reason: bypassReason,
@@ -1380,155 +1580,173 @@ export function mineEventLog(events, options = {}) {
         }
       }
 
-      // Active (non-revoked) approvals: only APPROVAL_GRANTED completed strictly after the last APPROVAL_REJECTED
-      let lastRejection = null;
-      for (const de of decisionEvents) {
-        if (de.activity === 'APPROVAL_REJECTED') lastRejection = de;
+      // If no deploy was authorized, audit the final active approval epoch (after last APPROVAL_REJECTED)
+      if (deployEpochSnapshots.length === 0) {
+        while (decIdx < decisionEvents.length) {
+          const dev = decisionEvents[decIdx++];
+          if (dev.activity === 'APPROVAL_GRANTED') {
+            recordEpochApproval(dev, curEpoch);
+          } else {
+            curEpoch = makeEpoch();
+          }
+        }
+        deployEpochSnapshots.push({
+          count: curEpoch.approvals.length,
+          distinctApprovers: new Set(curEpoch.distinctApprovers),
+          allAutoGate: curEpoch.allAutoGate,
+        });
+        for (const aev of curEpoch.approvals) {
+          if (!auditedApprovalSeqs.has(aev._seq)) {
+            auditedApprovalSeqs.add(aev._seq);
+            auditedApprovals.push(aev);
+          }
+        }
       }
-      const activeApproveEvents = lastRejection
-        ? approveEvents.filter(
-            (e) => e._completeMs > lastRejection._completeMs || (e._completeMs === lastRejection._completeMs && e._seq > lastRejection._seq),
-          )
-        : approveEvents;
-
-      // Approval windows to audit: every deploy's authorizing window (cannot be erased by post-deploy rejections),
-      // plus activeApproveEvents if no deploy occurred.
-      const approvalWindowsToAudit =
-        perDeployAuthorizingApprovals.length > 0
-          ? perDeployAuthorizingApprovals.map((w) => w.authApps)
-          : [activeApproveEvents];
 
       // Exclude AUTO_STANDARD ONLY if dmn_inputs were re-verified as DMN-01 R8 AND every audited approval is strictly automated
-      const allAuditedApprovals = approvalWindowsToAudit.flat();
       const isAutoStandard =
         Boolean(submitEv) &&
         allRiskEventsReverifiedR8 &&
         effectiveRiskRule === 'DMN-01 R8' &&
-        allAuditedApprovals.length > 0 &&
-        allAuditedApprovals.every((e) => normActor(e.resource) === 'auto-gate' && normActor(e.approver_id) === null);
+        auditedApprovals.length > 0 &&
+        deployEpochSnapshots.every((s) => s.allAutoGate);
 
       if (approveEvents.length > 0 || deployEvents.length > 0) {
         if (approveEvents.length > 0 && !submitEv) {
-          sodAuditViolations.push({
+          pushCaseViolation({
             case_id: c.case_id,
             reason: 'missing_request_submitted',
           });
+        }
+        // F-04: Always enforce requester != deployer (even on AUTO_STANDARD)
+        if (reqActors.size > 0 && deployActors.size > 0) {
+          for (const depActor of deployActors) {
+            if (reqActors.has(depActor) || reqSkeletons.has(toConfusableSkeleton(depActor))) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                requester_actor: depActor,
+                deployer_actor: depActor,
+                reason: 'requester_equals_deployer',
+              });
+            }
+          }
         }
         if (isAutoStandard && !hadDeployBypass) {
           sodAutoStandardExcluded += 1;
         } else {
           sodAuditChecked += 1;
-          const reqActors = new Set();
-          for (const se of submitEvents) {
-            const r1 = normActor(se.requester_id);
-            const r2 = normActor(se.resource);
-            if (r1) reqActors.add(r1);
-            if (r2) reqActors.add(r2);
-          }
+          for (const approveEv of auditedApprovals) {
+            const appRawId = normActor(approveEv.approver_id);
+            const appResource = normActor(approveEv.resource);
+            const appActor = appRawId ?? appResource;
+            const secActor = normActor(approveEv.secondary_approver_id);
+            const isResBot = appResource !== null && NON_HUMAN_SERVICE_ACCOUNTS.has(appResource);
 
-          const auditApprovalWindow = (windowApprovals) => {
-            const distinctApprovers = new Set();
-            for (const approveEv of windowApprovals) {
-              const appActor = normActor(approveEv.approver_id ?? approveEv.resource);
-              const appResource = normActor(approveEv.resource);
-              const secActor = normActor(approveEv.secondary_approver_id);
-              const appActorSet = new Set([appActor, appResource].filter((a) => a && a !== 'auto-gate'));
-              if (appResource === 'auto-gate' && !normActor(approveEv.approver_id)) {
-                sodAuditViolations.push({
+            for (const cand of [appRawId, appResource, secActor]) {
+              if (cand && !ACTOR_ASCII_RE.test(cand)) {
+                pushCaseViolation({
                   case_id: c.case_id,
                   process_id: 'CHG-01',
-                  effective_rule: effectiveRiskRule,
-                  reason: 'autogate_non_standard_approval',
+                  approver_actor: cand,
+                  reason: 'invalid_actor_identifier',
                 });
-              }
-              if (appActor && appActor !== 'auto-gate') distinctApprovers.add(appActor);
-              if (secActor && secActor !== 'auto-gate' && !appActorSet.has(secActor)) {
-                distinctApprovers.add(secActor);
-              }
-
-              for (const a of appActorSet) {
-                if (reqActors.has(a)) {
-                  sodAuditViolations.push({
-                    case_id: c.case_id,
-                    requester_actor: a,
-                    approver_actor: a,
-                    reason: 'requester_equals_approver',
-                  });
-                  break;
-                }
-              }
-              if (secActor && reqActors.has(secActor)) {
-                sodAuditViolations.push({
-                  case_id: c.case_id,
-                  requester_actor: secActor,
-                  approver_actor: secActor,
-                  reason: 'requester_equals_secondary_approver',
-                });
-              }
-              if (secActor && (appActor === secActor || appActorSet.has(secActor))) {
-                sodAuditViolations.push({
-                  case_id: c.case_id,
-                  approver_actor: appActor,
-                  secondary_approver_actor: secActor,
-                  reason: 'duplicate_secondary_approver',
-                });
-              }
-              for (const deployEv of deployEvents) {
-                const depActor = normActor(deployEv.resource);
-                if (depActor && appActorSet.has(depActor)) {
-                  sodAuditViolations.push({
-                    case_id: c.case_id,
-                    approver_actor: depActor,
-                    deployer_actor: depActor,
-                    reason: 'approver_equals_deployer',
-                  });
-                }
-                if (secActor && depActor && depActor === secActor) {
-                  sodAuditViolations.push({
-                    case_id: c.case_id,
-                    approver_actor: secActor,
-                    deployer_actor: depActor,
-                    reason: 'approver_equals_deployer',
-                  });
-                }
               }
             }
-            if (windowApprovals.length > 0 || approveEvents.length > 0) {
+            if (appResource === 'auto-gate' && !appRawId) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'CHG-01',
+                effective_rule: effectiveRiskRule,
+                reason: 'autogate_non_standard_approval',
+              });
+            } else if (isResBot && !appRawId) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'CHG-01',
+                effective_rule: effectiveRiskRule,
+                approver_actor: appResource,
+                reason: 'non_human_approver',
+              });
+            }
+            // F-04: Reject single-resource spoofing of another approver_id
+            if (appRawId && appResource && !isResBot && appRawId !== appResource) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'CHG-01',
+                resource_actor: appResource,
+                approver_actor: appRawId,
+                reason: 'approver_resource_mismatch',
+              });
+            }
+
+            const appActorSet = new Set([appActor, appResource].filter((a) => a && a !== 'auto-gate'));
+            for (const a of appActorSet) {
+              if (reqActors.has(a) || reqSkeletons.has(toConfusableSkeleton(a))) {
+                pushCaseViolation({
+                  case_id: c.case_id,
+                  requester_actor: a,
+                  approver_actor: a,
+                  reason: 'requester_equals_approver',
+                });
+                break;
+              }
+            }
+            if (secActor && (reqActors.has(secActor) || reqSkeletons.has(toConfusableSkeleton(secActor)))) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                requester_actor: secActor,
+                approver_actor: secActor,
+                reason: 'requester_equals_secondary_approver',
+              });
+            }
+            if (secActor && (appActor === secActor || appActorSet.has(secActor))) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                approver_actor: appActor,
+                secondary_approver_actor: secActor,
+                reason: 'duplicate_secondary_approver',
+              });
+            }
+            // O(1) deploy actor check (closes O(D^2 * A) nested loop)
+            for (const a of appActorSet) {
+              if (deployActors.has(a) || deploySkeletons.has(toConfusableSkeleton(a))) {
+                pushCaseViolation({
+                  case_id: c.case_id,
+                  approver_actor: a,
+                  deployer_actor: a,
+                  reason: 'approver_equals_deployer',
+                });
+              }
+            }
+            if (secActor && (deployActors.has(secActor) || deploySkeletons.has(toConfusableSkeleton(secActor)))) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                approver_actor: secActor,
+                deployer_actor: secActor,
+                reason: 'approver_equals_deployer',
+              });
+            }
+          }
+
+          for (const snap of deployEpochSnapshots) {
+            if (snap.count > 0 || approveEvents.length > 0) {
               if (
                 (effectiveRiskRule === 'DMN-01 R1' || effectiveRiskRule === 'DMN-01 DEFAULT') &&
-                distinctApprovers.size < 2
+                snap.distinctApprovers.size < 2
               ) {
-                sodAuditViolations.push({
+                pushCaseViolation({
                   case_id: c.case_id,
-                  approvers: [...distinctApprovers],
+                  approvers: [...snap.distinctApprovers],
                   reason:
                     effectiveRiskRule === 'DMN-01 DEFAULT'
                       ? 'missing_dual_approval_for_dmn01_default'
                       : 'missing_dual_approval_for_dmn01_r1',
                 });
-              } else if (windowApprovals.length > 0 && effectiveRiskRule !== 'DMN-01 R8' && distinctApprovers.size < 1) {
-                sodAuditViolations.push({
+              } else if (snap.count > 0 && effectiveRiskRule !== 'DMN-01 R8' && snap.distinctApprovers.size < 1) {
+                pushCaseViolation({
                   case_id: c.case_id,
                   effective_rule: effectiveRiskRule,
                   reason: 'missing_human_approval',
-                });
-              }
-            }
-          };
-
-          for (const win of approvalWindowsToAudit) {
-            auditApprovalWindow(win);
-          }
-
-          if (reqActors.size > 0) {
-            for (const deployEv of deployEvents) {
-              const depActor = normActor(deployEv.resource);
-              if (depActor && reqActors.has(depActor)) {
-                sodAuditViolations.push({
-                  case_id: c.case_id,
-                  requester_actor: depActor,
-                  deployer_actor: depActor,
-                  reason: 'requester_equals_deployer',
                 });
               }
             }
@@ -1537,7 +1755,7 @@ export function mineEventLog(events, options = {}) {
       }
     } else if (c.process_id === 'INC-01') {
       // RCM-02 detective post-hoc SoD for INC-01 emergency break-glass fixes:
-      // PIR_PUBLISHED reviewer must be independent of CONTAINED / REMEDIATED executor and occur after execution starts.
+      // PIR_PUBLISHED reviewer must be independent human, after execution completes, and before CLOSED starts.
       const dmn02Table = getCachedDmnTable(options.dmn02Path ?? DEFAULT_DMN02_PATH);
       const sevEvents = c.events.filter((e) => e.activity === 'SEVERITY_CLASSIFIED');
       let requiresPirByDmn02 = false;
@@ -1547,7 +1765,7 @@ export function mineEventLog(events, options = {}) {
           const evalRule = evalRes?.output?.dmn_rule ?? (evalRes?.ruleId ? `DMN-02 ${evalRes.ruleId.replace(/^INC_/, '')}` : 'DMN-02 DEFAULT');
           const evalSeverity = evalRes?.output?.severity ?? 'SEV-1';
           if (se.dmn_rule && evalRule !== se.dmn_rule) {
-            sodAuditViolations.push({
+            pushCaseViolation({
               case_id: c.case_id,
               process_id: 'INC-01',
               declared_rule: se.dmn_rule,
@@ -1565,40 +1783,64 @@ export function mineEventLog(events, options = {}) {
       }
       const execEvents = c.events.filter((e) => e.activity === 'CONTAINED' || e.activity === 'REMEDIATED');
       const pirEvents = c.events.filter((e) => e.activity === 'PIR_PUBLISHED');
+      const closedEvents = c.events.filter((e) => e.activity === 'CLOSED');
+      const minClosedStartMs =
+        closedEvents.length > 0 ? Math.min(...closedEvents.map((e) => e._startMs)) : Number.POSITIVE_INFINITY;
       if (execEvents.length > 0 || requiresPirByDmn02) {
         sodAuditChecked += 1;
         if (pirEvents.length === 0) {
-          sodAuditViolations.push({
+          pushCaseViolation({
             case_id: c.case_id,
             process_id: 'INC-01',
             reason: 'inc01_missing_pir_review',
           });
         } else {
           const execActors = new Set();
+          const execSkeletons = new Set();
           let minExecStartMs = Number.POSITIVE_INFINITY;
           let maxExecCompleteMs = Number.NEGATIVE_INFINITY;
           for (const e of execEvents) {
             const a1 = normActor(e.requester_id);
             const a2 = normActor(e.resource);
-            if (a1) execActors.add(a1);
-            if (a2) execActors.add(a2);
+            if (a1) {
+              execActors.add(a1);
+              execSkeletons.add(toConfusableSkeleton(a1));
+            }
+            if (a2) {
+              execActors.add(a2);
+              execSkeletons.add(toConfusableSkeleton(a2));
+            }
             if (e._startMs < minExecStartMs) minExecStartMs = e._startMs;
             if (e._completeMs > maxExecCompleteMs) maxExecCompleteMs = e._completeMs;
           }
           for (const pirEv of pirEvents) {
             const pirApp = normActor(pirEv.approver_id);
             const pirRes = normActor(pirEv.resource);
-            if (pirRes === 'auto-gate' && !pirApp) {
-              sodAuditViolations.push({
+            // F-05: Require explicit human approver_id and block service/bot accounts
+            if (
+              !pirApp ||
+              NON_HUMAN_SERVICE_ACCOUNTS.has(pirApp) ||
+              (pirRes && NON_HUMAN_SERVICE_ACCOUNTS.has(pirRes))
+            ) {
+              pushCaseViolation({
                 case_id: c.case_id,
                 process_id: 'INC-01',
                 reason: 'inc01_pir_non_human_reviewer',
               });
             }
-            const pirActors = [pirApp, pirRes].filter((a) => a && a !== 'auto-gate');
+            if (pirApp && pirRes && !NON_HUMAN_SERVICE_ACCOUNTS.has(pirRes) && pirApp !== pirRes) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'INC-01',
+                approver_actor: pirApp,
+                resource_actor: pirRes,
+                reason: 'inc01_pir_reviewer_resource_mismatch',
+              });
+            }
+            const pirActors = [pirApp, pirRes].filter((a) => a && !NON_HUMAN_SERVICE_ACCOUNTS.has(a));
             for (const pirActor of pirActors) {
-              if (execActors.has(pirActor)) {
-                sodAuditViolations.push({
+              if (execActors.has(pirActor) || execSkeletons.has(toConfusableSkeleton(pirActor))) {
+                pushCaseViolation({
                   case_id: c.case_id,
                   process_id: 'INC-01',
                   executor_actor: pirActor,
@@ -1608,14 +1850,22 @@ export function mineEventLog(events, options = {}) {
                 break;
               }
             }
+            // F-05: PIR must start at/after execution completes and finish at/before CLOSED starts
             if (
               (Number.isFinite(minExecStartMs) && (pirEv._startMs < minExecStartMs || pirEv._completeMs < minExecStartMs)) ||
-              (Number.isFinite(maxExecCompleteMs) && pirEv._completeMs < maxExecCompleteMs)
+              (Number.isFinite(maxExecCompleteMs) && (pirEv._startMs < maxExecCompleteMs || pirEv._completeMs < maxExecCompleteMs))
             ) {
-              sodAuditViolations.push({
+              pushCaseViolation({
                 case_id: c.case_id,
                 process_id: 'INC-01',
                 reason: 'inc01_pir_predated',
+              });
+            }
+            if (Number.isFinite(minClosedStartMs) && pirEv._completeMs > minClosedStartMs) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'INC-01',
+                reason: 'inc01_pir_after_closed',
               });
             }
           }
@@ -1708,11 +1958,14 @@ export function mineEventLog(events, options = {}) {
       slaMetric = 'response_containment_ms';
       const dmn02Table = getCachedDmnTable(options.dmn02Path ?? DEFAULT_DMN02_PATH);
       const severity = resolveInc01Severity(c.events, trace, dmn02Table);
-      const responseEvent =
-        c.events.find((e) => e.activity === 'CONTAINED') ??
-        c.events.find((e) => e.activity === 'REMEDIATED') ??
-        c.events.find((e) => e.activity === 'MINOR_LOGGED');
-      slaMeasuredMs = responseEvent ? responseEvent._completeMs - minStartMs : caseLeadMs;
+      const containedEvs = c.events.filter((e) => e.activity === 'CONTAINED');
+      const remediatedEvs = c.events.filter((e) => e.activity === 'REMEDIATED');
+      const minorEvs = c.events.filter((e) => e.activity === 'MINOR_LOGGED');
+      const responseTierEvs = containedEvs.length > 0 ? containedEvs : remediatedEvs.length > 0 ? remediatedEvs : minorEvs;
+      slaMeasuredMs =
+        responseTierEvs.length > 0
+          ? Math.max(...responseTierEvs.map((e) => e._completeMs)) - minStartMs
+          : caseLeadMs;
       slaThresholdMs = INC01_SLA_BY_SEVERITY_MS[severity] ?? INC01_SLA_BY_SEVERITY_MS['SEV-1'];
       if (slaMeasuredMs > slaThresholdMs) {
         slaBreached = true;
@@ -1926,6 +2179,23 @@ export function mineEventLog(events, options = {}) {
       violations: sodAuditViolations,
     },
     dmn_rule_distribution: dmnCounts,
+    ipe_provenance: options.provenance ?? {
+      source_system: null,
+      origin: 'in_memory_api',
+      is_synthetic: null,
+      dataset_version: null,
+      seed: null,
+      period_start: null,
+      period_end: null,
+      extracted_at: null,
+      event_log_sha256: null,
+      manifest_verified: false,
+      signature_verified: false,
+      signature_key_id: null,
+      unsigned_manifest_allowed: false,
+      ledger_reconciliation: { performed: false, level: null, delta: null, ledger_cases_count: null, ledger_events_count: null },
+      cli_thresholds: null,
+    },
   };
 }
 
@@ -1939,10 +2209,11 @@ function parseCliArgs(argv) {
     pubkeyFile: null,
     reconcileIdsFile: null,
     allowUnverified: false,
+    allowUnsignedManifest: false,
     processId: null,
     minCases: 5,
-    maxNonConformant: null,
-    maxSodViolations: null,
+    maxNonConformant: 0,
+    maxSodViolations: 0,
     json: false,
     help: false,
   };
@@ -1964,6 +2235,8 @@ function parseCliArgs(argv) {
       args.reconcileIdsFile = argv[++i];
     } else if (token === '--allow-unverified') {
       args.allowUnverified = true;
+    } else if (token === '--allow-unsigned-manifest') {
+      args.allowUnsignedManifest = true;
     } else if (token === '--process-id' && argv[i + 1]) {
       args.processId = argv[++i];
     } else if (token === '--min-cases' && argv[i + 1]) {
@@ -2109,6 +2382,17 @@ if (isMain) {
       if (parsedManifest.schema_version !== '1.1.0') {
         throw new Error(`IPE-01 manifest fail-closed: unsupported manifest schema_version '${parsedManifest.schema_version}' (expected '1.1.0')`);
       }
+      if (parsedManifest.schema !== 'automation/schemas/event-log.schema.json') {
+        throw new Error(`IPE-01 manifest fail-closed: invalid or missing schema '${parsedManifest.schema}'`);
+      }
+      if (parsedManifest.key_id !== undefined) {
+        if (typeof parsedManifest.key_id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(parsedManifest.key_id)) {
+          throw new Error('IPE-01 manifest fail-closed: invalid key_id format');
+        }
+        if (!parsedManifest.signature || parsedManifest.signature_algorithm !== 'ed25519') {
+          throw new Error('IPE-01 manifest fail-closed: key_id requires Ed25519 signature and signature_algorithm');
+        }
+      }
       if (parsedManifest.bytes !== Buffer.byteLength(raw, 'utf8')) {
         throw new Error(`IPE-01 manifest fail-closed: byte size mismatch (expected ${parsedManifest.bytes}, got ${Buffer.byteLength(raw, 'utf8')})`);
       }
@@ -2116,10 +2400,14 @@ if (isMain) {
     }
     const manifestHasSigFields =
       parsedManifest &&
-      (parsedManifest.signature !== undefined || parsedManifest.signature_algorithm !== undefined);
+      (parsedManifest.signature !== undefined || parsedManifest.signature_algorithm !== undefined || parsedManifest.key_id !== undefined);
     if (manifestHasSigFields && !cli.pubkeyFile) {
       throw new Error('IPE-01 fail-closed: manifest contains signature metadata but --pubkey was not provided');
     }
+    if (parsedManifest && !cli.pubkeyFile && !cli.allowUnsignedManifest) {
+      throw new Error('IPE-01 fail-closed: Ed25519 signature and --pubkey are required for --manifest (pass --allow-unsigned-manifest only for unsigned synthetic fixtures)');
+    }
+    let signatureVerified = false;
     if (cli.pubkeyFile) {
       if (!parsedManifest) {
         throw new Error('IPE-01 fail-closed: --pubkey requires --manifest');
@@ -2129,15 +2417,20 @@ if (isMain) {
       if (!sigRes.valid) {
         throw new Error(`IPE-01 Ed25519 signature verification failed (${sigRes.reason})`);
       }
+      signatureVerified = true;
     }
     if ((expectedSha === null || expectedSha === undefined) && !cli.allowUnverified) {
       throw new Error('IPE-01 fail-closed: --manifest or --expected-sha256 is required (pass --allow-unverified only for ad-hoc local runs)');
     }
+    let actualSha256 = null;
     if (expectedSha !== null && expectedSha !== undefined) {
       const check = verifyEventLogIntegrity(raw, expectedSha);
       if (!check.valid) {
         throw new Error(`Event log SHA-256 verification failed (${check.reason})`);
       }
+      actualSha256 = check.actual_sha256;
+    } else {
+      actualSha256 = computeEventLogSha256(raw);
     }
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
@@ -2158,8 +2451,13 @@ if (isMain) {
           );
         }
       }
-      if (!parsedManifest.cases_summary || typeof parsedManifest.cases_summary !== 'object' || !parsed.cases_summary) {
+      if (!parsedManifest.cases_summary || typeof parsedManifest.cases_summary !== 'object' || Array.isArray(parsedManifest.cases_summary) || !parsed.cases_summary) {
         throw new Error('IPE-01 manifest fail-closed: missing cases_summary');
+      }
+      for (const k of Object.keys(parsedManifest.cases_summary)) {
+        if (k !== 'total' && k !== 'CHG-01' && k !== 'INC-01') {
+          throw new Error(`IPE-01 manifest fail-closed: unexpected cases_summary property '${k}'`);
+        }
       }
       for (const k of ['total', 'CHG-01', 'INC-01']) {
         if (parsed.cases_summary[k] !== parsedManifest.cases_summary[k]) {
@@ -2168,27 +2466,68 @@ if (isMain) {
       }
     }
     const events = parsed.events;
+    let ledgerInfo = { performed: false, level: null, delta: null, ledger_cases_count: null, ledger_events_count: null };
     if (cli.reconcileIdsFile) {
       const ledgerRaw = readSafeCliFile(cli.reconcileIdsFile, 'reconciliation ledger', MAX_LOG_BYTES);
       const ledgerParsed = JSON.parse(ledgerRaw);
-      const expectedIds = Array.isArray(ledgerParsed) ? ledgerParsed : ledgerParsed?.case_ids;
-      if (!Array.isArray(ledgerParsed) && ledgerParsed?.cases_count !== undefined && ledgerParsed.cases_count !== expectedIds?.length) {
+      if (
+        !ledgerParsed ||
+        typeof ledgerParsed !== 'object' ||
+        Array.isArray(ledgerParsed) ||
+        ledgerParsed.schema_version !== '2.0.0' ||
+        !Array.isArray(ledgerParsed.case_ids) ||
+        typeof ledgerParsed.events_count !== 'number' ||
+        !ledgerParsed.case_digests ||
+        typeof ledgerParsed.case_digests !== 'object' ||
+        Array.isArray(ledgerParsed.case_digests)
+      ) {
+        throw new Error('IPE-01 population reconciliation failed: v2.0.0 ledger with events_count and case_digests is required');
+      }
+      if (ledgerParsed.cases_count !== undefined && ledgerParsed.cases_count !== ledgerParsed.case_ids.length) {
         throw new Error(
-          `IPE-01 population reconciliation failed: ledger cases_count (${ledgerParsed.cases_count}) != case_ids.length (${expectedIds?.length ?? 0})`,
+          `IPE-01 population reconciliation failed: ledger cases_count (${ledgerParsed.cases_count}) != case_ids.length (${ledgerParsed.case_ids.length})`,
         );
       }
-      const rec = reconcileEventLogCaseIds(events, expectedIds);
+      const rec = reconcileEventLogCaseIds(events, ledgerParsed);
       if (!rec.valid) {
         throw new Error(
-          `IPE-01 population reconciliation failed (delta=${rec.delta}, missing=${rec.missing_from_log.length}, extra=${rec.extra_in_log.length})`,
+          `IPE-01 population reconciliation failed (delta=${rec.delta}, missing=${rec.missing_from_log.length}, extra=${rec.extra_in_log.length}, count_mismatch=${rec.event_count_mismatches.length}, digest_mismatch=${rec.digest_mismatches.length})`,
         );
       }
+      ledgerInfo = {
+        performed: true,
+        level: rec.reconciliation_level,
+        delta: rec.delta,
+        ledger_cases_count: rec.ledger_count,
+        ledger_events_count: rec.ledger_events_count,
+      };
     }
+    const srcStr = `${parsed.source_system ?? ''} ${parsed.origin ?? ''}`.toLowerCase();
     const report = mineEventLog(events, {
       processId: cli.processId,
       minCases: cli.minCases,
       bpmnPath: cli.bpmnFile ? path.resolve(cli.bpmnFile) : DEFAULT_CHG01_BPMN,
       incBpmnPath: cli.incBpmnFile ? path.resolve(cli.incBpmnFile) : DEFAULT_INC01_BPMN,
+      provenance: {
+        source_system: parsed.source_system ?? null,
+        origin: parsed.origin ?? null,
+        is_synthetic: /synthetic|prng/.test(srcStr),
+        dataset_version: parsed.dataset_version ?? null,
+        seed: parsed.seed ?? null,
+        period_start: parsed.period_start ?? null,
+        period_end: parsed.period_end ?? null,
+        extracted_at: parsed.extracted_at ?? null,
+        event_log_sha256: actualSha256,
+        manifest_verified: Boolean(parsedManifest),
+        signature_verified: signatureVerified,
+        signature_key_id: parsedManifest?.key_id ?? null,
+        unsigned_manifest_allowed: Boolean(cli.allowUnsignedManifest),
+        ledger_reconciliation: ledgerInfo,
+        cli_thresholds: {
+          max_non_conformant: cli.maxNonConformant,
+          max_sod_violations: cli.maxSodViolations,
+        },
+      },
     });
     if (cli.json) {
       const { case_metrics: _omitted, ...summary } = report;

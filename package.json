@@ -11,12 +11,13 @@
   "scripts": {
     "validate": "node tools/validate-models.mjs --json",
     "generate-log": "node automation/generate-synthetic-log.mjs",
-    "mine": "node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --reconcile-ids automation/sample-event-log.ledger.json --max-non-conformant 17 --max-sod-violations 17 --json",
-    "mine:synthetic-fixture": "npm run mine",
+    "mine": "npm run mine:synthetic-fixture",
+    "mine:strict": "node automation/event-log-miner.mjs --json",
+    "mine:synthetic-fixture": "node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --reconcile-ids automation/sample-event-log.ledger.json --allow-unsigned-manifest --max-non-conformant 17 --max-sod-violations 17 --json",
     "render-svg": "node automation/render-di-svg.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:mutate": "node tools/mutation-check.mjs",
-    "ci": "npm run validate && npm run mine && npm test"
+    "ci": "npm run validate && npm run mine:synthetic-fixture && npm test && npm run test:mutate"
   },
   "keywords": [
     "bpm",

@@ -39,18 +39,18 @@
   </g>
   <g data-element-id="Input_ChangeScope" data-type="inputData">
     <rect x="60" y="290" width="170" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="145" y="318.9">Change Scope</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="145" y="318.9">change_scope</tspan></text>
   </g>
   <g data-element-id="Input_RegulatedData" data-type="inputData">
     <rect x="260" y="290" width="190" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="355" y="318.9">Touches Regulated Data</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="355" y="318.9">touches_regulated_data</tspan></text>
   </g>
   <g data-element-id="Input_AutoRollback" data-type="inputData">
     <rect x="480" y="290" width="190" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="575" y="312.0">Automated Rollback</tspan><tspan x="575" y="325.7">Verified</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="575" y="318.9">has_automated_rollback</tspan></text>
   </g>
   <g data-element-id="Input_ServiceTier" data-type="inputData">
     <rect x="700" y="290" width="160" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="780" y="318.9">Service Tier</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="780" y="318.9">service_tier</tspan></text>
   </g>
 </svg>

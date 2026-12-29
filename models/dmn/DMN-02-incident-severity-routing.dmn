@@ -36,20 +36,27 @@
     </allowedValues>
   </itemDefinition>
 
+  <itemDefinition id="ItemDef_NonNegNumber" name="tNonNegativeNumber">
+    <typeRef>number</typeRef>
+    <allowedValues id="AV_NonNegNumber">
+      <text>&gt;= 0</text>
+    </allowedValues>
+  </itemDefinition>
+
   <itemDefinition id="ItemDef_IncidentSeverityResult" name="tIncidentSeverityResult">
     <itemComponent id="IC_IS_Sev" name="severity"><typeRef>tSeverity</typeRef></itemComponent>
     <itemComponent id="IC_IS_Sla" name="response_sla"><typeRef>tResponseSla</typeRef></itemComponent>
     <itemComponent id="IC_IS_Pir" name="pir_requirement"><typeRef>tPirRequirement</typeRef></itemComponent>
   </itemDefinition>
 
-  <inputData id="Input_SecExposure" name="Security or Data Exposure">
+  <inputData id="Input_SecExposure" name="security_or_data_exposure">
     <variable id="Var_SecExposure" name="security_or_data_exposure" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_Tier1Outage" name="Tier-1 Service Degradation">
+  <inputData id="Input_Tier1Outage" name="service_outage_tier1">
     <variable id="Var_Tier1Outage" name="service_outage_tier1" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_Recurrence7d" name="Occurrences in 7 Days">
-    <variable id="Var_Recurrence7d" name="recurrence_7d" typeRef="number"/>
+  <inputData id="Input_Recurrence7d" name="recurrence_7d">
+    <variable id="Var_Recurrence7d" name="recurrence_7d" typeRef="tNonNegativeNumber"/>
   </inputData>
   <knowledgeSource id="KS_IncidentPolicy" name="Enterprise ITSM Incident &amp; SLA Policy"/>
 
@@ -69,7 +76,7 @@
         <inputExpression id="InExpr_Outage" typeRef="boolean"><text>service_outage_tier1</text></inputExpression>
       </input>
       <input id="In_Rec7d" label="Occurrences in 7 Days">
-        <inputExpression id="InExpr_Rec7d" typeRef="number"><text>recurrence_7d</text></inputExpression>
+        <inputExpression id="InExpr_Rec7d" typeRef="tNonNegativeNumber"><text>recurrence_7d</text></inputExpression>
       </input>
 
       <output id="Out_Sev" label="Severity" name="severity" typeRef="tSeverity">
@@ -99,7 +106,7 @@
         <description>Tier-1 service degradation without security/data exposure routes to SEV-2 On-Call SRE (2h SLA); security impact escalates via Boundary_SecEscalation_02 to SEV-1</description>
         <inputEntry id="IR2_I1"><text>false</text></inputEntry>
         <inputEntry id="IR2_I2"><text>true</text></inputEntry>
-        <inputEntry id="IR2_I3"><text>-</text></inputEntry>
+        <inputEntry id="IR2_I3"><text>&gt;= 0</text></inputEntry>
         <outputEntry id="IR2_O1"><text>"SEV-2"</text></outputEntry>
         <outputEntry id="IR2_O2"><text>"2h_ONCALL_SRE"</text></outputEntry>
         <outputEntry id="IR2_O3"><text>"MANDATORY_PIR_AND_TEST"</text></outputEntry>

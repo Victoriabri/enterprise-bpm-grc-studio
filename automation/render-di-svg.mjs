@@ -14,10 +14,36 @@ const MAX_XML_BYTES = 1_048_576;
 const MAX_SVG_BYTES = 8 * 1024 * 1024; // 8 MiB output cap against reference amplification DoS (CWE-400/776)
 const MAX_SVG_LABEL_CHARS = 240;
 
-function localRefOf(qname) {
-  const s = String(qname ?? '');
+function resolveDiQName(node, rawRef, expectedTargetNs, modelNs, attrName = 'bpmnElement') {
+  const s = String(rawRef ?? '').trim();
+  if (!s) {
+    throw new Error(`Missing or empty ${attrName} reference on <${node.name}>`);
+  }
   const idx = s.indexOf(':');
-  return idx === -1 ? s : s.slice(idx + 1);
+  if (idx === -1) {
+    const defNs = node?.inScopeNs?.[''] ?? '';
+    if (defNs && defNs !== expectedTargetNs && defNs !== modelNs) {
+      throw new Error(`Unprefixed ${attrName} '${s}' resolves to foreign default namespace '${defNs}'`);
+    }
+    return s;
+  }
+  const prefix = s.slice(0, idx);
+  const local = s.slice(idx + 1);
+  if (!prefix || !local || local.includes(':')) {
+    throw new Error(`Malformed QName '${s}' in ${attrName}`);
+  }
+  const uri = node?.inScopeNs?.[prefix];
+  if (!uri) {
+    throw new Error(`Undeclared QName prefix '${prefix}' in ${attrName}='${s}'`);
+  }
+  if (expectedTargetNs) {
+    if (uri !== expectedTargetNs) {
+      throw new Error(`QName '${s}' in ${attrName} resolves to foreign namespace '${uri}' (expected '${expectedTargetNs}')`);
+    }
+  } else if (uri !== modelNs) {
+    throw new Error(`QName '${s}' in ${attrName} resolves to foreign namespace '${uri}'`);
+  }
+  return local;
 }
 
 function truncateLabel(str, maxLen = MAX_SVG_LABEL_CHARS) {
@@ -261,6 +287,12 @@ function parseWaypointsFromAst(node, expectedDiNs = null) {
  */
 export function renderBpmnToSvg(rawXml) {
   const astRoot = guardXmlInput(rawXml, 'BPMN XML');
+  if (astRoot.localName !== 'definitions' || astRoot.namespaceUri !== BPMN_NS) {
+    throw new Error(
+      `BPMN XML root must be <definitions> in '${BPMN_NS}', got <${astRoot.name}> (ns='${astRoot.namespaceUri ?? ''}')`,
+    );
+  }
+  const targetNs = astRoot.attrs?.targetNamespace ?? '';
 
   // Index semantic BPMN elements by id via strict XML AST (safe for nested subProcesses & CDATA)
   const elements = new Map();
@@ -288,6 +320,7 @@ export function renderBpmnToSvg(rawXml) {
     'businessRuleTask',
     'callActivity',
     'task',
+    'transaction',
     'textAnnotation',
     'dataObjectReference',
     'dataStoreReference',
@@ -310,16 +343,16 @@ export function renderBpmnToSvg(rawXml) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs, node });
       }
       if (node.attrs?.default) {
-        defaultFlowIds.add(localRefOf(node.attrs.default));
+        defaultFlowIds.add(resolveDiQName(node, node.attrs.default, targetNs, BPMN_NS, 'default'));
       }
     } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNShape') {
       const bounds = parseBoundsFromAst(node, BPMN_DC_NS);
       if (!bounds) return;
-      const ref = localRefOf(node.attrs?.bpmnElement ?? '');
-      if (ref && seenShapeRefs.has(ref)) {
+      const ref = resolveDiQName(node, node.attrs?.bpmnElement ?? '', targetNs, BPMN_NS, 'bpmnElement');
+      if (seenShapeRefs.has(ref)) {
         throw new Error(`Duplicate <bpmndi:BPMNShape> for bpmnElement '${ref}'`);
       }
-      if (ref) seenShapeRefs.add(ref);
+      seenShapeRefs.add(ref);
       const labelNode = (node.children ?? []).find(
         (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
       );
@@ -336,11 +369,11 @@ export function renderBpmnToSvg(rawXml) {
     } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNEdge') {
       const waypoints = parseWaypointsFromAst(node, BPMN_DI_NS);
       if (waypoints.length < 2) return;
-      const ref = localRefOf(node.attrs?.bpmnElement ?? '');
-      if (ref && seenEdgeRefs.has(ref)) {
+      const ref = resolveDiQName(node, node.attrs?.bpmnElement ?? '', targetNs, BPMN_NS, 'bpmnElement');
+      if (seenEdgeRefs.has(ref)) {
         throw new Error(`Duplicate <bpmndi:BPMNEdge> for bpmnElement '${ref}'`);
       }
-      if (ref) seenEdgeRefs.add(ref);
+      seenEdgeRefs.add(ref);
       const labelNode = (node.children ?? []).find(
         (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
       );
@@ -356,6 +389,16 @@ export function renderBpmnToSvg(rawXml) {
 
   if (shapes.length === 0) {
     throw new Error('BPMN XML contains no <bpmndi:BPMNShape> elements');
+  }
+  for (const s of shapes) {
+    if (!elements.has(s.ref)) {
+      throw new Error(`Orphan <bpmndi:BPMNShape> references unknown semantic element '${s.ref}'`);
+    }
+  }
+  for (const e of edges) {
+    if (!elements.has(e.ref)) {
+      throw new Error(`Orphan <bpmndi:BPMNEdge> references unknown semantic element '${e.ref}'`);
+    }
   }
 
   // Compute tight viewBox with margin
@@ -418,7 +461,7 @@ export function renderBpmnToSvg(rawXml) {
 
   // Render shapes in document z-order (pools -> lanes -> subprocesses -> tasks/gateways/events)
   for (const s of shapes) {
-    const el = elements.get(s.ref) ?? { tag: 'task', attrs: { name: s.ref }, node: null };
+    const el = elements.get(s.ref);
     const { x, y, width: w, height: h } = s.bounds;
     const name = el.attrs.name ?? '';
 
@@ -632,7 +675,7 @@ export function renderBpmnToSvg(rawXml) {
 
   // Render edges
   for (const e of edges) {
-    const el = elements.get(e.ref) ?? { tag: 'sequenceFlow', attrs: {} };
+    const el = elements.get(e.ref);
     const ptsAttr = e.waypoints.map((p) => `${p.x},${p.y}`).join(' ');
     let stroke = OKABE_ITO.ink;
     let dash = '';
@@ -701,6 +744,12 @@ export function renderBpmnToSvg(rawXml) {
  */
 export function renderDmnToSvg(rawXml) {
   const astRoot = guardXmlInput(rawXml, 'DMN XML');
+  if (astRoot.localName !== 'definitions' || astRoot.namespaceUri !== DMN15_NS) {
+    throw new Error(
+      `DMN XML root must be <definitions> in '${DMN15_NS}', got <${astRoot.name}> (ns='${astRoot.namespaceUri ?? ''}')`,
+    );
+  }
+  const targetNs = astRoot.attrs?.namespace ?? '';
 
   const dmnSemanticTags = new Set([
     'decision',
@@ -728,11 +777,11 @@ export function renderDmnToSvg(rawXml) {
     } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNShape') {
       const bounds = parseBoundsFromAst(node, DMN_DC_NS);
       if (!bounds) return;
-      const ref = localRefOf(node.attrs?.dmnElementRef ?? '');
-      if (ref && seenShapeRefs.has(ref)) {
+      const ref = resolveDiQName(node, node.attrs?.dmnElementRef ?? '', targetNs, DMN15_NS, 'dmnElementRef');
+      if (seenShapeRefs.has(ref)) {
         throw new Error(`Duplicate <dmndi:DMNShape> for dmnElementRef '${ref}'`);
       }
-      if (ref) seenShapeRefs.add(ref);
+      seenShapeRefs.add(ref);
       shapes.push({
         id: node.attrs?.id ?? '',
         ref,
@@ -741,11 +790,11 @@ export function renderDmnToSvg(rawXml) {
     } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNEdge') {
       const waypoints = parseWaypointsFromAst(node, DMN_DI_NS);
       if (waypoints.length < 2) return;
-      const ref = localRefOf(node.attrs?.dmnElementRef ?? '');
-      if (ref && seenEdgeRefs.has(ref)) {
+      const ref = resolveDiQName(node, node.attrs?.dmnElementRef ?? '', targetNs, DMN15_NS, 'dmnElementRef');
+      if (seenEdgeRefs.has(ref)) {
         throw new Error(`Duplicate <dmndi:DMNEdge> for dmnElementRef '${ref}'`);
       }
-      if (ref) seenEdgeRefs.add(ref);
+      seenEdgeRefs.add(ref);
       edges.push({
         id: node.attrs?.id ?? '',
         ref,
@@ -756,6 +805,16 @@ export function renderDmnToSvg(rawXml) {
 
   if (shapes.length === 0) {
     throw new Error('DMN XML contains no <dmndi:DMNShape> elements');
+  }
+  for (const s of shapes) {
+    if (!elements.has(s.ref)) {
+      throw new Error(`Orphan <dmndi:DMNShape> references unknown semantic element '${s.ref}'`);
+    }
+  }
+  for (const e of edges) {
+    if (!elements.has(e.ref)) {
+      throw new Error(`Orphan <dmndi:DMNEdge> references unknown semantic element '${e.ref}'`);
+    }
   }
 
   let minX = Infinity;
@@ -810,7 +869,7 @@ export function renderDmnToSvg(rawXml) {
 
   // Render DRD edges first so shapes sit cleanly on top
   for (const e of edges) {
-    const el = elements.get(e.ref) ?? { tag: 'informationRequirement' };
+    const el = elements.get(e.ref);
     const ptsAttr = e.waypoints.map((p) => `${p.x},${p.y}`).join(' ');
     const isAuth = el.tag === 'authorityRequirement';
     const isKnow = el.tag === 'knowledgeRequirement';
@@ -824,7 +883,7 @@ export function renderDmnToSvg(rawXml) {
 
   // Render DRD shapes
   for (const s of shapes) {
-    const el = elements.get(s.ref) ?? { tag: 'decision', attrs: { name: s.ref } };
+    const el = elements.get(s.ref);
     const { x, y, width: w, height: h } = s.bounds;
     const name = el.attrs.name ?? s.ref;
     const maxChars = Math.max(14, Math.floor((w - 20) / 6.5));

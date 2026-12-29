@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { buildEventLogLedger } from './event-log-miner.mjs';
+
 export const DEFAULT_SEED = 20260301;
 export const DEFAULT_CHG_COUNT = 220;
 export const DEFAULT_INC_COUNT = 100;
@@ -375,15 +377,7 @@ if (isMain) {
         fs.writeFileSync(safeManifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
       }
       const ledgerPath = safeOut.replace(/\.json$/i, '.ledger.json');
-      const distinctCaseIds = [...new Set(dataset.events.map((e) => e.case_id))].sort();
-      const ledger = {
-        schema_version: '1.0.0',
-        origin: 'SYNTHETIC / ILLUSTRATIVE (IPE-01 offline CI reconciliation fixture)',
-        dataset_version: dataset.dataset_version,
-        seed: dataset.seed,
-        cases_count: distinctCaseIds.length,
-        case_ids: distinctCaseIds,
-      };
+      const ledger = buildEventLogLedger(dataset);
       fs.writeFileSync(assertSafeOutputPath(ledgerPath), `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
       console.log(
         `[OK] Generated ${dataset.cases_summary.total} cases (${dataset.cases_summary['CHG-01']} CHG-01 + ${dataset.cases_summary['INC-01']} INC-01, ${dataset.events.length} events, seed=${dataset.seed}, sha256=${manifest.sha256.slice(0, 12)}...) -> ${safeOut}`,
