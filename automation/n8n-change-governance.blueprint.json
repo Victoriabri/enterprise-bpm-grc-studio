@@ -1,0 +1,187 @@
+{
+  "name": "CHG-01 Enterprise Change Governance Intake (D7 Draft Blueprint)",
+  "active": false,
+  "nodes": [
+    {
+      "id": "node-webhook-intake",
+      "name": "Webhook Change Request Intake",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [160, 240],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "change-governance-intake",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "node-hmac-sod-dmn",
+      "name": "Verify HMAC, SoD and DMN-01 Risk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [420, 240],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// SPDX-License-Identifier: MIT\n// Fail-closed HMAC-SHA256, SoD, and DMN-01 risk gate reference node.\n// Full unit-tested implementation lives in automation/webhook-handler.mjs.\nconst crypto = require('node:crypto');\n\nconst secret = $env.JIRA_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 16) {\n  throw new Error('FAIL_CLOSED: JIRA_WEBHOOK_SECRET environment variable is not configured');\n}\n\nconst item = $input.first();\nconst rawBody = typeof item.json.rawBody === 'string' ? item.json.rawBody : JSON.stringify(item.json.body ?? {});\nconst sigHeader = String(item.json.headers?.['x-signature-256'] ?? '');\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');\n\nconst sigBuf = Buffer.from(sigHeader, 'utf8');\nconst expBuf = Buffer.from(expected, 'utf8');\nif (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {\n  throw new Error('FAIL_CLOSED: Invalid HMAC-SHA256 signature');\n}\n\nconst payload = item.json.body ?? {};\nif (!payload.requester_id || !payload.approver_id || payload.requester_id === payload.approver_id) {\n  throw new Error('FAIL_CLOSED: SOD_VIOLATION requester_id must differ from approver_id');\n}\n\nconst isStandardLow =\n  (payload.change_scope === 'documentation' || payload.change_scope === 'standard_config') &&\n  payload.touches_regulated_data === false &&\n  payload.has_automated_rollback === true &&\n  (payload.service_tier === 'tier-2' || payload.service_tier === 'tier-3');\n\nconst decision = isStandardLow\n  ? { risk_level: 'LOW', approval_gate: 'AUTO_STANDARD', dmn_rule: 'DMN-01 R8' }\n  : { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 FAIL_CLOSED_CAB' };\n\nreturn [{ json: { ...payload, decision } }];"
+      }
+    },
+    {
+      "id": "node-route-gate",
+      "name": "Route by DMN-01 Approval Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 240],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-auto-standard",
+              "leftValue": "={{ $json.decision.approval_gate }}",
+              "rightValue": "AUTO_STANDARD",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "node-jira-ticket",
+      "name": "Create Auditable Jira Change Ticket (Disabled in Template)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "disabled": true,
+      "position": [940, 160],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JIRA_BASE_URL }}/rest/api/3/issue",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Webhook-Secret-Check",
+              "value": "={{ $env.JIRA_WEBHOOK_SECRET ? 'configured' : 'missing' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { fields: { project: { key: $env.JIRA_PROJECT_KEY }, summary: $json.summary, labels: ['chg-01', $json.decision.risk_level] } } }}"
+      }
+    },
+    {
+      "id": "node-cab-notify",
+      "name": "Notify CAB Review Channel (Disabled in Template)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "disabled": true,
+      "position": [940, 340],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CAB_CHAT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { text: 'CAB review required for ' + $json.change_id + ' (' + $json.decision.dmn_rule + ')' } }}"
+      }
+    },
+    {
+      "id": "node-respond",
+      "name": "Respond Governance Receipt",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1220, 240],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'recorded', change_id: $json.change_id, dmn_rule: $json.decision.dmn_rule, approval_gate: $json.decision.approval_gate } }}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Change Request Intake": {
+      "main": [
+        [
+          {
+            "node": "Verify HMAC, SoD and DMN-01 Risk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify HMAC, SoD and DMN-01 Risk": {
+      "main": [
+        [
+          {
+            "node": "Route by DMN-01 Approval Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by DMN-01 Approval Gate": {
+      "main": [
+        [
+          {
+            "node": "Create Auditable Jira Change Ticket (Disabled in Template)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify CAB Review Channel (Disabled in Template)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Auditable Jira Change Ticket (Disabled in Template)": {
+      "main": [
+        [
+          {
+            "node": "Respond Governance Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify CAB Review Channel (Disabled in Template)": {
+      "main": [
+        [
+          {
+            "node": "Create Auditable Jira Change Ticket (Disabled in Template)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "={{ $env.ERROR_ROUTER_WORKFLOW_ID }}"
+  },
+  "meta": {
+    "pudu_error_router_required": true,
+    "spdxLicense": "MIT",
+    "templateOrigin": "100% synthetic sanitized n8n D7 draft blueprint — configure $env variables and review before enabling egress nodes or activating"
+  },
+  "tags": []
+}

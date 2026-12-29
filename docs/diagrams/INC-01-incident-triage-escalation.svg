@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="32 22 1596 836" width="1596" height="836" role="img" aria-label="INC-01 Incident Triage &amp; SLA Escalation">
+  <title>INC-01 Incident Triage &amp; SLA Escalation</title>
+  <defs>
+    <marker id="arrow-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F172A"/>
+    </marker>
+    <marker id="arrow-msg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.5"/>
+    </marker>
+    <marker id="arrow-assoc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#D55E00" stroke-width="1.5"/>
+    </marker>
+  </defs>
+  <rect x="32" y="22" width="1596" height="836" fill="#FFFFFF"/>
+  <g data-element-id="Pool_Monitoring_02" data-type="participant">
+    <rect x="60" y="50" width="1540" height="90" rx="4" fill="#F0F9FF" stroke="#0072B2" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#0F172A"><tspan x="830" y="99.5">Alerting &amp; ITSM Intake (Black-Box)</tspan></text>
+  </g>
+  <g data-element-id="Pool_SRE_02" data-type="participant">
+    <rect x="60" y="190" width="1540" height="640" rx="4" fill="#F8FAFC" stroke="#0072B2" stroke-width="2"/>
+    <rect x="60" y="190" width="30" height="640" fill="#0072B2" opacity="0.14"/>
+    <line x1="90" y1="190" x2="90" y2="830" stroke="#0072B2" stroke-width="1.5"/>
+    <text x="75" y="510" transform="rotate(-90 75 510)" text-anchor="middle" dominant-baseline="central" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#0F172A">SRE &amp; Security Incident Response</text>
+  </g>
+  <g data-element-id="Lane_Triage_02" data-type="lane">
+    <rect x="90" y="190" width="1510" height="120" fill="#FFFFFF" fill-opacity="0.7" stroke="#475569" stroke-width="1" stroke-dasharray="4 2"/>
+    <text x="102" y="208" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#334155">Automated Classification (DMN-02)</text>
+  </g>
+  <g data-element-id="Lane_Response_02" data-type="lane">
+    <rect x="90" y="310" width="1510" height="520" fill="#FFFFFF" fill-opacity="0.7" stroke="#475569" stroke-width="1" stroke-dasharray="4 2"/>
+    <text x="102" y="328" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#334155">Incident Commander &amp; On-Call SRE</text>
+  </g>
+  <g data-element-id="Sub_RootCauseFix_02" data-type="subProcess">
+    <rect x="440" y="440" width="660" height="185" rx="10" fill="#F1F5F9" stroke="#0072B2" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <text x="454" y="460" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700" fill="#0072B2">Root-Cause Trace &amp; Verified Remediation</text>
+  </g>
+  <g data-element-id="Start_Alert_02" data-type="startEvent">
+    <circle cx="158" cy="223" r="18" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="141" y="194.9">Incident alert</tspan><tspan x="141" y="206.8">received</tspan></text>
+  </g>
+  <g data-element-id="Start_EscalatedCall_02" data-type="startEvent">
+    <circle cx="158" cy="280" r="18" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="144" y="300.9">Escalated via</tspan><tspan x="144" y="312.8">CHG-01</tspan></text>
+  </g>
+  <g data-element-id="GW_MergeStart_02" data-type="exclusiveGateway">
+    <polygon points="245,225 270,250 245,275 220,250" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
+    <path d="M 237 242 L 253 258 M 253 242 L 237 258" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="245" y="287.3">Merge incident</tspan><tspan x="245" y="299.8">triggers</tspan></text>
+  </g>
+  <g data-element-id="Task_EvalDMN02_02" data-type="businessRuleTask">
+    <rect x="310" y="210" width="170" height="80" rx="8" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.8"/>
+    <text x="318" y="224" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#0072B2">DMN</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="395" y="251.1">Evaluate incident</tspan><tspan x="395" y="264.2">severity &amp; SLA (DMN-02)</tspan></text>
+  </g>
+  <g data-element-id="GW_SevRoute_02" data-type="exclusiveGateway">
+    <polygon points="315,495 340,520 315,545 290,520" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
+    <path d="M 307 512 L 323 528 M 323 512 L 307 528" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="240" y="523.5">Assigned severity?</tspan></text>
+  </g>
+  <g data-element-id="Task_Sev1Containment_02" data-type="userTask">
+    <rect x="500" y="330" width="200" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
+    <text x="508" y="344" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="600" y="371.1">Execute SEV-1 containment &amp;</tspan><tspan x="600" y="384.2">Security Commander handoff</tspan></text>
+  </g>
+  <g data-element-id="Start_SubRC_02" data-type="startEvent">
+    <circle cx="480" cy="500" r="18" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="481" y="533.4">Investigation</tspan><tspan x="481" y="545.3">started</tspan></text>
+  </g>
+  <g data-element-id="Task_TraceRC_02" data-type="userTask">
+    <rect x="530" y="468" width="140" height="64" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
+    <text x="538" y="482" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="600" y="494.6">Collect read-only</tspan><tspan x="600" y="507.7">telemetry &amp; 5 Whys</tspan><tspan x="600" y="520.8">trace</tspan></text>
+  </g>
+  <g data-element-id="GW_SecExposure_02" data-type="exclusiveGateway">
+    <polygon points="730,475 755,500 730,525 705,500" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
+    <path d="M 722 492 L 738 508 M 738 492 L 722 508" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="730" y="457.3">Security or data</tspan><tspan x="730" y="469.8">exposure found?</tspan></text>
+  </g>
+  <g data-element-id="Task_ApplyFix_02" data-type="userTask">
+    <rect x="815" y="468" width="140" height="64" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
+    <text x="823" y="482" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="885" y="501.1">Apply minimal fix &amp;</tspan><tspan x="885" y="514.2">regression test</tspan></text>
+  </g>
+  <g data-element-id="End_SubRC_02" data-type="endEvent">
+    <circle cx="1033" cy="500" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1033" y="533.4">Remediation</tspan><tspan x="1033" y="545.3">verified</tspan></text>
+  </g>
+  <g data-element-id="End_RC_EscThrow_02" data-type="endEvent">
+    <circle cx="730" cy="584" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="797" y="587.3">Escalate to SEV-1</tspan></text>
+  </g>
+  <g data-element-id="Boundary_SecEscalation_02" data-type="boundaryEvent">
+    <circle cx="600" cy="440" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="2"/>
+    <circle cx="600" cy="440" r="14.5" fill="none" stroke="#D55E00" stroke-width="1.3"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="527" y="427.4">Security impact</tspan><tspan x="527" y="439.3">discovered</tspan></text>
+  </g>
+  <g data-element-id="Boundary_SlaUpdate_02" data-type="boundaryEvent">
+    <circle cx="770" cy="625" r="18" fill="#FFFBEB" stroke="#E69F00" stroke-width="2" stroke-dasharray="4 2"/>
+    <circle cx="770" cy="625" r="14.5" fill="none" stroke="#E69F00" stroke-width="1.3" stroke-dasharray="4 2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="844" y="639.4">Every 30m SLA</tspan><tspan x="844" y="651.3">update</tspan></text>
+  </g>
+  <g data-element-id="Task_LogMinorSev3_02" data-type="serviceTask">
+    <rect x="440" y="700" width="190" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
+    <text x="448" y="714" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">SVC</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="535" y="741.1">Log SEV-3 minor incident &amp;</tspan><tspan x="535" y="754.2">monitor 7d threshold</tspan></text>
+  </g>
+  <g data-element-id="End_Sev3Closed_02" data-type="endEvent">
+    <circle cx="688" cy="740" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="688" y="775.3">SEV-3 logged</tspan></text>
+  </g>
+  <g data-element-id="Task_SendSlaUpdate_02" data-type="sendTask">
+    <rect x="820" y="690" width="180" height="80" rx="8" fill="#EBF5FB" stroke="#0072B2" stroke-width="1.8"/>
+    <text x="828" y="704" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#0072B2">MSG</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="910" y="731.1">Publish non-interrupting</tspan><tspan x="910" y="744.2">SLA update</tspan></text>
+  </g>
+  <g data-element-id="End_SlaUpdateSent_02" data-type="endEvent">
+    <circle cx="1063" cy="730" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1063" y="763.4">SLA update</tspan><tspan x="1063" y="775.3">published</tspan></text>
+  </g>
+  <g data-element-id="GW_MergePIR_02" data-type="exclusiveGateway">
+    <polygon points="1185,495 1210,520 1185,545 1160,520" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
+    <path d="M 1177 512 L 1193 528 M 1193 512 L 1177 528" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="1185" y="561.3">Proceed to</tspan><tspan x="1185" y="573.8">Post-Incident Review</tspan></text>
+  </g>
+  <g data-element-id="Task_PublishPIR_02" data-type="userTask">
+    <rect x="1260" y="480" width="180" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
+    <text x="1268" y="494" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="1350" y="521.1">Publish blameless PIR &amp;</tspan><tspan x="1350" y="534.2">update RCM controls</tspan></text>
+  </g>
+  <g data-element-id="End_IncidentResolved_02" data-type="endEvent">
+    <circle cx="1508" cy="520" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1508" y="553.4">Incident resolved</tspan><tspan x="1508" y="565.3">&amp; RCM updated</tspan></text>
+  </g>
+  <g data-element-id="MF_INC_Alert" data-type="messageFlow">
+    <polyline points="158,140 158,205" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrow-msg)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="226" y="169.3">Structured Incident Alert</tspan></text>
+  </g>
+  <g data-element-id="MF_INC_Update" data-type="messageFlow">
+    <polyline points="910,770 910,805 1565,805 1565,140" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrow-msg)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="1255" y="791.4">Stakeholder SLA Status</tspan><tspan x="1255" y="803.3">Update</tspan></text>
+  </g>
+  <g data-element-id="SF_I01a" data-type="sequenceFlow">
+    <polyline points="176,223 245,223 245,225" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I01b" data-type="sequenceFlow">
+    <polyline points="176,280 245,280 245,275" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I01" data-type="sequenceFlow">
+    <polyline points="270,250 310,250" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I02" data-type="sequenceFlow">
+    <polyline points="315,290 315,495" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I_DefaultSev1" data-type="sequenceFlow">
+    <polyline points="340,505 385,505 385,370 500,370" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="444" y="355.4">default · SEV-1</tspan><tspan x="444" y="367.3">(fail-closed)</tspan></text>
+  </g>
+  <g data-element-id="SF_I_Sev2" data-type="sequenceFlow">
+    <polyline points="340,520 440,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="391" y="541.3">SEV-2 service degradation</tspan></text>
+  </g>
+  <g data-element-id="SF_I_Sev3" data-type="sequenceFlow">
+    <polyline points="315,545 315,740 440,740" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="377" y="730.3">SEV-3 minor (&lt; 3 in 7d)</tspan></text>
+  </g>
+  <g data-element-id="SF_I03" data-type="sequenceFlow">
+    <polyline points="600,422 600,410" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I04" data-type="sequenceFlow">
+    <polyline points="770,643 770,730 820,730" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I05" data-type="sequenceFlow">
+    <polyline points="1000,730 1045,730" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I06" data-type="sequenceFlow">
+    <polyline points="700,370 1185,370 1185,495" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I07" data-type="sequenceFlow">
+    <polyline points="1100,520 1160,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I08" data-type="sequenceFlow">
+    <polyline points="630,740 670,740" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I09" data-type="sequenceFlow">
+    <polyline points="1210,520 1260,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_I10" data-type="sequenceFlow">
+    <polyline points="1440,520 1490,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_RC01" data-type="sequenceFlow">
+    <polyline points="498,500 530,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_RC02" data-type="sequenceFlow">
+    <polyline points="670,500 705,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+  <g data-element-id="SF_RC_DefaultEsc" data-type="sequenceFlow">
+    <polyline points="730,525 730,566" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="678" y="550.3">default · security impact</tspan></text>
+  </g>
+  <g data-element-id="SF_RC_Safe" data-type="sequenceFlow">
+    <polyline points="755,500 815,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="784" y="493.3">no security impact</tspan></text>
+  </g>
+  <g data-element-id="SF_RC03" data-type="sequenceFlow">
+    <polyline points="955,500 1015,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+  </g>
+</svg>
