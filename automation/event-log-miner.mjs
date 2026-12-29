@@ -102,11 +102,16 @@ export function verifyEventLogIntegrity(rawOrDataset, expectedSha256) {
   };
 }
 
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function canonicalizeValue(val) {
   if (val === null || typeof val !== 'object') return val;
   if (Array.isArray(val)) return val.map(canonicalizeValue);
-  const out = {};
+  const out = Object.create(null);
   for (const k of Object.keys(val).sort()) {
+    if (FORBIDDEN_PROTO_KEYS.has(k)) {
+      throw new Error(`Forbidden prototype key '${k}' in canonicalized object`);
+    }
     out[k] = canonicalizeValue(val[k]);
   }
   return out;
@@ -114,15 +119,18 @@ function canonicalizeValue(val) {
 
 /**
  * Produce canonical deterministic JSON payload for Ed25519 manifest signing/verification (IPE-01).
- * Excludes signature fields so the signature binds all manifest metadata & sha256.
+ * Excludes only 'signature' so the signature binds all manifest metadata, sha256, and signature_algorithm.
  */
 export function canonicalizeManifestPayload(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new TypeError('manifest must be a JSON object');
   }
-  const clone = {};
+  const clone = Object.create(null);
   for (const k of Object.keys(manifest).sort()) {
-    if (k === 'signature' || k === 'signature_algorithm') continue;
+    if (FORBIDDEN_PROTO_KEYS.has(k)) {
+      throw new Error(`Forbidden prototype key '${k}' in manifest`);
+    }
+    if (k === 'signature') continue;
     clone[k] = canonicalizeValue(manifest[k]);
   }
   return JSON.stringify(clone);
@@ -134,6 +142,9 @@ export function canonicalizeManifestPayload(manifest) {
 export function verifyManifestSignature(manifest, publicKeyPem) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { valid: false, reason: 'invalid_manifest' };
+  }
+  if (manifest.signature_algorithm !== 'ed25519') {
+    return { valid: false, reason: 'unsupported_signature_algorithm' };
   }
   if (typeof manifest.signature !== 'string' || manifest.signature.trim().length === 0) {
     return { valid: false, reason: 'missing_signature' };
@@ -198,7 +209,18 @@ export function validateEventLogDataset(dataset) {
   if (!dataset || typeof dataset !== 'object' || Array.isArray(dataset)) {
     return { valid: false, errors: ['dataset must be a JSON object'] };
   }
-  const allowedTop = new Set(['dataset_version', 'generator', 'seed', 'cases_summary', 'origin', 'events']);
+  const allowedTop = new Set([
+    'dataset_version',
+    'generator',
+    'seed',
+    'period_start',
+    'period_end',
+    'extracted_at',
+    'source_system',
+    'cases_summary',
+    'origin',
+    'events',
+  ]);
   for (const k of Object.keys(dataset)) {
     if (!allowedTop.has(k)) errors.push(`unexpected top-level property: ${k}`);
   }
@@ -210,6 +232,26 @@ export function validateEventLogDataset(dataset) {
   }
   if (!Number.isInteger(dataset.seed) || dataset.seed < 0) {
     errors.push('seed must be a non-negative integer');
+  }
+  const validPeriodStart = typeof dataset.period_start === 'string' && STRICT_ISO_UTC_RE.test(dataset.period_start);
+  const validPeriodEnd = typeof dataset.period_end === 'string' && STRICT_ISO_UTC_RE.test(dataset.period_end);
+  const validExtractedAt = typeof dataset.extracted_at === 'string' && STRICT_ISO_UTC_RE.test(dataset.extracted_at);
+  const periodStartMs = validPeriodStart ? Date.parse(dataset.period_start) : Number.NaN;
+  const periodEndMs = validPeriodEnd ? Date.parse(dataset.period_end) : Number.NaN;
+  if (!validPeriodStart || !Number.isFinite(periodStartMs)) {
+    errors.push('period_start must be a valid ISO-8601 UTC timestamp');
+  }
+  if (!validPeriodEnd || !Number.isFinite(periodEndMs)) {
+    errors.push('period_end must be a valid ISO-8601 UTC timestamp');
+  }
+  if (Number.isFinite(periodStartMs) && Number.isFinite(periodEndMs) && periodStartMs > periodEndMs) {
+    errors.push('period_start must be <= period_end');
+  }
+  if (!validExtractedAt || !Number.isFinite(Date.parse(dataset.extracted_at))) {
+    errors.push('extracted_at must be a valid ISO-8601 UTC timestamp');
+  }
+  if (typeof dataset.source_system !== 'string' || dataset.source_system.length === 0 || dataset.source_system.length > 128) {
+    errors.push('source_system must be a non-empty string (<= 128 chars)');
   }
   if (typeof dataset.origin !== 'string' || dataset.origin.length === 0 || dataset.origin.length > 240) {
     errors.push('origin must be a non-empty string (<= 240 chars)');
@@ -247,6 +289,16 @@ export function validateEventLogDataset(dataset) {
     'requester_id',
     'approver_id',
     'secondary_approver_id',
+    'dmn_inputs',
+  ]);
+  const allowedDmnInputKeys = new Set([
+    'change_scope',
+    'touches_regulated_data',
+    'has_automated_rollback',
+    'service_tier',
+    'security_or_data_exposure',
+    'service_outage_tier1',
+    'recurrence_7d',
   ]);
   const chgCases = new Set();
   const incCases = new Set();
@@ -290,6 +342,19 @@ export function validateEventLogDataset(dataset) {
     const completeMs = validCompleteIso ? Date.parse(ev.complete_ts) : Number.NaN;
     if (!validStartIso || !validCompleteIso || !Number.isFinite(startMs) || !Number.isFinite(completeMs) || completeMs < startMs) {
       errors.push(`events[${i}]: invalid or inverted dual timestamps`);
+    } else if (Number.isFinite(periodStartMs) && Number.isFinite(periodEndMs) && (startMs < periodStartMs || completeMs > periodEndMs)) {
+      errors.push(`events[${i}]: event timestamps outside declared [period_start, period_end]`);
+    }
+    if (ev.dmn_inputs !== undefined && ev.dmn_inputs !== null) {
+      if (typeof ev.dmn_inputs !== 'object' || Array.isArray(ev.dmn_inputs)) {
+        errors.push(`events[${i}]: dmn_inputs must be an object or null`);
+      } else {
+        for (const dk of Object.keys(ev.dmn_inputs)) {
+          if (!allowedDmnInputKeys.has(dk)) {
+            errors.push(`events[${i}]: unexpected dmn_inputs property '${dk}'`);
+          }
+        }
+      }
     }
     if (typeof ev.resource !== 'string' || ev.resource.length === 0 || ev.resource.length > 64 || !ACTOR_ID_RE.test(ev.resource)) {
       errors.push(`events[${i}]: invalid resource`);
@@ -440,7 +505,9 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     }
   });
 
-  // Pass 2: collect intermediate message catches, sequence flows, boundaries, and top-level start/end events
+  // Pass 2: collect intermediate message catches, sequence flows, boundaries, parallelGateways, and top-level start/end events
+  const nonInterruptingBoundaryNodes = [];
+  const parallelGateways = new Set();
   walkAst(root, (node, inSubProcess) => {
     if (
       node.localName === 'intermediateCatchEvent' &&
@@ -453,6 +520,11 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
       sequenceFlows.push(node.attrs);
     } else if (node.localName === 'boundaryEvent' && node.attrs.attachedToRef && node.attrs.id) {
       addEdge(node.attrs.attachedToRef, node.attrs.id);
+      if (node.attrs.cancelActivity === 'false') {
+        nonInterruptingBoundaryNodes.push({ id: node.attrs.id, attachedToRef: node.attrs.attachedToRef });
+      }
+    } else if (node.localName === 'parallelGateway' && !inSubProcess && node.attrs.id) {
+      parallelGateways.add(node.attrs.id);
     } else if (node.localName === 'startEvent' && !inSubProcess && node.attrs.id) {
       topStartEvents.push(node.attrs.id);
     } else if (node.localName === 'endEvent' && !inSubProcess && node.attrs.id) {
@@ -499,6 +571,35 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     return found;
   };
 
+  // Derive non-interrupting boundary -> attached milestone scope directly from BPMN XML (zero hardcoding)
+  const nonInterruptingBoundaries = new Map();
+  for (const b of nonInterruptingBoundaryNodes) {
+    const attachedMs = nodeToMilestone.get(b.attachedToRef);
+    if (!attachedMs) continue;
+    const bMsDirect = nodeToMilestone.get(b.id);
+    const bMilestones = bMsDirect ? new Set([bMsDirect]) : reachableNextMilestones([b.id]);
+    for (const bMs of bMilestones) {
+      if (!nonInterruptingBoundaries.has(bMs)) nonInterruptingBoundaries.set(bMs, new Set());
+      nonInterruptingBoundaries.get(bMs).add(attachedMs);
+    }
+  }
+
+  // Derive parallel fork branch milestone groups directly from BPMN XML parallelGateway splits
+  const parallelForks = [];
+  for (const pgId of parallelGateways) {
+    const outs = [...(adjacency.get(pgId) ?? [])];
+    if (outs.length < 2) continue;
+    const branchSets = [];
+    for (const outNode of outs) {
+      const directMs = nodeToMilestone.get(outNode);
+      const msSet = directMs ? new Set([directMs]) : reachableNextMilestones([outNode]);
+      if (msSet.size > 0) branchSets.push(msSet);
+    }
+    if (branchSets.length >= 2) {
+      parallelForks.push({ gatewayId: pgId, branches: branchSets });
+    }
+  }
+
   const startMilestones = new Set();
   const startBfsSeeds = [];
   for (const sid of startNodeIds) {
@@ -529,6 +630,8 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     startMilestones,
     endMilestones,
     transitions,
+    nonInterruptingBoundaries,
+    parallelForks,
   };
 }
 
@@ -561,28 +664,86 @@ function cmpAscii(a, b) {
 }
 
 /**
- * Check a single activity trace against a BPMN-derived milestone transition graph.
- * Returns conformant flag, exact violations, and milestone/bigram transition fitness in [0, 1].
+ * Check a single activity trace against a BPMN-derived milestone transition graph
+ * with bounded Token-Based Replay (supports parallelGateway concurrency, XML-derived
+ * non-interrupting boundary scoping, and anti-dilution van der Aalst TBR fitness).
  */
 export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   if (!Array.isArray(trace) || trace.length === 0) {
     return { conformant: false, violations: ['empty_trace'], fitness: 0 };
   }
   const violations = [];
+  let missingTokens = 0;
+  let remainingTokens = 0;
+
   if (!graph.startMilestones.has(trace[0])) {
     violations.push(`invalid_start:${trace[0]}`);
+    missingTokens += 1;
   }
-  // Non-interrupting boundary milestones (SLA_UPDATE_SENT from Boundary_SlaUpdate_02)
-  // are valid during active SEV-2 remediation (REMEDIATED) or post-escalation SEV-1 containment (CONTAINED).
+
+  const parallelForks = graph.parallelForks ?? [];
+  const findForkForMilestone = (ms) => parallelForks.find((f) => f.branches.some((br) => br.has(ms))) ?? null;
+
+  // Track active parallel fork session (if trace starts on or enters a parallelGateway split)
+  let activeFork = null;
+  let pendingBranchIdxs = new Set();
+  const enterForkIfMatched = (ms) => {
+    const fork = findForkForMilestone(ms);
+    if (!fork) return false;
+    const hitIdx = fork.branches.findIndex((br) => br.has(ms));
+    if (hitIdx === -1) return false;
+    activeFork = fork;
+    pendingBranchIdxs = new Set(fork.branches.map((_, idx) => idx));
+    pendingBranchIdxs.delete(hitIdx);
+    return true;
+  };
+  enterForkIfMatched(trace[0]);
+
   let mainPrev = trace[0];
+  let mainEventCount = NON_INTERRUPTING_MILESTONES.has(trace[0]) ? 0 : 1;
+  let nonInterruptingViolationRecorded = false;
+
   for (let i = 1; i < trace.length; i += 1) {
     const to = trace[i];
     if (NON_INTERRUPTING_MILESTONES.has(to)) {
-      if (mainPrev !== 'REMEDIATED' && mainPrev !== 'CONTAINED') {
-        violations.push(`illegal_transition:${mainPrev}->${to}`);
+      const allowedAttached = graph.nonInterruptingBoundaries?.get(to);
+      const isAllowedHere = allowedAttached ? allowedAttached.has(mainPrev) : false;
+      if (!isAllowedHere) {
+        if (!nonInterruptingViolationRecorded) {
+          violations.push(`illegal_transition:${mainPrev}->${to}`);
+          missingTokens += 1;
+          nonInterruptingViolationRecorded = true;
+        }
       }
       continue;
     }
+
+    mainEventCount += 1;
+
+    // If inside an active parallel fork, check if 'to' completes a pending parallel branch
+    if (activeFork && pendingBranchIdxs.size > 0) {
+      let matchedPendingIdx = -1;
+      for (const idx of pendingBranchIdxs) {
+        if (activeFork.branches[idx].has(to)) {
+          matchedPendingIdx = idx;
+          break;
+        }
+      }
+      if (matchedPendingIdx !== -1) {
+        pendingBranchIdxs.delete(matchedPendingIdx);
+        mainPrev = to;
+        continue;
+      }
+      // Leaving the parallel fork before all mandatory branches executed -> missing parallel branches
+      for (const idx of pendingBranchIdxs) {
+        const missingLabel = [...activeFork.branches[idx]].join('|');
+        violations.push(`missing_parallel_branch:${missingLabel}`);
+        missingTokens += 1;
+      }
+      pendingBranchIdxs.clear();
+      activeFork = null;
+    }
+
     // CHG-01 legal 24h CAB SLA timeout (Boundary_CabSlaTimeout_01): RISK_EVALUATED -> CLOSED when sla_escalated & >= 24h
     const isLegalChg01SlaTimeout =
       options.processId === 'CHG-01' &&
@@ -593,25 +754,38 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     const allowedNext = graph.transitions.get(mainPrev);
     if (!isLegalChg01SlaTimeout && (!allowedNext || !allowedNext.has(to))) {
       violations.push(`illegal_transition:${mainPrev}->${to}`);
+      missingTokens += 1;
     }
     mainPrev = to;
+    if (!activeFork) {
+      enterForkIfMatched(to);
+    }
   }
+
+  // If trace ended while parallel branches were still pending
+  if (activeFork && pendingBranchIdxs.size > 0) {
+    for (const idx of pendingBranchIdxs) {
+      const missingLabel = [...activeFork.branches[idx]].join('|');
+      violations.push(`missing_parallel_branch:${missingLabel}`);
+      remainingTokens += 1;
+    }
+  }
+
   const last = trace[trace.length - 1];
   if (!graph.endMilestones.has(last)) {
     violations.push(`invalid_end:${last}`);
+    remainingTokens += 1;
   }
-
-  let totalChecks = trace.length + 1;
 
   // RCM-05 mandatory PIR check for INC-01: SEV-1 (CONTAINED) and SEV-2 (REMEDIATED)
   // MUST record PIR_PUBLISHED before CLOSED (closes non-interrupting Boundary_SlaUpdate_02 FP).
   const enforceInc01Pir = options.requirePirBeforeClosed ?? graph.transitions.has('PIR_PUBLISHED');
   if (enforceInc01Pir && (trace.includes('CONTAINED') || trace.includes('REMEDIATED')) && trace.includes('CLOSED')) {
-    totalChecks += 1;
     const closedIdx = trace.lastIndexOf('CLOSED');
     const pirIdx = trace.indexOf('PIR_PUBLISHED');
     if (pirIdx === -1 || pirIdx > closedIdx) {
       violations.push('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED');
+      missingTokens += 1;
     }
   }
 
@@ -622,15 +796,20 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     trace[0] === 'REQUEST_SUBMITTED' &&
     trace[1] === 'CLOSED'
   ) {
-    totalChecks += 1;
     const elapsedMs = options.caseLeadMs ?? 0;
     const isSlaEscalated = options.lastOutcome === 'sla_escalated';
     if (elapsedMs < SLA_THRESHOLDS_MS['CHG-01'] || !isSlaEscalated) {
       violations.push('illegal_transition:REQUEST_SUBMITTED->CLOSED_without_24h_sla_timeout');
+      missingTokens += 1;
     }
   }
 
-  const fitness = round4(Math.max(0, 1 - violations.length / totalChecks));
+  // Van der Aalst TBR fitness: 0.5*(1 - m/c) + 0.5*(1 - r/p), excluding repeated non-interrupting events from (c, p)
+  const c = Math.max(1, mainEventCount + 1);
+  const p = Math.max(1, mainEventCount + 1);
+  const m = Math.min(c, missingTokens);
+  const r = Math.min(p, remainingTokens);
+  const fitness = violations.length === 0 ? 1 : round4(Math.max(0, 0.5 * (1 - m / c) + 0.5 * (1 - r / p)));
   return {
     conformant: violations.length === 0,
     violations,
@@ -844,6 +1023,7 @@ export function mineEventLog(events, options = {}) {
     let minStartMs = c.events[0]._startMs;
     let maxCompleteMs = c.events[0]._completeMs;
     let runningMaxCompleteMs = c.events[0]._completeMs;
+    let runningMaxMainCompleteMs = null;
 
     let prevMainActivity = null;
     for (let i = 0; i < c.events.length; i += 1) {
@@ -864,7 +1044,12 @@ export function mineEventLog(events, options = {}) {
       activityBuckets.get(ev.activity).waiting.push(waitMs);
 
       // Exclude non-interrupting parallel boundary events (e.g. SLA_UPDATE_SENT) from the main sequential DFG chain
+      // and track main-chain high-water mark separately so SLA_UPDATE_SENT never understates DFG bottleneck waitMs.
       if (!NON_INTERRUPTING_MILESTONES.has(ev.activity)) {
+        const dfgWaitMs = runningMaxMainCompleteMs === null ? 0 : Math.max(0, ev._startMs - runningMaxMainCompleteMs);
+        if (runningMaxMainCompleteMs === null || ev._completeMs > runningMaxMainCompleteMs) {
+          runningMaxMainCompleteMs = ev._completeMs;
+        }
         if (prevMainActivity !== null) {
           const edgeKey = `${c.process_id}|${prevMainActivity}|${ev.activity}`;
           if (!dfgBuckets.has(edgeKey)) {
@@ -875,7 +1060,7 @@ export function mineEventLog(events, options = {}) {
               waits: [],
             });
           }
-          dfgBuckets.get(edgeKey).waits.push(waitMs);
+          dfgBuckets.get(edgeKey).waits.push(dfgWaitMs);
         }
         prevMainActivity = ev.activity;
       }
@@ -892,9 +1077,9 @@ export function mineEventLog(events, options = {}) {
     overallServiceMs.push(caseServiceMs);
     overallWaitMs.push(caseWaitMs);
 
-    // RCM-02 automated Segregation of Duties audit on CHG-01 human-approved cases (IPE-01)
+    // RCM-02 automated Segregation of Duties audit on CHG-01 AND INC-01 (IPE-01)
+    const normActor = (v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().toLowerCase() : null);
     if (c.process_id === 'CHG-01') {
-      const normActor = (v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().toLowerCase() : null);
       const submitEv = c.events.find((e) => e.activity === 'REQUEST_SUBMITTED');
       const riskEvents = c.events.filter((e) => e.activity === 'RISK_EVALUATED');
       let riskEv = null;
@@ -907,18 +1092,35 @@ export function mineEventLog(events, options = {}) {
         }
       }
       const approveEvents = c.events.filter((e) => e.activity === 'APPROVAL_GRANTED');
+      const decisionEvents = c.events.filter((e) => e.activity === 'APPROVAL_GRANTED' || e.activity === 'APPROVAL_REJECTED');
       const deployEvents = c.events.filter((e) => e.activity === 'CHANGE_DEPLOYED');
 
-      // Temporal check: every CHANGE_DEPLOYED must be preceded by an APPROVAL_GRANTED (closes retroactive & same-ts bypasses)
+      // Temporal check: every CHANGE_DEPLOYED must be preceded by an APPROVAL_GRANTED as the MOST RECENT decision
+      // (closes retroactive, unapproved, same-timestamp, and revoked-approval bypasses)
       if (deployEvents.length > 0) {
-        const hasUnapprovedDeploy = deployEvents.some(
-          (dep) =>
-            !approveEvents.some(
-              (app) => app._completeMs < dep._startMs || (app._completeMs === dep._startMs && app._seq < dep._seq),
-            ),
-        );
-        if (hasUnapprovedDeploy) {
+        let bypassReason = null;
+        for (const dep of deployEvents) {
+          const priorDecisions = decisionEvents.filter(
+            (ev) => ev._completeMs < dep._startMs || (ev._completeMs === dep._startMs && ev._seq < dep._seq),
+          );
+          if (priorDecisions.length === 0) {
+            bypassReason = 'unapproved_deploy_bypass';
+            break;
+          }
+          const latestDecision = priorDecisions[priorDecisions.length - 1];
+          if (latestDecision.activity !== 'APPROVAL_GRANTED') {
+            const hadEarlierApproval = priorDecisions.some((ev) => ev.activity === 'APPROVAL_GRANTED');
+            bypassReason = hadEarlierApproval ? 'deployed_after_approval_revocation' : 'unapproved_deploy_bypass';
+            break;
+          }
+        }
+        if (bypassReason) {
           sodUnapprovedDeployBypasses += 1;
+          sodAuditViolations.push({
+            case_id: c.case_id,
+            process_id: 'CHG-01',
+            reason: bypassReason,
+          });
         }
       }
 
@@ -990,11 +1192,11 @@ export function mineEventLog(events, options = {}) {
               }
             }
           }
-          if (riskEv?.dmn_rule === 'DMN-01 R1' && distinctApprovers.size < 2) {
+          if ((riskEv?.dmn_rule === 'DMN-01 R1' || riskEv?.dmn_rule === 'DMN-01 DEFAULT') && distinctApprovers.size < 2) {
             sodAuditViolations.push({
               case_id: c.case_id,
               approvers: [...distinctApprovers],
-              reason: 'missing_dual_approval_for_dmn01_r1',
+              reason: riskEv.dmn_rule === 'DMN-01 DEFAULT' ? 'missing_dual_approval_for_dmn01_default' : 'missing_dual_approval_for_dmn01_r1',
             });
           }
           if (reqActor) {
@@ -1008,6 +1210,35 @@ export function mineEventLog(events, options = {}) {
                   reason: 'requester_equals_deployer',
                 });
               }
+            }
+          }
+        }
+      }
+    } else if (c.process_id === 'INC-01') {
+      // RCM-02 detective post-hoc SoD for INC-01 emergency break-glass fixes:
+      // PIR_PUBLISHED reviewer must be independent of CONTAINED / REMEDIATED executor.
+      const execEvents = c.events.filter((e) => e.activity === 'CONTAINED' || e.activity === 'REMEDIATED');
+      const pirEvents = c.events.filter((e) => e.activity === 'PIR_PUBLISHED');
+      if (execEvents.length > 0) {
+        sodAuditChecked += 1;
+        if (pirEvents.length === 0) {
+          sodAuditViolations.push({
+            case_id: c.case_id,
+            process_id: 'INC-01',
+            reason: 'inc01_missing_pir_review',
+          });
+        } else {
+          const execActors = new Set(execEvents.map((e) => normActor(e.requester_id ?? e.resource)).filter(Boolean));
+          for (const pirEv of pirEvents) {
+            const pirActor = normActor(pirEv.approver_id ?? pirEv.resource);
+            if (pirActor && execActors.has(pirActor)) {
+              sodAuditViolations.push({
+                case_id: c.case_id,
+                process_id: 'INC-01',
+                executor_actor: pirActor,
+                pir_reviewer_actor: pirActor,
+                reason: 'inc01_pir_self_review',
+              });
             }
           }
         }
@@ -1328,6 +1559,8 @@ function parseCliArgs(argv) {
     allowUnverified: false,
     processId: null,
     minCases: 5,
+    maxNonConformant: null,
+    maxSodViolations: null,
     json: false,
     help: false,
   };
@@ -1357,6 +1590,18 @@ function parseCliArgs(argv) {
         throw new Error('--min-cases must be a positive integer');
       }
       args.minCases = parsedMin;
+    } else if (token === '--max-non-conformant' && argv[i + 1]) {
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v < 0) {
+        throw new Error('--max-non-conformant must be a non-negative integer');
+      }
+      args.maxNonConformant = v;
+    } else if (token === '--max-sod-violations' && argv[i + 1]) {
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v < 0) {
+        throw new Error('--max-sod-violations must be a non-negative integer');
+      }
+      args.maxSodViolations = v;
     } else if (token === '--json') {
       args.json = true;
     } else if (token === '--help' || token === '-h') {
@@ -1493,6 +1738,16 @@ if (isMain) {
       console.log(
         `[${report.status}] cases=${report.cases_count} variants=${report.variants_count} fitness=${report.conformance.overall.avg_fitness} sla_breaches=${report.sla_breaches.total_breaches} chg_inc_links=${report.chg_inc_correlation.linked_incidents_count}`,
       );
+    }
+    const nonConfCount = report.conformance?.non_conformant_cases?.length ?? 0;
+    const sodViolCount = report.sod_audit?.violations_count ?? 0;
+    if (cli.maxNonConformant !== null && nonConfCount > cli.maxNonConformant) {
+      console.error(JSON.stringify({ status: 'ALERT', reason: 'max_non_conformant_exceeded', actual: nonConfCount, max: cli.maxNonConformant }));
+      process.exit(1);
+    }
+    if (cli.maxSodViolations !== null && sodViolCount > cli.maxSodViolations) {
+      console.error(JSON.stringify({ status: 'ALERT', reason: 'max_sod_violations_exceeded', actual: sodViolCount, max: cli.maxSodViolations }));
+      process.exit(1);
     }
     process.exit(0);
   } catch (err) {

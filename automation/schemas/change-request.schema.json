@@ -31,7 +31,8 @@
       "type": "string",
       "minLength": 3,
       "maxLength": 64,
-      "pattern": "^[a-z0-9._-]+$"
+      "pattern": "^[a-z0-9._-]+$",
+      "description": "Nominated primary approver for intake SoD pre-check (must differ from requester_id; production SOX SoD requires independent IdP/OIDC authentication in Task_CabReview_01)."
     },
     "secondary_approver_id": {
       "type": "string",

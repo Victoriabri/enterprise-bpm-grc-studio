@@ -55,7 +55,8 @@ export function computeHmacSignature(rawBody, secret, timestampSec = null) {
 
 /**
  * Verify HMAC-SHA256 signature in constant time (fail-closed).
- * Supports optional anti-replay timestamp binding (options.timestampHeader + options.nowMs).
+ * Enforces anti-replay timestamp binding by default (options.requireTimestamp !== false);
+ * pass { requireTimestamp: false } explicitly for legacy unsigned-timestamp mode.
  */
 export const MAX_WEBHOOK_BYTES = 65_536;
 
@@ -77,7 +78,7 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
     return false;
   }
   const tsHeader = options?.timestampHeader;
-  const requireTs = options?.requireTimestamp === true;
+  const requireTs = options?.requireTimestamp !== false;
   if (requireTs && (tsHeader === undefined || tsHeader === null || tsHeader === '')) {
     return false;
   }
@@ -109,7 +110,8 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
 
 /**
  * Validate change request payload against automation/schemas/change-request.schema.json
- * and enforce Segregation of Duties (RCM-02: requester_id !== approver_id).
+ * and enforce intake Segregation of Duties nominated-approver pre-check
+ * (RCM-02: requester_id !== approver_id; production SOX SoD additionally requires IdP/OIDC identity binding in Task_CabReview_01).
  */
 export function validateChangeRequest(payload) {
   const errors = [];

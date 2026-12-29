@@ -20,11 +20,24 @@ const FEEL_STRING_RE = /^"(?:[^"\\]|\\.)*"$/;
 const FEEL_CMP_RE = /^(<=|>=|<|>|=(?!=))\s*(.+)$/;
 const SIMPLE_INPUT_EXPR_RE = /^[A-Za-z_][A-Za-z0-9_ ]*(?:\.[A-Za-z_][A-Za-z0-9_ ]*)*$/;
 
+const XML10_FORBIDDEN_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/;
+
+function isValidXml10CodePoint(cp) {
+  return (
+    cp === 0x09 ||
+    cp === 0x0a ||
+    cp === 0x0d ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
 export function unescapeXml(str, fileLabel = '<memory.dmn>') {
   return String(str ?? '').replace(XML_ENTITY_RE, (match, hex, dec, named) => {
     if (hex !== undefined || dec !== undefined) {
       const cp = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
-      if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      if (!Number.isInteger(cp) || !isValidXml10CodePoint(cp)) {
         throw new Error(`Invalid XML numeric character reference '${match}' in ${fileLabel}`);
       }
       return String.fromCodePoint(cp);
@@ -76,6 +89,9 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
   }
 
   const xml = rawXml.startsWith('\uFEFF') ? rawXml.slice(1) : rawXml;
+  if (XML10_FORBIDDEN_CHAR_RE.test(xml)) {
+    throw new Error(`Forbidden XML 1.0 control character in ${fileLabel}`);
+  }
   const stack = [];
   let root = null;
   let elementCount = 0;
@@ -111,9 +127,10 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     if (xml.startsWith('<![CDATA[', lt)) {
       const end = xml.indexOf(']]>', lt + 9);
       if (end === -1) throw new Error(`Unterminated CDATA section in ${fileLabel}`);
-      if (stack.length > 0) {
-        stack[stack.length - 1].text += xml.slice(lt + 9, end);
+      if (stack.length === 0) {
+        throw new Error(`CDATA section outside root element in ${fileLabel}`);
       }
+      stack[stack.length - 1].text += xml.slice(lt + 9, end);
       i = end + 3;
       continue;
     }
@@ -560,7 +577,14 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
     if (decNode.localName !== 'decision') continue;
     const decId = decNode.attrs.id || '';
     const tbl = decNode.children.find((c) => c.localName === 'decisionTable');
-    if (!decId || !tbl) continue;
+    if (!tbl) {
+      const litExpr = decNode.children.find((c) => c.localName === 'literalExpression');
+      if (litExpr) {
+        throw new Error(`DMN_UNSUPPORTED_LITERAL_EXPRESSION: decision '${decId || decNode.attrs.name || 'unknown'}' uses <literalExpression>, which is outside the supported S-FEEL decisionTable subset`);
+      }
+      continue;
+    }
+    if (!decId) continue;
 
     const varNode = decNode.children.find((c) => c.localName === 'variable');
     const decName = (decNode.attrs.name || decId).trim();
@@ -620,7 +644,11 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
         const outTypeRef = out.attrs.typeRef ?? 'string';
         const outDef = itemDefs.get(outTypeRef);
         const resolvedOutputValues = rawOv
-          ? rawOv.map((v) => (ISO_INTERVAL_FULL_RE.test(v) || FEEL_CMP_RE.test(v) ? v : parseFeelLiteral(v)))
+          ? rawOv.map((v) =>
+              ISO_INTERVAL_FULL_RE.test(v) || FEEL_CMP_RE.test(v) || extractTopLevelNot(v) !== null
+                ? v
+                : parseFeelLiteral(v),
+            )
           : (outDef?.allowedValues ?? null);
         return {
           id: out.attrs.id ?? '',
@@ -721,20 +749,22 @@ function resolveInputValue(input, expr) {
   if (Object.prototype.hasOwnProperty.call(input, s)) {
     return input[s];
   }
-  if (/\s/.test(s) && FEEL_RESERVED_KEYWORD_RE.test(s)) {
-    throw new Error(`Unsupported FEEL inputExpression '${expr ?? ''}'`);
-  }
   if (s.includes('.')) {
     const parts = s.split('.').map((p) => p.trim());
-    let cur = input;
-    for (const part of parts) {
-      if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, part)) {
-        cur = cur[part];
-      } else {
-        return undefined;
+    if (Object.prototype.hasOwnProperty.call(input, parts[0])) {
+      let cur = input[parts[0]];
+      for (let i = 1; i < parts.length; i += 1) {
+        if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, parts[i])) {
+          cur = cur[parts[i]];
+        } else {
+          return undefined;
+        }
       }
+      return cur;
     }
-    return cur;
+  }
+  if (/\s/.test(s) && FEEL_RESERVED_KEYWORD_RE.test(s)) {
+    throw new Error(`Unsupported FEEL inputExpression '${expr ?? ''}'`);
   }
   return undefined;
 }

@@ -45,6 +45,21 @@ function iso(ms) {
   return new Date(ms).toISOString();
 }
 
+const DMN_RULE_TO_CANONICAL_INPUTS = Object.freeze({
+  'DMN-01 R1': { change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: true, service_tier: 'tier-1' },
+  'DMN-01 R2': { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: false, service_tier: 'tier-2' },
+  'DMN-01 R3': { change_scope: 'database_schema', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' },
+  'DMN-01 R4': { change_scope: 'application_code', touches_regulated_data: true, has_automated_rollback: true, service_tier: 'tier-2' },
+  'DMN-01 R5': { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-1' },
+  'DMN-01 R6': { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' },
+  'DMN-01 R7': { change_scope: 'standard_config', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-1' },
+  'DMN-01 R8': { change_scope: 'standard_config', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' },
+  'DMN-02 R1': { security_or_data_exposure: true, service_outage_tier1: false, recurrence_7d: 0 },
+  'DMN-02 R2': { security_or_data_exposure: false, service_outage_tier1: true, recurrence_7d: 0 },
+  'DMN-02 R3': { security_or_data_exposure: false, service_outage_tier1: false, recurrence_7d: 3 },
+  'DMN-02 R4': { security_or_data_exposure: false, service_outage_tier1: false, recurrence_7d: 0 },
+});
+
 function appendStep(events, cursor, step) {
   const startMs = cursor.t + step.waitMin * MINUTE_MS;
   const completeMs = startMs + step.serviceMin * MINUTE_MS;
@@ -69,6 +84,11 @@ function appendStep(events, cursor, step) {
   }
   if (step.secondary_approver_id) {
     ev.secondary_approver_id = step.secondary_approver_id;
+  }
+  if (step.dmn_inputs) {
+    ev.dmn_inputs = step.dmn_inputs;
+  } else if (step.dmn_rule && DMN_RULE_TO_CANONICAL_INPUTS[step.dmn_rule]) {
+    ev.dmn_inputs = { ...DMN_RULE_TO_CANONICAL_INPUTS[step.dmn_rule] };
   }
   events.push(ev);
   cursor.t = completeMs;
@@ -156,8 +176,11 @@ export function generateSyntheticLog({
   }
 
   // 2. Generate INC-01 cases (default 100)
+  // Independent PIR reviewers (disjoint from sreResources; zero extra rng() calls to preserve PRNG stream)
+  const pirReviewers = ['grc-pir-reviewer-01', 'grc-pir-reviewer-02'];
   for (let i = 1; i <= incCount; i += 1) {
     const caseId = `INC-2026-${pad4(i)}`;
+    const pirReviewer = pirReviewers[(i - 1) % pirReviewers.length];
     const linkedRecord = i <= rollbackChangeRecords.length ? rollbackChangeRecords[i - 1] : null;
     const linkedChangeId = linkedRecord ? linkedRecord.case_id : null;
     const baseMs = linkedRecord
@@ -168,17 +191,17 @@ export function generateSyntheticLog({
     const r = rng();
 
     if (r < 0.22) {
-      // Variant I1: SEV-1 containment + mandatory PIR (some breach 30m containment SLA)
+      // Variant I1: SEV-1 containment + mandatory independent PIR (some breach 30m containment SLA)
       const breach = rng() < 0.32;
       const containWait = breach ? randInt(rng, 18, 35) : randInt(rng, 2, 8);
       const containSvc = breach ? randInt(rng, 16, 28) : randInt(rng, 6, 14);
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'ALERT_RECEIVED', waitMin: 0, serviceMin: 1, resource: 'alert-router', outcome: 'ok', linked_change_id: linkedChangeId });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', waitMin: randInt(rng, 1, 3), serviceMin: randInt(rng, 1, 2), resource: 'dmn-engine', dmn_rule: 'DMN-02 R1', outcome: 'SEV-1' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'CONTAINED', waitMin: containWait, serviceMin: containSvc, resource: 'sec-commander-01', outcome: 'contained' });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'PIR_PUBLISHED', waitMin: randInt(rng, 30, 120), serviceMin: randInt(rng, 20, 45), resource: 'sec-commander-01', outcome: 'pir_published' });
+      appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'PIR_PUBLISHED', waitMin: randInt(rng, 30, 120), serviceMin: randInt(rng, 20, 45), resource: pirReviewer, approver_id: pirReviewer, outcome: 'pir_published' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'CLOSED', waitMin: randInt(rng, 5, 15), serviceMin: randInt(rng, 2, 5), resource: 'sec-commander-01', outcome: 'success' });
     } else if (r < 0.66) {
-      // Variant I2: SEV-2 root-cause remediation + PIR (some breach 30m response/containment SLA)
+      // Variant I2: SEV-2 root-cause remediation + independent PIR (some breach 30m response/containment SLA)
       const breach = rng() < 0.40;
       const remWait = breach ? randInt(rng, 12, 30) : randInt(rng, 2, 7);
       const remSvc = breach ? randInt(rng, 22, 48) : randInt(rng, 8, 15);
@@ -186,15 +209,15 @@ export function generateSyntheticLog({
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'ALERT_RECEIVED', waitMin: 0, serviceMin: 1, resource: 'alert-router', outcome: 'ok', linked_change_id: linkedChangeId });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', waitMin: randInt(rng, 1, 3), serviceMin: randInt(rng, 1, 2), resource: 'dmn-engine', dmn_rule: dmnRule, outcome: 'SEV-2' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'REMEDIATED', waitMin: remWait, serviceMin: remSvc, resource: sre, outcome: 'remediated' });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'PIR_PUBLISHED', waitMin: randInt(rng, 25, 90), serviceMin: randInt(rng, 15, 35), resource: sre, outcome: 'pir_published' });
+      appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'PIR_PUBLISHED', waitMin: randInt(rng, 25, 90), serviceMin: randInt(rng, 15, 35), resource: pirReviewer, approver_id: pirReviewer, outcome: 'pir_published' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'CLOSED', waitMin: randInt(rng, 5, 12), serviceMin: randInt(rng, 2, 5), resource: sre, outcome: 'success' });
     } else if (r < 0.76) {
-      // Variant I3: SEV-2 escalated via Boundary_SecEscalation_02 to SEV-1 containment + PIR
+      // Variant I3: SEV-2 escalated via Boundary_SecEscalation_02 to SEV-1 containment + independent PIR
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'ALERT_RECEIVED', waitMin: 0, serviceMin: 1, resource: 'alert-router', outcome: 'ok', linked_change_id: linkedChangeId });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', waitMin: randInt(rng, 1, 3), serviceMin: randInt(rng, 1, 2), resource: 'dmn-engine', dmn_rule: 'DMN-02 R2', outcome: 'SEV-2' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'REMEDIATED', waitMin: randInt(rng, 5, 12), serviceMin: randInt(rng, 10, 20), resource: sre, outcome: 'escalated_sec_exposure' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'CONTAINED', waitMin: randInt(rng, 3, 10), serviceMin: randInt(rng, 12, 24), resource: 'sec-commander-01', outcome: 'contained' });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'PIR_PUBLISHED', waitMin: randInt(rng, 20, 60), serviceMin: randInt(rng, 20, 40), resource: 'sec-commander-01', outcome: 'pir_published' });
+      appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'PIR_PUBLISHED', waitMin: randInt(rng, 20, 60), serviceMin: randInt(rng, 20, 40), resource: pirReviewer, approver_id: pirReviewer, outcome: 'pir_published' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'INC-01', activity: 'CLOSED', waitMin: randInt(rng, 4, 10), serviceMin: randInt(rng, 2, 5), resource: 'sec-commander-01', outcome: 'success' });
     } else if (r < 0.93) {
       // Variant I4: SEV-3 minor logged (conformant, fast)
@@ -211,10 +234,25 @@ export function generateSyntheticLog({
     }
   }
 
+  let minStartMs = Infinity;
+  let maxCompleteMs = -Infinity;
+  for (const ev of events) {
+    const s = Date.parse(ev.start_ts);
+    const c = Date.parse(ev.complete_ts);
+    if (s < minStartMs) minStartMs = s;
+    if (c > maxCompleteMs) maxCompleteMs = c;
+  }
+  const periodStart = Number.isFinite(minStartMs) ? iso(minStartMs) : iso(BASE_EPOCH_MS);
+  const periodEnd = Number.isFinite(maxCompleteMs) ? iso(maxCompleteMs) : iso(BASE_EPOCH_MS);
+
   return {
-    dataset_version: '2.0.0',
+    dataset_version: '2.1.0',
     generator: 'automation/generate-synthetic-log.mjs',
     seed,
+    period_start: periodStart,
+    period_end: periodEnd,
+    extracted_at: periodEnd,
+    source_system: 'synthetic-prng-generator:v2.1.0',
     cases_summary: {
       total: chgCount + incCount,
       'CHG-01': chgCount,
@@ -242,7 +280,7 @@ export function computeEventLogSha256(input) {
 export function buildEventLogManifest(dataset, fileName = 'sample-event-log.json') {
   const serialized = `${JSON.stringify(dataset, null, 2)}\n`;
   return {
-    schema_version: '1.0.0',
+    schema_version: '1.1.0',
     schema: 'automation/schemas/event-log.schema.json',
     file: fileName,
     algorithm: 'sha256',
@@ -250,6 +288,10 @@ export function buildEventLogManifest(dataset, fileName = 'sample-event-log.json
     bytes: Buffer.byteLength(serialized, 'utf8'),
     dataset_version: dataset.dataset_version,
     seed: dataset.seed,
+    period_start: dataset.period_start,
+    period_end: dataset.period_end,
+    extracted_at: dataset.extracted_at,
+    source_system: dataset.source_system,
     events_count: Array.isArray(dataset.events) ? dataset.events.length : 0,
     cases_summary: dataset.cases_summary,
   };
