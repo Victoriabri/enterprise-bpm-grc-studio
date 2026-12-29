@@ -16,6 +16,7 @@ import { parseXmlStrict } from '../automation/dmn-evaluator.mjs';
 import {
   ALLOWED_CHANGE_SCOPES,
   ALLOWED_SERVICE_TIERS,
+  FORBIDDEN_SUMMARY_RE,
   MAX_WEBHOOK_BYTES,
   computeHmacSignature,
   createInMemoryReplayCache,
@@ -390,7 +391,7 @@ test('Audit-R2 WP-3 (F-17, F-18): replayCache fail-closed without timestamp, n8n
     false,
   );
 
-  // F-18: change-request.schema.json summary.pattern parity (C0/C1/BiDi + trimmed length >= 5)
+  // F-18 & AUD-08: bit-for-bit parity between webhook-handler.mjs, change-request.schema.json, and n8n blueprint
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const chgSchema = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation', 'schemas', 'change-request.schema.json'), 'utf8'));
   const summaryRe = new RegExp(chgSchema.properties.summary.pattern);
@@ -401,6 +402,59 @@ test('Audit-R2 WP-3 (F-17, F-18): replayCache fail-closed without timestamp, n8n
   assert.equal(summaryRe.test('bad\u0085summary'), false);
   assert.equal(summaryRe.test('bad\u202Esummary'), false);
   assert.equal(summaryRe.test('bad\u2066summary'), false);
+
+  const bp = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8'));
+  const codeNode = bp.nodes.find((n) => n.id === 'node-hmac-sod-dmn');
+  const jsCode = codeNode.parameters.jsCode;
+  const reMatch = jsCode.match(/const SUMMARY_FORBIDDEN_RE = \/(.+)\/([a-z]*);/);
+  assert.ok(reMatch, 'n8n blueprint must declare SUMMARY_FORBIDDEN_RE');
+  assert.equal(reMatch[1], FORBIDDEN_SUMMARY_RE.source, 'n8n SUMMARY_FORBIDDEN_RE must match webhook-handler.mjs bit-for-bit');
+  assert.equal(reMatch[2], FORBIDDEN_SUMMARY_RE.flags, 'n8n SUMMARY_FORBIDDEN_RE flags must match webhook-handler.mjs');
+
+  // Verify 4-gate Switch topology + fail-closed 500 fallback
+  const routeGate = bp.nodes.find((n) => n.id === 'node-route-gate');
+  assert.equal(routeGate.type, 'n8n-nodes-base.switch');
+  assert.equal(routeGate.parameters.options?.fallbackOutput, 'extra');
+  const gateValues = routeGate.parameters.rules.values.map((v) => v.conditions.conditions[0].rightValue);
+  assert.deepEqual(gateValues, ['AUTO_STANDARD', 'PEER_AND_OWNER_APPROVAL', 'CAB_REVIEW', 'CAB_DUAL_APPROVAL']);
+  const routeGateConns = bp.connections['Route by DMN-01 Approval Gate'].main;
+  assert.equal(routeGateConns.length, 5);
+  assert.equal(routeGateConns[4][0].node, 'Respond 500 Unexpected Gate Status');
+
+  // Verify hostile Cf/BiDi/ZWSP summaries and anti-replay in n8n VM
+  const staticData = {};
+  const runN8n = (payloadObj, ts = tsSec) => {
+    const raw = JSON.stringify(payloadObj);
+    const s = computeHmacSignature(raw, TEST_SECRET, ts);
+    return vm.runInNewContext(`(function(){ ${jsCode} })()`, {
+      require: (m) => (m === 'node:crypto' ? crypto : null),
+      Buffer,
+      Date: class extends Date { static now() { return ts * 1000; } },
+      $env: { JIRA_WEBHOOK_SECRET: TEST_SECRET },
+      $getWorkflowStaticData: () => staticData,
+      $input: { first: () => ({ json: { rawBody: raw, headers: { 'x-timestamp': String(ts), 'x-signature-256': s } } }) },
+    })[0].json;
+  };
+  const validBase = {
+    change_id: 'CHG-2026-0901',
+    requester_id: 'eng.alice',
+    approver_id: 'cab.bob',
+    change_scope: 'standard_config',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-2',
+    summary: 'Valid routine change',
+  };
+  for (const hostile of ['\u200B\u200B\u200B\u200B\u200B', 'Safe \u200F RLM', 'Safe \u061C ALM', 'Safe \u00AD SHY', 'Safe \u2028 LS', 'Safe \uFEFF BOM']) {
+    const p = { ...validBase, summary: hostile };
+    assert.equal(validateChangeRequest(p).status, 400);
+    assert.equal(summaryRe.test(hostile), false);
+    assert.equal(runN8n(p)._httpStatus, 400);
+  }
+  assert.equal(runN8n(validBase)._httpStatus, 200);
+  const replayed = runN8n(validBase);
+  assert.equal(replayed._httpStatus, 401);
+  assert.equal(replayed.code, 'REPLAY_DETECTED');
 });
 
 

@@ -30,6 +30,7 @@ export const ALLOWED_SERVICE_TIERS = Object.freeze([
 const CHANGE_ID_RE = /^CHG-\d{4}-\d{4}$/;
 const ACTOR_ID_RE = /^[a-z0-9._-]{3,64}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+export const FORBIDDEN_SUMMARY_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180e\ufffe\uffff]/u;
 
 const MIN_HMAC_SECRET_LEN = 16;
 const DEFAULT_MAX_PAST_SKEW_SEC = 300;
@@ -248,7 +249,6 @@ export function validateChangeRequest(payload) {
   if (!ALLOWED_SERVICE_TIERS.includes(payload.service_tier)) {
     errors.push(`service_tier must be one of: ${ALLOWED_SERVICE_TIERS.join(', ')}`);
   }
-  const FORBIDDEN_SUMMARY_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180e\ufffe\uffff]/u;
   if (
     typeof payload.summary !== 'string' ||
     payload.summary.trim().length < 5 ||

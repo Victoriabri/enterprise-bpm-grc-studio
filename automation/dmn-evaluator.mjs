@@ -8,39 +8,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { resolveXmlQName } from './xml-ast.mjs';
+
+export { resolveXmlQName };
+
 const MAX_XML_BYTES = 1_048_576; // 1 MiB cap
 const MAX_XML_DEPTH = 64;
 const MAX_FEEL_DEPTH = 32;
 export const MAX_XML_ELEMENTS = 10_000;
-
-/**
- * Unified W3C XSD QName resolver shared across validate-models, render-di-svg, and event-log-miner (CWE-436 SSOT).
- */
-export function resolveXmlQName(node, rawRef, { expectedTargetNs = '', allowModelNsForUnprefixed = null } = {}) {
-  const s = String(rawRef ?? '').trim();
-  if (!s) return { ok: false, reason: 'empty', local: '', uri: '' };
-  const idx = s.indexOf(':');
-  if (idx === -1) {
-    const defNs = node?.inScopeNs?.[''] ?? '';
-    if (expectedTargetNs && defNs && defNs !== expectedTargetNs && (!allowModelNsForUnprefixed || defNs !== allowModelNsForUnprefixed)) {
-      return { ok: false, reason: 'wrong_default_namespace', local: s, uri: defNs };
-    }
-    return { ok: true, reason: null, local: s, uri: defNs || expectedTargetNs };
-  }
-  const prefix = s.slice(0, idx);
-  const local = s.slice(idx + 1);
-  if (!prefix || !local || local.includes(':')) {
-    return { ok: false, reason: 'malformed_qname', local: '', uri: '' };
-  }
-  const uri = node?.inScopeNs?.[prefix];
-  if (!uri) {
-    return { ok: false, reason: 'undeclared_prefix', local, uri: '', prefix };
-  }
-  if (expectedTargetNs && uri !== expectedTargetNs) {
-    return { ok: false, reason: 'wrong_namespace', local, uri, prefix };
-  }
-  return { ok: true, reason: null, local, uri, prefix };
-}
 const ALLOWED_DMN_NAMESPACES = new Set(['https://www.omg.org/spec/DMN/20230324/MODEL/']);
 const VALID_DMN_AGGREGATIONS = new Set(['SUM', 'COUNT', 'MIN', 'MAX']);
 const XML_QNAME_RE = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/;
@@ -759,14 +734,29 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
   }
   const isDmn = (node, localName) => node.localName === localName && node.namespaceUri === rootNs;
 
-  // Collect declared DRD names (inputData, decision, variable) for FEEL 1.5 multi-word name recognition
+  // Collect declared DRD names (inputData, decision, variable, and nested itemComponent) for FEEL 1.5 multi-word name recognition
   const declaredNames = new Set();
+  const collectItemComponents = (node) => {
+    for (const c of node.children ?? []) {
+      if (isDmn(c, 'itemComponent')) {
+        if (c.attrs?.name) declaredNames.add(c.attrs.name.trim());
+        collectItemComponents(c);
+      }
+    }
+  };
   for (const ch of root.children) {
-    if (isDmn(ch, 'inputData') && ch.attrs?.name) declaredNames.add(ch.attrs.name.trim());
+    if (isDmn(ch, 'inputData')) {
+      if (ch.attrs?.name) declaredNames.add(ch.attrs.name.trim());
+      const vn = ch.children.find((c) => isDmn(c, 'variable'));
+      if (vn?.attrs?.name) declaredNames.add(vn.attrs.name.trim());
+    }
     if (isDmn(ch, 'decision')) {
       if (ch.attrs?.name) declaredNames.add(ch.attrs.name.trim());
       const vn = ch.children.find((c) => isDmn(c, 'variable'));
       if (vn?.attrs?.name) declaredNames.add(vn.attrs.name.trim());
+    }
+    if (isDmn(ch, 'itemDefinition')) {
+      collectItemComponents(ch);
     }
   }
 
@@ -794,6 +784,7 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
       hasComponents,
       allowedValues,
       allowedValuesExpr,
+      node: ch,
     });
   }
 
@@ -832,6 +823,36 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
       allowedValuesExprs,
     };
   };
+
+  // Validate all declared itemDefinitions (including nested itemComponents and <variable/@typeRef>) for cycles
+  const checkItemComponentCycles = (node, ancestors) => {
+    for (const c of node.children ?? []) {
+      if (!isDmn(c, 'itemComponent')) continue;
+      const tr = c.children.find((gc) => isDmn(gc, 'typeRef'))?.text?.trim();
+      if (tr && itemDefs.has(tr)) {
+        if (ancestors.has(tr)) {
+          throw new Error(`DMN_ITEMDEF_CYCLE: cyclic <itemComponent> reference involving '${tr}' in ${fileLabel}`);
+        }
+        resolveItemDef(tr);
+        const nextAnc = new Set(ancestors);
+        nextAnc.add(tr);
+        checkItemComponentCycles(itemDefs.get(tr).node, nextAnc);
+      }
+      checkItemComponentCycles(c, ancestors);
+    }
+  };
+  for (const [defName, def] of itemDefs.entries()) {
+    resolveItemDef(defName);
+    checkItemComponentCycles(def.node, new Set([defName]));
+  }
+  for (const ch of root.children) {
+    if (isDmn(ch, 'inputData') || isDmn(ch, 'decision')) {
+      const vn = ch.children.find((c) => isDmn(c, 'variable'));
+      if (vn?.attrs?.typeRef && itemDefs.has(vn.attrs.typeRef.trim())) {
+        resolveItemDef(vn.attrs.typeRef.trim());
+      }
+    }
+  }
 
   const UNSUPPORTED_BOXED_TAGS = new Set(['context', 'invocation', 'relation', 'list', 'functionDefinition']);
   const decisions = new Map();
@@ -1018,11 +1039,24 @@ export function loadDmnTableFromFile(filePath) {
   return parseDmnDecisionTable(readDmnFileSafe(filePath), filePath);
 }
 
-const FEEL_RESERVED_KEYWORD_RE = /\b(?:and|or|not|if|then|else|in|between|for|some|every|return|instance)\b/;
+export const FEEL_RESERVED_KEYWORD_RE =
+  /\b(?:and|or|not|if|then|else|in|between|for|some|every|return|instance|true|false|null|function|external|of|satisfies)\b/;
+
+export function isValidDmnInputExpression(expr, declaredNames = null) {
+  const s = String(expr ?? '').trim();
+  if (!s || !SIMPLE_INPUT_EXPR_RE.test(s)) return false;
+  if (declaredNames && declaredNames.has(s)) return true;
+  if (s.includes('.')) {
+    const parts = s.split('.').map((p) => p.trim());
+    if (parts.some((p) => !p)) return false;
+    return parts.every((p) => (declaredNames && declaredNames.has(p)) || !FEEL_RESERVED_KEYWORD_RE.test(p));
+  }
+  return !FEEL_RESERVED_KEYWORD_RE.test(s);
+}
 
 function resolveInputValue(input, expr, declaredNames = null) {
   const s = String(expr ?? '').trim();
-  if (!s || !SIMPLE_INPUT_EXPR_RE.test(s)) {
+  if (!isValidDmnInputExpression(s, declaredNames)) {
     throw new Error(`Unsupported FEEL inputExpression '${expr ?? ''}'`);
   }
   if (Object.prototype.hasOwnProperty.call(input, s)) {
@@ -1041,21 +1075,6 @@ function resolveInputValue(input, expr, declaredNames = null) {
       }
       return cur;
     }
-  }
-  if (declaredNames && declaredNames.has(s)) {
-    return undefined;
-  }
-  if (s.includes('.') && declaredNames) {
-    const parts = s.split('.').map((p) => p.trim());
-    if (
-      declaredNames.has(parts[0]) &&
-      parts.slice(1).every((p) => p.length > 0 && !(/\s/.test(p) && FEEL_RESERVED_KEYWORD_RE.test(p)))
-    ) {
-      return undefined;
-    }
-  }
-  if (/\s/.test(s) && FEEL_RESERVED_KEYWORD_RE.test(s)) {
-    throw new Error(`Unsupported FEEL inputExpression '${expr ?? ''}'`);
   }
   return undefined;
 }
@@ -1137,9 +1156,12 @@ function buildDefaultOutput(table) {
     if (table.aggregation) {
       if (hasAnyDefault && table.outputs.length === 1) {
         const defVal = table.outputs[0].defaultValue;
-        // OMG DMN 1.5 §8.3.2: numeric defaultOutputEntry is returned directly on COUNT (e.g. 0); non-numeric counts as 1
+        // OMG DMN 1.5 §8.3.2: non-negative integer defaultOutputEntry is returned directly on COUNT (e.g. 0); non-numeric counts as 1
         if (table.aggregation === 'COUNT') {
-          if (typeof defVal === 'number' && Number.isFinite(defVal)) {
+          if (typeof defVal === 'number') {
+            if (!Number.isInteger(defVal) || defVal < 0) {
+              throw new Error(`DMN_COLLECT_INVALID_COUNT_DEFAULT: COLLECT COUNT numeric defaultOutputEntry must be a non-negative integer in '${table.id}'`);
+            }
             return { ruleId: null, matched: false, output: defVal };
           }
           return { ruleId: null, matched: false, output: 1 };

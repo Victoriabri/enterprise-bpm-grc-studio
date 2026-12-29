@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseXmlStrict, resolveXmlQName } from './dmn-evaluator.mjs';
+import { parseXmlStrict } from './dmn-evaluator.mjs';
+import { XML_NCNAME_RE, XSD_DOUBLE_RE, resolveXmlQName, validateIdRef } from './xml-ast.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_XML_BYTES = 1_048_576;
@@ -225,10 +226,14 @@ const DMN_DC_NS = 'https://www.omg.org/spec/DMN/20180521/DC/';
 const DMN_DI_NS = 'https://www.omg.org/spec/DMN/20180521/DI/';
 
 function parseRequiredCoord(raw, fieldName) {
-  if (raw === undefined || raw === null || String(raw).trim() === '') {
+  const s = String(raw ?? '').trim();
+  if (raw === undefined || raw === null || s === '') {
     throw new Error(`Missing required numeric coordinate '${fieldName}'`);
   }
-  const v = Number(raw);
+  if (!XSD_DOUBLE_RE.test(s)) {
+    throw new Error(`Invalid non-finite or non-XSD numeric coordinate '${fieldName}': '${s}'`);
+  }
+  const v = Number(s);
   if (!Number.isFinite(v) || Math.abs(v) > MAX_SVG_COORD) {
     throw new Error(`Invalid non-finite or out-of-range numeric coordinate '${fieldName}'`);
   }
@@ -278,7 +283,7 @@ export function renderBpmnToSvg(rawXml) {
 
   // Index semantic BPMN elements by id via strict XML AST (safe for nested subProcesses & CDATA)
   const elements = new Map();
-  const semanticTags = new Set([
+  const shapeTags = new Set([
     'collaboration',
     'participant',
     'lane',
@@ -306,12 +311,15 @@ export function renderBpmnToSvg(rawXml) {
     'textAnnotation',
     'dataObjectReference',
     'dataStoreReference',
+  ]);
+  const edgeTags = new Set([
     'dataInputAssociation',
     'dataOutputAssociation',
     'sequenceFlow',
     'messageFlow',
     'association',
   ]);
+  const semanticTags = new Set([...shapeTags, ...edgeTags]);
 
   const defaultFlowIds = new Set();
   const shapes = [];
@@ -324,6 +332,9 @@ export function renderBpmnToSvg(rawXml) {
     if (!node || typeof node !== 'object') return;
     if (node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;
     if (node.attrs?.id) {
+      if (!XML_NCNAME_RE.test(node.attrs.id)) {
+        throw new Error(`Invalid XML NCName id '${node.attrs.id}' in BPMN model`);
+      }
       if (seenIds.has(node.attrs.id)) {
         throw new Error(`Duplicate XML id '${node.attrs.id}' in BPMN model`);
       }
@@ -334,7 +345,11 @@ export function renderBpmnToSvg(rawXml) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs, node });
       }
       if (node.attrs?.default) {
-        defaultFlowIds.add(resolveDiQName(node, node.attrs.default, targetNs, BPMN_NS, 'default'));
+        const defRef = validateIdRef(node.attrs.default);
+        if (!defRef.ok) {
+          throw new Error(`Invalid xsd:IDREF '${node.attrs.default}' in default on <${node.name}> (${defRef.reason})`);
+        }
+        defaultFlowIds.add(defRef.local);
       }
     }
     for (const ch of node.children ?? []) {
@@ -396,13 +411,21 @@ export function renderBpmnToSvg(rawXml) {
     throw new Error('BPMN XML contains no <bpmndi:BPMNShape> elements');
   }
   for (const s of shapes) {
-    if (!elements.has(s.ref)) {
+    const el = elements.get(s.ref);
+    if (!el) {
       throw new Error(`Orphan <bpmndi:BPMNShape> references unknown semantic element '${s.ref}'`);
+    }
+    if (!shapeTags.has(el.tag)) {
+      throw new Error(`<bpmndi:BPMNShape> cannot reference edge element '${s.ref}' (<${el.tag}>)`);
     }
   }
   for (const e of edges) {
-    if (!elements.has(e.ref)) {
+    const el = elements.get(e.ref);
+    if (!el) {
       throw new Error(`Orphan <bpmndi:BPMNEdge> references unknown semantic element '${e.ref}'`);
+    }
+    if (!edgeTags.has(el.tag)) {
+      throw new Error(`<bpmndi:BPMNEdge> cannot reference shape element '${e.ref}' (<${el.tag}>)`);
     }
   }
 
