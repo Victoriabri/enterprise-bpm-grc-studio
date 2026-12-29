@@ -256,11 +256,17 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === '--seed' && argv[i + 1]) {
-      args.seed = Number(argv[++i]);
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v < 0) throw new Error('--seed must be a non-negative integer');
+      args.seed = v;
     } else if (token === '--chg' && argv[i + 1]) {
-      args.chgCount = Number(argv[++i]);
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v < 1 || v > 10000) throw new Error('--chg must be an integer in [1..10000]');
+      args.chgCount = v;
     } else if (token === '--inc' && argv[i + 1]) {
-      args.incCount = Number(argv[++i]);
+      const v = Number(argv[++i]);
+      if (!Number.isInteger(v) || v < 1 || v > 10000) throw new Error('--inc must be an integer in [1..10000]');
+      args.incCount = v;
     } else if (token === '--out' && argv[i + 1]) {
       args.outFile = path.resolve(argv[++i]);
     } else if (token === '--manifest' && argv[i + 1]) {

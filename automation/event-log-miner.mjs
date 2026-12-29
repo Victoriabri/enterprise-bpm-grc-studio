@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseXmlStrict, unescapeXml } from './dmn-evaluator.mjs';
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CHG01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn');
 const DEFAULT_INC01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'INC-01-incident-triage-escalation.bpmn');
@@ -261,10 +263,10 @@ function round4(n) {
 
 function parseAttrs(raw) {
   const attrs = Object.create(null);
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
   while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = m[2];
+    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3]);
   }
   return attrs;
 }
@@ -307,6 +309,7 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
   if (/<!DOCTYPE\b/i.test(rawXml) || /<!ENTITY\b/i.test(rawXml) || /<!NOTATION\b/i.test(rawXml)) {
     throw new Error('Forbidden XXE declaration in BPMN XML');
   }
+  parseXmlStrict(rawXml, '<bpmn>');
 
   const xml = rawXml.replace(/<!--[\s\S]*?-->/g, '');
   const adjacency = new Map();
@@ -439,9 +442,13 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
  * Load a BPMN transition graph from disk with anti-symlink (lstatSync) protection.
  */
 export function loadBpmnTransitionGraph(bpmnPath = DEFAULT_CHG01_BPMN, milestoneNodeMap = CHG01_MILESTONE_NODE_MAP) {
-  const stat = fs.lstatSync(bpmnPath);
+  const resolved = path.resolve(bpmnPath);
+  const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink()) {
     throw new Error(`Symlink rejected for BPMN model: ${bpmnPath}`);
+  }
+  if (fs.realpathSync(resolved) !== resolved) {
+    throw new Error(`Symlinked ancestor directory rejected for BPMN model: ${bpmnPath}`);
   }
   if (!stat.isFile()) {
     throw new Error(`BPMN model path is not a regular file: ${bpmnPath}`);
@@ -449,7 +456,7 @@ export function loadBpmnTransitionGraph(bpmnPath = DEFAULT_CHG01_BPMN, milestone
   if (stat.size > MAX_XML_BYTES) {
     throw new Error(`BPMN model exceeds ${MAX_XML_BYTES} byte cap: ${bpmnPath}`);
   }
-  const rawXml = fs.readFileSync(bpmnPath, 'utf8');
+  const rawXml = fs.readFileSync(resolved, 'utf8');
   return extractBpmnTransitionGraph(rawXml, milestoneNodeMap);
 }
 
@@ -461,7 +468,7 @@ function cmpAscii(a, b) {
 
 /**
  * Check a single activity trace against a BPMN-derived milestone transition graph.
- * Returns conformant flag, exact violations, and token/edge fitness in [0, 1].
+ * Returns conformant flag, exact violations, and milestone/bigram transition fitness in [0, 1].
  */
 export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   if (!Array.isArray(trace) || trace.length === 0) {
@@ -471,15 +478,13 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   if (!graph.startMilestones.has(trace[0])) {
     violations.push(`invalid_start:${trace[0]}`);
   }
-  // Non-interrupting boundary milestones (e.g., SLA_UPDATE_SENT from Boundary_SlaUpdate_02)
-  // fire concurrently with their host activity without terminating the main process token.
+  // Non-interrupting boundary milestones (SLA_UPDATE_SENT from Boundary_SlaUpdate_02)
+  // are attached exclusively to Sub_RootCauseFix_02 (REMEDIATED) in INC-01.
   let mainPrev = trace[0];
   for (let i = 1; i < trace.length; i += 1) {
     const to = trace[i];
     if (NON_INTERRUPTING_MILESTONES.has(to)) {
-      // Valid only after incident severity classification and before CLOSED
-      const seenClassify = trace.slice(0, i).includes('SEVERITY_CLASSIFIED');
-      if (!seenClassify || mainPrev === 'CLOSED') {
+      if (mainPrev !== 'REMEDIATED') {
         violations.push(`illegal_transition:${mainPrev}->${to}`);
       }
       continue;
@@ -709,9 +714,11 @@ export function mineEventLog(events, options = {}) {
   let chg01FirstPass = 0;
   const sodAuditViolations = [];
   let sodAuditChecked = 0;
+  let sodAutoStandardExcluded = 0;
+  let sodUnapprovedDeployBypasses = 0;
 
   for (const c of casesMap.values()) {
-    c.events.sort((a, b) => a._startMs - b._startMs || a._completeMs - b._completeMs);
+    c.events.sort((a, b) => a._startMs - b._startMs || a._completeMs - b._completeMs || cmpAscii(a.activity, b.activity));
 
     const trace = c.events.map((e) => e.activity);
     const variantKey = `${c.process_id}: ${trace.join(' -> ')}`;
@@ -764,21 +771,38 @@ export function mineEventLog(events, options = {}) {
     overallServiceMs.push(caseServiceMs);
     overallWaitMs.push(caseWaitMs);
 
-    // RCM-02 automated Segregation of Duties audit on CHG-01 cases (IPE-01)
+    // RCM-02 automated Segregation of Duties audit on CHG-01 human-approved cases (IPE-01)
     if (c.process_id === 'CHG-01') {
       const submitEv = c.events.find((e) => e.activity === 'REQUEST_SUBMITTED');
       const approveEv = c.events.find((e) => e.activity === 'APPROVAL_GRANTED');
+      const deployEv = c.events.find((e) => e.activity === 'CHANGE_DEPLOYED');
+      if (deployEv && !approveEv) {
+        sodUnapprovedDeployBypasses += 1;
+      }
       if (submitEv && approveEv) {
-        sodAuditChecked += 1;
-        const reqActor = submitEv.requester_id ?? submitEv.resource;
-        const appActor = approveEv.approver_id ?? approveEv.resource;
-        if (reqActor && appActor && reqActor === appActor) {
-          sodAuditViolations.push({
-            case_id: c.case_id,
-            requester_actor: reqActor,
-            approver_actor: appActor,
-            reason: 'requester_equals_approver',
-          });
+        const isAutoStandard = approveEv.resource === 'auto-gate' || approveEv.dmn_rule === 'DMN-01 R8';
+        if (isAutoStandard) {
+          sodAutoStandardExcluded += 1;
+        } else {
+          sodAuditChecked += 1;
+          const reqActor = submitEv.requester_id ?? submitEv.resource;
+          const appActor = approveEv.approver_id ?? approveEv.resource;
+          if (reqActor && appActor && reqActor === appActor) {
+            sodAuditViolations.push({
+              case_id: c.case_id,
+              requester_actor: reqActor,
+              approver_actor: appActor,
+              reason: 'requester_equals_approver',
+            });
+          }
+          if (deployEv && appActor && deployEv.resource && deployEv.resource === appActor) {
+            sodAuditViolations.push({
+              case_id: c.case_id,
+              approver_actor: appActor,
+              deployer_actor: deployEv.resource,
+              reason: 'approver_equals_deployer',
+            });
+          }
         }
       }
     }
@@ -1071,6 +1095,8 @@ export function mineEventLog(events, options = {}) {
     chg01_non_conformant_cases: chg01NonConformantCases,
     sod_audit: {
       checked_cases: sodAuditChecked,
+      auto_standard_excluded: sodAutoStandardExcluded,
+      unapproved_deploy_bypasses: sodUnapprovedDeployBypasses,
       violations_count: sodAuditViolations.length,
       violations: sodAuditViolations,
     },
@@ -1085,6 +1111,7 @@ function parseCliArgs(argv) {
     incBpmnFile: null,
     manifestFile: null,
     expectedSha256: null,
+    allowUnverified: false,
     processId: null,
     minCases: 5,
     json: false,
@@ -1102,6 +1129,8 @@ function parseCliArgs(argv) {
       args.manifestFile = argv[++i];
     } else if (token === '--expected-sha256' && argv[i + 1]) {
       args.expectedSha256 = argv[++i];
+    } else if (token === '--allow-unverified') {
+      args.allowUnverified = true;
     } else if (token === '--process-id' && argv[i + 1]) {
       args.processId = argv[++i];
     } else if (token === '--min-cases' && argv[i + 1]) {
@@ -1146,6 +1175,7 @@ if (isMain) {
     }
     const raw = fs.readFileSync(targetPath, 'utf8');
     let expectedSha = cli.expectedSha256;
+    let parsedManifest = null;
     if (cli.manifestFile) {
       const mPath = path.resolve(cli.manifestFile);
       const mStat = fs.lstatSync(mPath);
@@ -1158,12 +1188,18 @@ if (isMain) {
       if (mStat.size > MAX_LOG_BYTES) {
         throw new Error(`Manifest exceeds ${MAX_LOG_BYTES} byte cap: ${mPath}`);
       }
-      const manifest = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+      parsedManifest = JSON.parse(fs.readFileSync(mPath, 'utf8'));
       // Fail-closed: if --manifest is supplied, sha256 MUST be a valid 64-hex string
-      if (!manifest || typeof manifest.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(manifest.sha256)) {
+      if (!parsedManifest || typeof parsedManifest.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(parsedManifest.sha256)) {
         throw new Error('IPE-01 manifest fail-closed: missing or invalid sha256 field');
       }
-      expectedSha = manifest.sha256;
+      if (parsedManifest.bytes !== undefined && parsedManifest.bytes !== Buffer.byteLength(raw, 'utf8')) {
+        throw new Error(`IPE-01 manifest fail-closed: byte size mismatch (expected ${parsedManifest.bytes}, got ${Buffer.byteLength(raw, 'utf8')})`);
+      }
+      expectedSha = parsedManifest.sha256;
+    }
+    if ((expectedSha === null || expectedSha === undefined) && !cli.allowUnverified) {
+      throw new Error('IPE-01 fail-closed: --manifest or --expected-sha256 is required (pass --allow-unverified only for ad-hoc local runs)');
     }
     if (expectedSha !== null && expectedSha !== undefined) {
       const check = verifyEventLogIntegrity(raw, expectedSha);
@@ -1178,6 +1214,9 @@ if (isMain) {
     const schemaCheck = validateEventLogDataset(parsed);
     if (!schemaCheck.valid) {
       throw new Error(`IPE-01 event log schema validation failed: ${schemaCheck.errors.slice(0, 3).join('; ')}`);
+    }
+    if (parsedManifest?.events_count !== undefined && parsed.events.length !== parsedManifest.events_count) {
+      throw new Error(`IPE-01 manifest fail-closed: events_count mismatch (expected ${parsedManifest.events_count}, got ${parsed.events.length})`);
     }
     const events = parsed.events;
     const report = mineEventLog(events, {
