@@ -10,10 +10,14 @@ import { fileURLToPath } from 'node:url';
 
 import {
   evalFeelUnaryTest,
+  evaluateDmnDecision,
   evaluateDmnTable,
   loadDmnTableFromFile,
   matchesFeelUnaryTest,
   parseDmnDecisionTable,
+  parseDmnModel,
+  parseFeelLiteral,
+  parseXmlStrict,
   splitFeelList,
 } from '../automation/dmn-evaluator.mjs';
 import {
@@ -517,7 +521,7 @@ test('RCM-03: S-FEEL 1.5 trivalent logic, ISO-31-11 intervals, and all 7 DMN 1.5
         <rule id="A3"><inputEntry><text>[8..10]</text></inputEntry><outputEntry><text>"CONFLICT"</text></outputEntry></rule>
       </decisionTable></decision>
     </definitions>`);
-  assert.equal(evaluateDmnTable(anyTable, { x: 3 }).output.res, 'OK');
+  assert.equal(evaluateDmnTable(anyTable, { x: 3 }).output, 'OK');
   assert.throws(() => evaluateDmnTable(anyTable, { x: 9 }), /DMN_ANY_CONFLICT/);
 
   // COLLECT (plain, COUNT, SUM, MIN, MAX) incl. empty matches -> [] / 0 / null
@@ -531,7 +535,7 @@ test('RCM-03: S-FEEL 1.5 trivalent logic, ISO-31-11 intervals, and all 7 DMN 1.5
       </decisionTable></decision>
     </definitions>`);
   assert.deepEqual(evaluateDmnTable(collectPlain, { x: 0 }).output, []);
-  assert.deepEqual(evaluateDmnTable(collectPlain, { x: 6 }).output, [{ score: 10 }, { score: 25 }]);
+  assert.deepEqual(evaluateDmnTable(collectPlain, { x: 6 }).output, [10, 25]);
 
   const collectCount = { ...collectPlain, aggregation: 'COUNT' };
   assert.equal(evaluateDmnTable(collectCount, { x: 0 }).output, 0);
@@ -551,6 +555,106 @@ test('RCM-03: S-FEEL 1.5 trivalent logic, ISO-31-11 intervals, and all 7 DMN 1.5
   const outputOrder = { ...prioTable, hitPolicy: 'OUTPUT ORDER' };
   assert.deepEqual(evaluateDmnTable(outputOrder, { x: 2 }).ruleId, ['P2', 'P1']);
   assert.deepEqual(evaluateDmnTable(outputOrder, { x: -1 }).output, []);
+});
+
+test('Ola 2a DMN 1.5 engine hardening: stack XML parser, DRD requiredDecision, single-output scalar, boolean ordering, no !=, and strict FEEL errors', () => {
+  // 1. Stack-based XML parser rejects mismatched/unclosed tags and XXE
+  assert.throws(() => parseXmlStrict('<definitions><decision></definitions>'), /Mismatched closing tag/i);
+  assert.throws(() => parseXmlStrict('<definitions><decision>'), /Unclosed XML tag/i);
+  assert.throws(
+    () => parseXmlStrict('<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><definitions/>'),
+    /Forbidden XXE/i,
+  );
+
+  // 2. Boolean ordering (< true, > false) yields trivalent null (never true, even under not())
+  assert.equal(evalFeelUnaryTest('< true', false), null);
+  assert.equal(matchesFeelUnaryTest('< true', false), false);
+  assert.equal(evalFeelUnaryTest('not(< true)', false), null);
+  assert.equal(matchesFeelUnaryTest('not(< true)', false), false);
+  assert.equal(evalFeelUnaryTest('> false', true), null);
+
+  // 3. Non-standard != operator and unsupported FEEL literals throw explicit errors (no silent fallback)
+  assert.throws(() => evalFeelUnaryTest('!= 5', 3), /Unsupported FEEL literal/i);
+  assert.throws(() => parseFeelLiteral('a + b'), /Unsupported FEEL literal/i);
+  assert.throws(() => parseFeelLiteral('unquoted_ident'), /Unsupported FEEL literal/i);
+
+  // 4. DRD composition with requiredDecision + single-output scalar return (OMG DMN 1.5 §8.3.2)
+  const drdXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="Defs_DRD">
+    <decision id="Dec_CostGate" name="cost_status">
+      <variable id="V_Cost" name="cost_status" typeRef="string"/>
+      <decisionTable id="DT_Cost" hitPolicy="UNIQUE">
+        <input id="IC1"><inputExpression typeRef="number"><text>monthly_eur</text></inputExpression></input>
+        <output id="OC1" name="status" typeRef="string"><defaultOutputEntry><text>"OVER_BUDGET"</text></defaultOutputEntry></output>
+        <rule id="RC1"><inputEntry><text>&lt;= 0</text></inputEntry><outputEntry><text>"ZERO_COST"</text></outputEntry></rule>
+        <rule id="RC2"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"OVER_BUDGET"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <decision id="Dec_FinalGate" name="FinalGate">
+      <variable id="V_Final" name="FinalGate" typeRef="string"/>
+      <informationRequirement id="IR_Cost"><requiredDecision href="#Dec_CostGate"/></informationRequirement>
+      <decisionTable id="DT_Final" hitPolicy="UNIQUE">
+        <input id="IF1"><inputExpression typeRef="string"><text>cost_status</text></inputExpression></input>
+        <output id="OF1" name="gate" typeRef="string"><defaultOutputEntry><text>"H3"</text></defaultOutputEntry></output>
+        <rule id="RF1"><inputEntry><text>"ZERO_COST"</text></inputEntry><outputEntry><text>"H1"</text></outputEntry></rule>
+        <rule id="RF2"><inputEntry><text>"OVER_BUDGET"</text></inputEntry><outputEntry><text>"H3"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <decision id="Dec_CycleA" name="CycleA">
+      <informationRequirement id="IR_CA"><requiredDecision href="#Dec_CycleB"/></informationRequirement>
+      <decisionTable id="DT_CA" hitPolicy="FIRST">
+        <input id="ICA"><inputExpression typeRef="string"><text>CycleB</text></inputExpression></input>
+        <output id="OCA" name="v" typeRef="string"/>
+        <rule id="RCA"><inputEntry><text>-</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <decision id="Dec_CycleB" name="CycleB">
+      <informationRequirement id="IR_CB"><requiredDecision href="#Dec_CycleA"/></informationRequirement>
+      <decisionTable id="DT_CB" hitPolicy="FIRST">
+        <input id="ICB"><inputExpression typeRef="string"><text>CycleA</text></inputExpression></input>
+        <output id="OCB" name="v" typeRef="string"/>
+        <rule id="RCB"><inputEntry><text>-</text></inputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+  </definitions>`;
+
+  const drdModel = parseDmnModel(drdXml);
+  assert.equal(evaluateDmnDecision(drdModel, 'Dec_CostGate', { monthly_eur: 0 }).output, 'ZERO_COST');
+  assert.equal(evaluateDmnDecision(drdModel, 'Dec_CostGate', { monthly_eur: null }).output, 'OVER_BUDGET');
+  assert.equal(evaluateDmnDecision(drdModel, 'Dec_FinalGate', { monthly_eur: 0 }).output, 'H1');
+  assert.equal(evaluateDmnDecision(drdModel, 'Dec_FinalGate', { monthly_eur: 25 }).output, 'H3');
+  assert.throws(() => evaluateDmnDecision(drdModel, 'Dec_CycleA', {}), /DMN_DRD_CYCLE/);
+
+  // 5. Multi-output COLLECT aggregation, PRIORITY without outputValues, and unsupported inputExpression all fail closed
+  const multiCollect = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_MC"><decisionTable id="T_MC" hitPolicy="COLLECT" aggregation="SUM">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="a" typeRef="number"/><output id="O2" name="b" typeRef="number"/>
+        <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>1</text></outputEntry><outputEntry><text>2</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.throws(() => evaluateDmnTable(multiCollect, { x: 5 }), /DMN_COLLECT_MULTI_OUTPUT/);
+
+  const prioNoOv = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_PN"><decisionTable id="T_PN" hitPolicy="PRIORITY">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="tier" typeRef="string"/>
+        <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.throws(() => evaluateDmnTable(prioNoOv, { x: 1 }), /DMN_PRIORITY_MISSING_OUTPUT_VALUES/);
+
+  const badInputExpr = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_BI"><decisionTable id="T_BI" hitPolicy="FIRST">
+        <input id="I1"><inputExpression typeRef="number"><text>count(items) + 1</text></inputExpression></input>
+        <output id="O1" name="ok" typeRef="boolean"/>
+        <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>true</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.throws(() => evaluateDmnTable(badInputExpr, { items: [1] }), /Unsupported FEEL inputExpression/i);
 });
 
 test('RCM-01/02/03: processJiraWebhook enforces HMAC, SoD, DMN-01 and idempotent replay', () => {
