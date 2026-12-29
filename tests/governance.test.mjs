@@ -3060,3 +3060,140 @@ test('Round 7 Audit Remediation Regressions (AUD-01..AUD-17 / CE-R7-01..18): NS-
   };
   assert.equal(validateChangeRequest(ctrlPayload).status, 400);
 });
+
+test('Round 8 Audit Remediation Regressions (AUD-R8-01..AUD-R8-18): XML 1.0/QName, BPMN Metamodel/Soundness, DMN/FEEL Parity, SoD/IPE-01, SVG & Webhook', () => {
+  // AUD-R8-17 (CE-C1): XML 1.0 §2.3 rejects NBSP & §3.3.3 normalizes literal tab/CRLF in attributes
+  assert.throws(() => parseXmlStrict('<root\u00A0a="1"/>', 'nbsp.xml'), /Invalid XML tag name|Malformed/i);
+  const normAst = parseXmlStrict('<root a="x\ty\r\nz"/>', 'norm.xml');
+  assert.equal(normAst.attrs.a, 'x y z');
+  assert.doesNotThrow(() => parseXmlStrict('<root xmlns:xml="http://www.w3.org/XML/1998/namespace"/>', 'xml-ns.xml'));
+
+  // AUD-R8-03 (CE-A3a/A3b): No TypeError crash on foreign NS child & CWE-436 namespace confusion blocked
+  const foreignCrash = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:ext="https://evil.example/ext" id="D_FC" targetNamespace="https://example.org/fc">
+  <bpmn:process id="P1" isExecutable="false"><ext:startEvent id="Fake"/><bpmn:startEvent id="S1"/><bpmn:endEvent id="E1"/><bpmn:sequenceFlow id="F1" sourceRef="S1" targetRef="E1"/></bpmn:process>
+</bpmn:definitions>`;
+  assert.doesNotThrow(() => validateBpmnXml(foreignCrash, 'foreign-crash.bpmn'));
+
+  // AUD-R8-04 & AUD-R8-05 (CE-A1): QName prefix validation + messageRef mismatch + inter-pool deadlock
+  const collabDeadlock = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:tns="https://example.org/cd" id="D_CD" targetNamespace="https://example.org/cd">
+  <bpmn:message id="Msg_A" name="A"/><bpmn:message id="Msg_B" name="B"/>
+  <bpmn:collaboration id="Col_1">
+    <bpmn:participant id="Pool_A" processRef="tns:Proc_A"/><bpmn:participant id="Pool_B" processRef="tns:Proc_B"/>
+    <bpmn:messageFlow id="MF_AB" messageRef="tns:Msg_A" sourceRef="tns:Send_A" targetRef="tns:Catch_B"/>
+    <bpmn:messageFlow id="MF_BA" messageRef="tns:Msg_B" sourceRef="tns:Send_B" targetRef="tns:Catch_A"/>
+  </bpmn:collaboration>
+  <bpmn:process id="Proc_A" isExecutable="false">
+    <bpmn:startEvent id="Start_A"/><bpmn:intermediateCatchEvent id="Catch_A"><bpmn:messageEventDefinition id="MD_A" messageRef="tns:Msg_B"/></bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="Send_A" messageRef="tns:Msg_A"/><bpmn:endEvent id="End_A"/>
+    <bpmn:sequenceFlow id="SF_A1" sourceRef="Start_A" targetRef="Catch_A"/><bpmn:sequenceFlow id="SF_A2" sourceRef="Catch_A" targetRef="Send_A"/><bpmn:sequenceFlow id="SF_A3" sourceRef="Send_A" targetRef="End_A"/>
+  </bpmn:process>
+  <bpmn:process id="Proc_B" isExecutable="false">
+    <bpmn:startEvent id="Start_B"/><bpmn:intermediateCatchEvent id="Catch_B"><bpmn:messageEventDefinition id="MD_B" messageRef="tns:Msg_A"/></bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="Send_B" messageRef="tns:Msg_B"/><bpmn:endEvent id="End_B"/>
+    <bpmn:sequenceFlow id="SF_B1" sourceRef="Start_B" targetRef="Catch_B"/><bpmn:sequenceFlow id="SF_B2" sourceRef="Catch_B" targetRef="Send_B"/><bpmn:sequenceFlow id="SF_B3" sourceRef="Send_B" targetRef="End_B"/>
+  </bpmn:process>
+</bpmn:definitions>`;
+  const cdCodes = new Set(validateBpmnXml(collabDeadlock, 'cd.bpmn').map((e) => e.code));
+  assert.ok(cdCodes.has('BPMN_COLLAB_INTERPOOL_DEADLOCK'));
+
+  // AUD-R8-09 (CE-B1): COLLECT COUNT with defaultOutputEntry returns 1 (not literal string)
+  const collectCountXml = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/" id="D_CC" name="CC" namespace="https://example.org/cc">
+  <decision id="Dec1" name="Dec1"><decisionTable id="T1" hitPolicy="COLLECT" aggregation="COUNT">
+    <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+    <output id="O1" name="tag" typeRef="string"><defaultOutputEntry><text>"NONE"</text></defaultOutputEntry></output>
+    <rule id="R1"><inputEntry><text>&gt; 10</text></inputEntry><outputEntry><text>"BIG"</text></outputEntry></rule>
+  </decisionTable></decision>
+  <dmndi:DMNDI><dmndi:DMNDiagram id="DD1"><dmndi:DMNShape id="S1" dmnElementRef="Dec1"><dc:Bounds x="10" y="10" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+</definitions>`;
+  assert.equal(evaluateDmnTable(parseDmnDecisionTable(collectCountXml), { x: 0 }).output, 1);
+
+  // AUD-R8-10 & AUD-R8-11 (CE-B2, CE-B3, CE-B4, CE-B5, CE-B6): transitive itemDef + FEEL strings + COLLECT MIN string + DRD typed href
+  const strFeelXml = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/" id="D_SF" name="SF" namespace="https://example.org/sf">
+  <decision id="Dec1" name="Dec1"><decisionTable id="T1" hitPolicy="UNIQUE">
+    <input id="I1"><inputExpression typeRef="string"><text>token</text></inputExpression></input>
+    <output id="O1" name="b64" typeRef="string"><defaultOutputEntry><text>"AA=="</text></defaultOutputEntry></output>
+    <rule id="R1"><inputEntry><text>"in (scope)"</text></inputEntry><outputEntry><text>"SGVsbG8=="</text></outputEntry></rule>
+  </decisionTable></decision>
+  <dmndi:DMNDI><dmndi:DMNDiagram id="DD1"><dmndi:DMNShape id="S1" dmnElementRef="Dec1"><dc:Bounds x="10" y="10" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+</definitions>`;
+  assert.deepEqual(validateDmnXml(strFeelXml, 'sf.dmn'), []);
+  assert.equal(evaluateDmnTable(parseDmnDecisionTable(strFeelXml), { token: 'in (scope)' }).output, 'SGVsbG8==');
+
+  const collectMinStr = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/" id="D_CM" name="CM" namespace="https://example.org/cm">
+  <decision id="Dec1" name="Dec1"><decisionTable id="T1" hitPolicy="COLLECT" aggregation="MIN">
+    <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+    <output id="O1" name="code" typeRef="string"><defaultOutputEntry><text>"Z"</text></defaultOutputEntry></output>
+    <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+    <rule id="R2"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+  </decisionTable></decision>
+  <dmndi:DMNDI><dmndi:DMNDiagram id="DD1"><dmndi:DMNShape id="S1" dmnElementRef="Dec1"><dc:Bounds x="10" y="10" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+</definitions>`;
+  assert.equal(evaluateDmnTable(parseDmnDecisionTable(collectMinStr), { x: 1 }).output, 'A');
+
+  // AUD-R8-12 (CE-C2): Duplicate BPMNShape rejected to block SVG reference amplification
+  const dupShapeXml = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="D_Dup" targetNamespace="https://example.org/dup">
+  <bpmn:process id="P1"><bpmn:startEvent id="S1"/></bpmn:process>
+  <bpmndi:BPMNDiagram id="Dg1"><bpmndi:BPMNPlane id="Pl1" bpmnElement="P1">
+    <bpmndi:BPMNShape id="Sh1" bpmnElement="S1"><dc:Bounds x="0" y="0" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh2" bpmnElement="S1"><dc:Bounds x="50" y="0" width="36" height="36"/></bpmndi:BPMNShape>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  assert.throws(() => renderBpmnToSvg(dupShapeXml), /Duplicate <bpmndi:BPMNShape>/i);
+
+  // AUD-R8-16 (CE-C4): Sub-second anti-replay bypass closed
+  const r8Cache = createInMemoryReplayCache();
+  const tsR8 = 1700000030;
+  const sigR8 = computeHmacSignature('{"id":1}', TEST_SECRET, tsR8);
+  assert.equal(verifyHmacSignature('{"id":1}', sigR8, TEST_SECRET, { timestampHeader: String(tsR8), nowMs: 1700000000000, replayCache: r8Cache }), true);
+  assert.equal(verifyHmacSignature('{"id":1}', sigR8, TEST_SECRET, { timestampHeader: String(tsR8), nowMs: 1700000330500, replayCache: r8Cache }), false);
+
+  // AUD-R8-01, AUD-R8-02, AUD-R8-14, AUD-R8-15 (CE-D1..CE-D4, CE-C5): SoD + IPE-01 + Ed448 + Feb 31
+  const r8SodEvents = [
+    // Post-deploy APPROVAL_REJECTED cannot erase self-approval
+    { case_id: 'CHG-2026-8001', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00Z', complete_ts: '2026-10-01T10:01:00Z', resource: 'alice', requester_id: 'alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-8001', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00Z', complete_ts: '2026-10-01T10:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R2', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: false, service_tier: 'tier-2' }, outcome: 'HIGH' },
+    { case_id: 'CHG-2026-8001', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:04:00Z', complete_ts: '2026-10-01T10:05:00Z', resource: 'alice', approver_id: 'alice', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-2026-8001', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:06:00Z', complete_ts: '2026-10-01T10:07:00Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-8001', process_id: 'CHG-01', activity: 'APPROVAL_REJECTED', start_ts: '2026-10-01T10:08:00Z', complete_ts: '2026-10-01T10:09:00Z', resource: 'cab-reviewer-01', dmn_rule: null, outcome: 'DEFERRED' },
+    { case_id: 'CHG-2026-8001', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:10:00Z', complete_ts: '2026-10-01T10:11:00Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+    // auto-gate approving HIGH risk DMN-01 R4
+    { case_id: 'CHG-2026-8002', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00Z', complete_ts: '2026-10-01T10:01:00Z', resource: 'alice', requester_id: 'alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-8002', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00Z', complete_ts: '2026-10-01T10:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R4', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: true, has_automated_rollback: true, service_tier: 'tier-2' }, outcome: 'HIGH' },
+    { case_id: 'CHG-2026-8002', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:04:00Z', complete_ts: '2026-10-01T10:05:00Z', resource: 'auto-gate', dmn_rule: null, outcome: 'AUTO_STANDARD' },
+    { case_id: 'CHG-2026-8002', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:06:00Z', complete_ts: '2026-10-01T10:07:00Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-8002', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:08:00Z', complete_ts: '2026-10-01T10:09:00Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+    // INC-01 without dmn_inputs fails closed to mandatory PIR
+    { case_id: 'INC-2026-8003', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: '2026-10-01T12:00:00Z', complete_ts: '2026-10-01T12:01:00Z', resource: 'alert-router', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'INC-2026-8003', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: '2026-10-01T12:02:00Z', complete_ts: '2026-10-01T12:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-02 R4', dmn_inputs: null, outcome: 'SEV-3' },
+    { case_id: 'INC-2026-8003', process_id: 'INC-01', activity: 'MINOR_LOGGED', start_ts: '2026-10-01T12:04:00Z', complete_ts: '2026-10-01T12:05:00Z', resource: 'sre-oncall-01', dmn_rule: null, outcome: 'logged' },
+    { case_id: 'INC-2026-8003', process_id: 'INC-01', activity: 'CLOSED', start_ts: '2026-10-01T12:06:00Z', complete_ts: '2026-10-01T12:07:00Z', resource: 'sre-oncall-01', dmn_rule: null, outcome: 'success' },
+  ];
+  const r8Reasons = new Set(mineEventLog(r8SodEvents, { minCases: 1 }).sod_audit.violations.map((v) => v.reason));
+  assert.ok(r8Reasons.has('requester_equals_approver'));
+  assert.ok(r8Reasons.has('autogate_non_standard_approval'));
+  assert.ok(r8Reasons.has('missing_human_approval'));
+  assert.ok(r8Reasons.has('inc01_missing_pir_review'));
+
+  // Ed448 key confusion rejected by verifyManifestSignature
+  const { publicKey: ed448Pub, privateKey: ed448Priv } = crypto.generateKeyPairSync('ed448');
+  const ed448Manifest = { sha256: 'a'.repeat(64), signature_algorithm: 'ed25519' };
+  ed448Manifest.signature = crypto.sign(null, Buffer.from(canonicalizeManifestPayload(ed448Manifest), 'utf8'), ed448Priv).toString('base64');
+  assert.equal(verifyManifestSignature(ed448Manifest, ed448Pub.export({ type: 'spki', format: 'pem' })).valid, false);
+
+  // Impossible calendar date 2026-02-31 rejected by validateEventLogDataset
+  assert.equal(
+    validateEventLogDataset({
+      dataset_version: '2.1.0', generator: 'test', seed: 1,
+      period_start: '2026-02-01T00:00:00Z', period_end: '2026-03-05T00:00:00Z', extracted_at: '2026-03-05T00:00:00Z',
+      source_system: 'test', origin: 'synthetic', cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 },
+      events: [{ case_id: 'CHG-1', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-02-31T10:00:00Z', complete_ts: '2026-02-31T10:01:00Z', resource: 'alice', dmn_rule: null, outcome: 'ok' }],
+    }).valid,
+    false,
+  );
+});

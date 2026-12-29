@@ -319,7 +319,8 @@
       <bpmn:incoming>SF_G08</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:dataObjectReference id="DataObj_RfcPayload_01" name="Signed RFC Payload (HMAC)"/>
+    <bpmn:dataObject id="DataObjDef_RfcPayload_01" name="Signed RFC Payload (HMAC)"/>
+    <bpmn:dataObjectReference id="DataObj_RfcPayload_01" name="Signed RFC Payload (HMAC)" dataObjectRef="DataObjDef_RfcPayload_01"/>
     <bpmn:dataStoreReference id="DataStore_Ipe01AuditLog_01" name="IPE-01 Audit Log (WORM)"/>
 
     <bpmn:sequenceFlow id="SF_G01" sourceRef="Start_MsgRFC_01" targetRef="Task_VerifyHmacSod_01"/>

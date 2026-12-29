@@ -124,6 +124,7 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
     return false;
   }
   let tsPrefix = null;
+  let parsedTsSec = null;
   const nowMs = options?.nowMs ?? Date.now();
   const maxPastSkewSec = options?.maxPastSkewSec ?? options?.maxSkewSec ?? DEFAULT_MAX_PAST_SKEW_SEC;
   const maxFutureSkewSec = options?.maxFutureSkewSec ?? DEFAULT_MAX_FUTURE_SKEW_SEC;
@@ -148,6 +149,7 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
     if (!Number.isFinite(tsSec) || (nowSec - tsSec) > maxPastSkewSec || (tsSec - nowSec) > maxFutureSkewSec) {
       return false;
     }
+    parsedTsSec = tsSec;
     tsPrefix = `${tsSec}.`;
   }
   const hmac = crypto.createHmac('sha256', secret);
@@ -163,13 +165,14 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
   if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) {
     return false;
   }
-  if (options?.replayCache && tsPrefix !== null) {
+  if (options?.replayCache && tsPrefix !== null && parsedTsSec !== null) {
     const replayKey = crypto.createHash('sha256').update(`${tsPrefix}${providedHex.toLowerCase()}`).digest('hex');
     if (options.replayCache.has(replayKey, nowMs)) {
       return false;
     }
-    const ttlMs = (maxPastSkewSec + maxFutureSkewSec) * 1000;
-    const stored = options.replayCache.add(replayKey, nowMs + ttlMs, nowMs);
+    // Bind replay expiration strictly to signed tsSec + maxPastSkewSec + 2s rounding margin (closes sub-second CWE-294 bypass)
+    const expiresAtMs = Math.max(nowMs + 2000, (parsedTsSec + maxPastSkewSec + 2) * 1000);
+    const stored = options.replayCache.add(replayKey, expiresAtMs, nowMs);
     if (stored === false) {
       return false;
     }
@@ -240,7 +243,7 @@ export function validateChangeRequest(payload) {
     typeof payload.summary !== 'string' ||
     payload.summary.trim().length < 5 ||
     payload.summary.length > 240 ||
-    /[\x00-\x1f\x7f]/.test(payload.summary)
+    /[\x00-\x1f\x7f-\x9f\u202A-\u202E\u2066-\u2069]/.test(payload.summary)
   ) {
     errors.push('summary must be a string of 5-240 printable characters without control characters');
   }

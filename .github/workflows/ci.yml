@@ -41,5 +41,8 @@ jobs:
       - name: Run offline Process Mining verification
         run: npm run mine
 
+      - name: Verify deterministic Okabe-Ito SVG diagrams
+        run: npm run render-svg && git diff --exit-code docs/diagrams
+
       - name: Run full governance, security & conformance test suite
         run: npm test
