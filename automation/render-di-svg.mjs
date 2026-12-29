@@ -166,8 +166,18 @@ function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, 
   return `<text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${tspans}</text>`;
 }
 
+const XML_ATTRS_CHUNK = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*?';
+
+function sanitizeXmlForExtraction(rawXml) {
+  return rawXml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
+      inner.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    );
+}
+
 function parseBounds(block) {
-  const m = /<(?:[A-Za-z0-9_-]+:)?Bounds\b([^>]*?)\/?>/.exec(block);
+  const m = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?Bounds\\b(${XML_ATTRS_CHUNK})\\/?>`).exec(block);
   if (!m) return null;
   const a = parseAttrs(m[1]);
   const x = Number(a.x ?? 0);
@@ -182,7 +192,7 @@ function parseBounds(block) {
 
 function parseWaypoints(block) {
   const pts = [];
-  const re = /<(?:[A-Za-z0-9_-]+:)?waypoint\b([^>]*?)\/?>/g;
+  const re = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?waypoint\\b(${XML_ATTRS_CHUNK})\\/?>`, 'g');
   let m;
   while ((m = re.exec(block)) !== null) {
     const a = parseAttrs(m[1]);
@@ -198,7 +208,7 @@ function parseWaypoints(block) {
 
 function extractTagBlocks(xml, localName) {
   const re = new RegExp(
-    `<(?:[A-Za-z0-9_-]+:)?${localName}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${localName}>)`,
+    `<(?:[A-Za-z0-9_.-]+:)?${localName}\\b(${XML_ATTRS_CHUNK})(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_.-]+:)?${localName}>)`,
     'g',
   );
   const out = [];
@@ -214,7 +224,7 @@ function extractTagBlocks(xml, localName) {
  */
 export function renderBpmnToSvg(rawXml) {
   guardXmlInput(rawXml, 'BPMN XML');
-  const xml = rawXml.replace(/<!--[\s\S]*?-->/g, '');
+  const xml = sanitizeXmlForExtraction(rawXml);
 
   // Index semantic BPMN elements by id
   const elements = new Map();
@@ -259,7 +269,7 @@ export function renderBpmnToSvg(rawXml) {
   for (const sh of extractTagBlocks(xml, 'BPMNShape')) {
     const bounds = parseBounds(sh.body);
     if (!bounds) continue;
-    const labelMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(sh.body);
+    const labelMatch = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\\b${XML_ATTRS_CHUNK}>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_.-]+:)?BPMNLabel>`).exec(sh.body);
     const labelBounds = labelMatch ? parseBounds(labelMatch[1]) : null;
     shapes.push({
       id: sh.attrs.id ?? '',
@@ -274,7 +284,7 @@ export function renderBpmnToSvg(rawXml) {
   for (const ed of extractTagBlocks(xml, 'BPMNEdge')) {
     const waypoints = parseWaypoints(ed.body);
     if (waypoints.length < 2) continue;
-    const labelMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(ed.body);
+    const labelMatch = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\\b${XML_ATTRS_CHUNK}>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_.-]+:)?BPMNLabel>`).exec(ed.body);
     const labelBounds = labelMatch ? parseBounds(labelMatch[1]) : null;
     edges.push({
       id: ed.attrs.id ?? '',
@@ -561,7 +571,7 @@ export function renderBpmnToSvg(rawXml) {
  */
 export function renderDmnToSvg(rawXml) {
   guardXmlInput(rawXml, 'DMN XML');
-  const xml = rawXml.replace(/<!--[\s\S]*?-->/g, '');
+  const xml = sanitizeXmlForExtraction(rawXml);
 
   const elements = new Map();
   for (const tag of ['decision', 'inputData', 'knowledgeSource', 'businessKnowledgeModel', 'informationRequirement', 'authorityRequirement']) {
@@ -623,7 +633,7 @@ export function renderDmnToSvg(rawXml) {
   const vw = Math.ceil(maxX - minX + pad * 2);
   const vh = Math.ceil(maxY - minY + pad * 2);
 
-  const diagMatch = /<(?:[A-Za-z0-9_-]+:)?DMNDiagram\b([^>]*?)>/.exec(xml);
+  const diagMatch = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?DMNDiagram\\b(${XML_ATTRS_CHUNK})>`).exec(xml);
   const diagAttrs = diagMatch ? parseAttrs(diagMatch[1]) : {};
   const titleText = diagAttrs.name ?? 'OMG DMN 1.5 DRD Diagram';
 
@@ -730,16 +740,24 @@ export function renderAllModels({
     }
   }
   const resolvedOutDir = path.resolve(outDir);
-  try {
-    const outDirStat = fs.lstatSync(resolvedOutDir);
-    if (outDirStat.isSymbolicLink() || fs.realpathSync(resolvedOutDir) !== resolvedOutDir) {
-      throw new Error(`Symlink rejected for output directory: ${outDir}`);
+  // Check nearest existing ancestor BEFORE mkdirSync to prevent creating directories through a symlinked ancestor (CWE-59)
+  let probe = resolvedOutDir;
+  while (true) {
+    try {
+      const st = fs.lstatSync(probe);
+      if (st.isSymbolicLink() || fs.realpathSync(probe) !== probe) {
+        throw new Error(`Symlinked ancestor directory rejected for output directory: ${outDir}`);
+      }
+      break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
     }
-  } catch (err) {
-    if (err?.code !== 'ENOENT') throw err;
   }
   fs.mkdirSync(resolvedOutDir, { recursive: true });
-  if (fs.realpathSync(resolvedOutDir) !== resolvedOutDir) {
+  if (fs.lstatSync(resolvedOutDir).isSymbolicLink() || fs.realpathSync(resolvedOutDir) !== resolvedOutDir) {
     throw new Error(`Symlinked ancestor directory rejected for output directory: ${outDir}`);
   }
   const generated = [];

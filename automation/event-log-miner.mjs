@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseXmlStrict, unescapeXml } from './dmn-evaluator.mjs';
+import { parseXmlStrict } from './dmn-evaluator.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CHG01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn');
@@ -261,45 +261,17 @@ function round4(n) {
   return Math.round(n * 10000) / 10000;
 }
 
-function parseAttrs(raw) {
-  const attrs = Object.create(null);
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3]);
+function walkAst(node, visitor, inSubProcess = false) {
+  visitor(node, inSubProcess);
+  const nextInSub = inSubProcess || node.localName === 'subProcess';
+  for (const ch of node.children) {
+    walkAst(ch, visitor, nextInSub);
   }
-  return attrs;
-}
-
-const XML_ATTRS_CHUNK = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*?';
-
-function extractOpenTags(xml, tagName) {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})/?>`, 'g');
-  const results = [];
-  let m;
-  while ((m = re.exec(xml)) !== null) {
-    results.push({ attrs: parseAttrs(m[1] ?? '') });
-  }
-  return results;
-}
-
-function extractTags(xml, tagName) {
-  const re = new RegExp(
-    `<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${tagName}>)`,
-    'g',
-  );
-  const results = [];
-  let m;
-  while ((m = re.exec(xml)) !== null) {
-    results.push({ attrs: parseAttrs(m[1] ?? ''), body: m[2] ?? '' });
-  }
-  return results;
 }
 
 /**
- * Extract a directed milestone transition graph directly from a BPMN 2.0.2 XML collaboration.
- * Respects message-catch synchronization barriers (messageCatch events require their incoming messageFlow)
- * and recognizes black-box participant triggers while excluding embedded subProcess internal startEvents.
+ * Extract a directed milestone transition graph directly from a BPMN 2.0.2 XML collaboration
+ * using the strict XML AST (eliminates regex-XML, CDATA, dotted-prefix, and self-closing subProcess bugs).
  */
 export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILESTONE_NODE_MAP) {
   if (typeof rawXml !== 'string') {
@@ -308,16 +280,7 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
   if (Buffer.byteLength(rawXml, 'utf8') > MAX_XML_BYTES) {
     throw new Error(`BPMN XML exceeds ${MAX_XML_BYTES} byte cap`);
   }
-  if (/<!DOCTYPE\b/i.test(rawXml) || /<!ENTITY\b/i.test(rawXml) || /<!NOTATION\b/i.test(rawXml)) {
-    throw new Error('Forbidden XXE declaration in BPMN XML');
-  }
-  parseXmlStrict(rawXml, '<bpmn>');
-
-  const xml = rawXml
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
-      inner.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
-    );
+  const root = parseXmlStrict(rawXml, '<bpmn>');
   const adjacency = new Map();
   const addEdge = (src, tgt) => {
     if (!src || !tgt) return;
@@ -325,61 +288,60 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     adjacency.get(src).add(tgt);
   };
 
-  // Identify black-box pools (participants without processRef)
   const blackBoxPools = new Set();
-  for (const p of extractOpenTags(xml, 'participant')) {
-    if (p.attrs.id && !p.attrs.processRef) {
-      blackBoxPools.add(p.attrs.id);
-    }
-  }
-
-  // Identify message-catching events; messages from black-box pools are external entry triggers
   const messageCatchTargets = new Set();
   const blackBoxTriggeredStarts = new Set();
-  for (const mf of extractOpenTags(xml, 'messageFlow')) {
-    if (mf.attrs.targetRef) {
-      messageCatchTargets.add(mf.attrs.targetRef);
-      if (blackBoxPools.has(mf.attrs.sourceRef)) {
-        blackBoxTriggeredStarts.add(mf.attrs.targetRef);
-      }
-    }
-    addEdge(mf.attrs.sourceRef, mf.attrs.targetRef);
-  }
-
   const intermediateMsgCatches = new Set();
-  for (const ice of extractTags(xml, 'intermediateCatchEvent')) {
-    if (ice.attrs.id && /<(?:[A-Za-z0-9_-]+:)?messageEventDefinition\b/.test(ice.body) && messageCatchTargets.has(ice.attrs.id)) {
-      intermediateMsgCatches.add(ice.attrs.id);
+  const sequenceFlows = [];
+  const topStartEvents = [];
+  const endNodeIds = new Set();
+
+  // Pass 1: collect black-box pools and message flows
+  walkAst(root, (node) => {
+    if (node.localName === 'participant' && node.attrs.id && !node.attrs.processRef) {
+      blackBoxPools.add(node.attrs.id);
     }
-  }
-
-  // Sequence flows (do not bypass message-catch synchronization barriers from event-based gateways)
-  for (const sf of extractOpenTags(xml, 'sequenceFlow')) {
-    if (intermediateMsgCatches.has(sf.attrs.targetRef)) continue;
-    addEdge(sf.attrs.sourceRef, sf.attrs.targetRef);
-  }
-
-  // Boundary events are triggered from their attached activity
-  for (const be of extractOpenTags(xml, 'boundaryEvent')) {
-    if (be.attrs.attachedToRef && be.attrs.id) {
-      addEdge(be.attrs.attachedToRef, be.attrs.id);
+  });
+  walkAst(root, (node) => {
+    if (node.localName === 'messageFlow') {
+      if (node.attrs.targetRef) {
+        messageCatchTargets.add(node.attrs.targetRef);
+        if (blackBoxPools.has(node.attrs.sourceRef)) {
+          blackBoxTriggeredStarts.add(node.attrs.targetRef);
+        }
+      }
+      addEdge(node.attrs.sourceRef, node.attrs.targetRef);
     }
+  });
+
+  // Pass 2: collect intermediate message catches, sequence flows, boundaries, and top-level start/end events
+  walkAst(root, (node, inSubProcess) => {
+    if (
+      node.localName === 'intermediateCatchEvent' &&
+      node.attrs.id &&
+      messageCatchTargets.has(node.attrs.id) &&
+      node.children.some((c) => c.localName === 'messageEventDefinition')
+    ) {
+      intermediateMsgCatches.add(node.attrs.id);
+    } else if (node.localName === 'sequenceFlow') {
+      sequenceFlows.push(node.attrs);
+    } else if (node.localName === 'boundaryEvent' && node.attrs.attachedToRef && node.attrs.id) {
+      addEdge(node.attrs.attachedToRef, node.attrs.id);
+    } else if (node.localName === 'startEvent' && !inSubProcess && node.attrs.id) {
+      topStartEvents.push(node.attrs.id);
+    } else if (node.localName === 'endEvent' && !inSubProcess && node.attrs.id) {
+      endNodeIds.add(node.attrs.id);
+    }
+  });
+
+  for (const sf of sequenceFlows) {
+    if (intermediateMsgCatches.has(sf.targetRef)) continue;
+    addEdge(sf.sourceRef, sf.targetRef);
   }
 
-  // Strip embedded subProcesses when discovering top-level process startEvents
-  const xmlWithoutSubProcesses = xml.replace(
-    /<(?:[A-Za-z0-9_-]+:)?subProcess\b[^>]*>[\s\S]*?<\/(?:[A-Za-z0-9_-]+:)?subProcess>/g,
-    '',
+  const startNodeIds = topStartEvents.filter(
+    (id) => !messageCatchTargets.has(id) || blackBoxTriggeredStarts.has(id),
   );
-
-  const startNodeIds = [];
-  for (const se of extractTags(xmlWithoutSubProcesses, 'startEvent')) {
-    if (!se.attrs.id) continue;
-    if (!messageCatchTargets.has(se.attrs.id) || blackBoxTriggeredStarts.has(se.attrs.id)) {
-      startNodeIds.push(se.attrs.id);
-    }
-  }
-  const endNodeIds = new Set(extractOpenTags(xmlWithoutSubProcesses, 'endEvent').map((e) => e.attrs.id).filter(Boolean));
 
   // Reverse map: nodeId -> milestone name
   const nodeToMilestone = new Map();
@@ -517,6 +479,21 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     const pirIdx = trace.indexOf('PIR_PUBLISHED');
     if (pirIdx === -1 || pirIdx > closedIdx) {
       violations.push('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED');
+    }
+  }
+
+  // CHG-01 SLA timeout guard: REQUEST_SUBMITTED -> CLOSED is only legal via Catch_SlaTimeout_01 (PT24H)
+  if (
+    options.processId === 'CHG-01' &&
+    trace.length === 2 &&
+    trace[0] === 'REQUEST_SUBMITTED' &&
+    trace[1] === 'CLOSED'
+  ) {
+    totalChecks += 1;
+    const elapsedMs = options.caseLeadMs ?? 0;
+    const isSlaEscalated = options.lastOutcome === 'sla_escalated';
+    if (elapsedMs < SLA_THRESHOLDS_MS['CHG-01'] || !isSlaEscalated) {
+      violations.push('illegal_transition:REQUEST_SUBMITTED->CLOSED_without_24h_sla_timeout');
     }
   }
 
@@ -734,6 +711,7 @@ export function mineEventLog(events, options = {}) {
     let maxCompleteMs = c.events[0]._completeMs;
     let runningMaxCompleteMs = c.events[0]._completeMs;
 
+    let prevMainActivity = null;
     for (let i = 0; i < c.events.length; i += 1) {
       const ev = c.events[i];
       const serviceMs = ev._completeMs - ev._startMs;
@@ -751,18 +729,21 @@ export function mineEventLog(events, options = {}) {
       activityBuckets.get(ev.activity).service.push(serviceMs);
       activityBuckets.get(ev.activity).waiting.push(waitMs);
 
-      if (i > 0) {
-        const prev = c.events[i - 1];
-        const edgeKey = `${c.process_id}|${prev.activity}|${ev.activity}`;
-        if (!dfgBuckets.has(edgeKey)) {
-          dfgBuckets.set(edgeKey, {
-            process_id: c.process_id,
-            from: prev.activity,
-            to: ev.activity,
-            waits: [],
-          });
+      // Exclude non-interrupting parallel boundary events (e.g. SLA_UPDATE_SENT) from the main sequential DFG chain
+      if (!NON_INTERRUPTING_MILESTONES.has(ev.activity)) {
+        if (prevMainActivity !== null) {
+          const edgeKey = `${c.process_id}|${prevMainActivity}|${ev.activity}`;
+          if (!dfgBuckets.has(edgeKey)) {
+            dfgBuckets.set(edgeKey, {
+              process_id: c.process_id,
+              from: prevMainActivity,
+              to: ev.activity,
+              waits: [],
+            });
+          }
+          dfgBuckets.get(edgeKey).waits.push(waitMs);
         }
-        dfgBuckets.get(edgeKey).waits.push(waitMs);
+        prevMainActivity = ev.activity;
       }
     }
 
@@ -779,35 +760,54 @@ export function mineEventLog(events, options = {}) {
 
     // RCM-02 automated Segregation of Duties audit on CHG-01 human-approved cases (IPE-01)
     if (c.process_id === 'CHG-01') {
+      const normActor = (v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().toLowerCase() : null);
       const submitEv = c.events.find((e) => e.activity === 'REQUEST_SUBMITTED');
-      const approveEv = c.events.find((e) => e.activity === 'APPROVAL_GRANTED');
-      const deployEv = c.events.find((e) => e.activity === 'CHANGE_DEPLOYED');
-      if (deployEv && !approveEv) {
+      const riskEv = c.events.find((e) => e.activity === 'RISK_EVALUATED');
+      const approveEvents = c.events.filter((e) => e.activity === 'APPROVAL_GRANTED');
+      const deployEvents = c.events.filter((e) => e.activity === 'CHANGE_DEPLOYED');
+      if (deployEvents.length > 0 && approveEvents.length === 0) {
         sodUnapprovedDeployBypasses += 1;
       }
-      if (submitEv && approveEv) {
-        const isAutoStandard = approveEv.resource === 'auto-gate' || approveEv.dmn_rule === 'DMN-01 R8';
+      if (submitEv && approveEvents.length > 0) {
+        // Only exclude AUTO_STANDARD when RISK_EVALUATED actually classified the change as DMN-01 R8 (prevents resource:'auto-gate' spoofing on CRITICAL changes)
+        const isAutoStandard = riskEv?.dmn_rule === 'DMN-01 R8' && approveEvents.every((e) => normActor(e.resource) === 'auto-gate' || e.dmn_rule === 'DMN-01 R8');
         if (isAutoStandard) {
           sodAutoStandardExcluded += 1;
         } else {
           sodAuditChecked += 1;
-          const reqActor = submitEv.requester_id ?? submitEv.resource;
-          const appActor = approveEv.approver_id ?? approveEv.resource;
-          if (reqActor && appActor && reqActor === appActor) {
-            sodAuditViolations.push({
-              case_id: c.case_id,
-              requester_actor: reqActor,
-              approver_actor: appActor,
-              reason: 'requester_equals_approver',
-            });
+          const reqActor = normActor(submitEv.requester_id ?? submitEv.resource);
+          for (const approveEv of approveEvents) {
+            const appActor = normActor(approveEv.approver_id ?? approveEv.resource);
+            if (reqActor && appActor && reqActor === appActor) {
+              sodAuditViolations.push({
+                case_id: c.case_id,
+                requester_actor: reqActor,
+                approver_actor: appActor,
+                reason: 'requester_equals_approver',
+              });
+            }
+            for (const deployEv of deployEvents) {
+              const depActor = normActor(deployEv.resource);
+              if (appActor && depActor && depActor === appActor) {
+                sodAuditViolations.push({
+                  case_id: c.case_id,
+                  approver_actor: appActor,
+                  deployer_actor: depActor,
+                  reason: 'approver_equals_deployer',
+                });
+              }
+            }
           }
-          if (deployEv && appActor && deployEv.resource && deployEv.resource === appActor) {
-            sodAuditViolations.push({
-              case_id: c.case_id,
-              approver_actor: appActor,
-              deployer_actor: deployEv.resource,
-              reason: 'approver_equals_deployer',
-            });
+          for (const deployEv of deployEvents) {
+            const depActor = normActor(deployEv.resource);
+            if (reqActor && depActor && reqActor === depActor) {
+              sodAuditViolations.push({
+                case_id: c.case_id,
+                requester_actor: reqActor,
+                deployer_actor: depActor,
+                reason: 'requester_equals_deployer',
+              });
+            }
           }
         }
       }
@@ -825,7 +825,12 @@ export function mineEventLog(events, options = {}) {
     let conformanceCheck = null;
     if (c.process_id === 'CHG-01') {
       chg01Total += 1;
-      conformanceCheck = checkTraceConformanceAgainstBpmn(trace, chg01Graph);
+      const lastOutcome = c.events[c.events.length - 1]?.outcome;
+      conformanceCheck = checkTraceConformanceAgainstBpmn(trace, chg01Graph, {
+        processId: 'CHG-01',
+        caseLeadMs,
+        lastOutcome,
+      });
       if (conformanceCheck.conformant) {
         chg01Conformant += 1;
       } else {
@@ -839,8 +844,8 @@ export function mineEventLog(events, options = {}) {
         allNonConformantCases.push(entry);
       }
       const hasCompensation = trace.includes('COMPENSATED_AND_ESCALATED');
-      const lastOutcome = c.events[c.events.length - 1]?.outcome;
-      if (conformanceCheck.conformant && !hasCompensation && lastOutcome === 'success') {
+      const hasDeploy = trace.includes('CHANGE_DEPLOYED');
+      if (conformanceCheck.conformant && hasDeploy && !hasCompensation && lastOutcome === 'success') {
         chg01FirstPass += 1;
       }
     } else if (c.process_id === 'INC-01') {
@@ -1223,6 +1228,13 @@ if (isMain) {
     }
     if (parsedManifest?.events_count !== undefined && parsed.events.length !== parsedManifest.events_count) {
       throw new Error(`IPE-01 manifest fail-closed: events_count mismatch (expected ${parsedManifest.events_count}, got ${parsed.events.length})`);
+    }
+    if (parsedManifest?.cases_summary && parsed.cases_summary) {
+      for (const k of ['total', 'CHG-01', 'INC-01']) {
+        if (parsedManifest.cases_summary[k] !== undefined && parsed.cases_summary[k] !== parsedManifest.cases_summary[k]) {
+          throw new Error(`IPE-01 manifest fail-closed: cases_summary.${k} mismatch (expected ${parsedManifest.cases_summary[k]}, got ${parsed.cases_summary[k]})`);
+        }
+      }
     }
     const events = parsed.events;
     const report = mineEventLog(events, {

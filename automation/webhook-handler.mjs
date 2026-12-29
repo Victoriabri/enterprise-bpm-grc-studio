@@ -57,9 +57,12 @@ export function computeHmacSignature(rawBody, secret, timestampSec = null) {
  * Verify HMAC-SHA256 signature in constant time (fail-closed).
  * Supports optional anti-replay timestamp binding (options.timestampHeader + options.nowMs).
  */
+export const MAX_WEBHOOK_BYTES = 65_536;
+
 export function verifyHmacSignature(rawBody, signatureHeader, secret, options = {}) {
   if (
     (typeof rawBody !== 'string' && !Buffer.isBuffer(rawBody)) ||
+    Buffer.byteLength(rawBody, 'utf8') > MAX_WEBHOOK_BYTES ||
     typeof signatureHeader !== 'string' ||
     typeof secret !== 'string' ||
     secret.length < MIN_HMAC_SECRET_LEN
@@ -273,6 +276,13 @@ function canonicalJsonStringify(value) {
  *   4. Persist idempotently in Jira store using canonicalized JSON digest
  */
 export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore, timestampHeader, nowMs, requireTimestamp = true }) {
+  if ((typeof rawBody === 'string' || Buffer.isBuffer(rawBody)) && Buffer.byteLength(rawBody, 'utf8') > MAX_WEBHOOK_BYTES) {
+    return {
+      status: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+      errors: [`Request body exceeds ${MAX_WEBHOOK_BYTES} byte cap`],
+    };
+  }
   if (!verifyHmacSignature(rawBody, signatureHeader, secret, { timestampHeader, nowMs, requireTimestamp })) {
     return { status: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] };
   }
