@@ -308,7 +308,7 @@ test('RCM-02: validateChangeRequest blocks self-approval (403 SOD_VIOLATION) and
   assert.equal(validateChangeRequest(inherited).status, 400);
 });
 
-test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis monotonicity + fail-closed R9)', () => {
+test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis monotonicity + fail-closed DEFAULT)', () => {
   const RISK_RANK = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
   const expectedDmn01 = ({ change_scope, touches_regulated_data, has_automated_rollback, service_tier }) => {
     const isCriticalScope = change_scope === 'iam_security_policy' || change_scope === 'database_schema';
@@ -346,7 +346,7 @@ test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis m
           const actual = evaluateChangeRisk(input);
           const expected = expectedDmn01(input);
           assert.deepEqual(actual, expected, `DMN-01 mismatch for ${JSON.stringify(input)}`);
-          assert.notEqual(actual.dmn_rule, 'DMN-01 R9', `Valid input must not hit catch-all R9: ${JSON.stringify(input)}`);
+          assert.notEqual(actual.dmn_rule, 'DMN-01 DEFAULT', `Valid input must not hit default: ${JSON.stringify(input)}`);
           checked += 1;
         }
       }
@@ -395,19 +395,35 @@ test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis m
     }
   }
 
-  // Fail-closed R9 for unknown, missing, or null inputs
+  // Fail-closed <defaultOutputEntry> for unknown, missing, or null inputs
   assert.deepEqual(
     evaluateChangeRisk({ change_scope: 'unknown_scope', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-3' }),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R9' },
+    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 DEFAULT' },
   );
   assert.deepEqual(
     evaluateChangeRisk({ change_scope: 'database_schema', touches_regulated_data: undefined, has_automated_rollback: true, service_tier: 'tier-1' }),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R9' },
+    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 DEFAULT' },
   );
   assert.deepEqual(
     evaluateChangeRisk(null),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R9' },
+    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 DEFAULT' },
   );
+
+  // Regression: raw DMN 1.5 engine (enforceCompleteDomain=false) must NOT downgrade null regulated_data + rollback=false to HIGH via CHG_R2
+  const rawTable = loadDmnTableFromFile(path.join(DMN_DIR, 'DMN-01-change-risk-matrix.dmn'));
+  const nullDowngradeProbe = evaluateDmnTable(
+    rawTable,
+    { change_scope: 'iam_security_policy', touches_regulated_data: null, has_automated_rollback: false, service_tier: 'tier-1' },
+    { enforceCompleteDomain: false },
+  );
+  assert.equal(nullDowngradeProbe.matched, false);
+  assert.deepEqual(nullDowngradeProbe.output, {
+    risk_level: 'CRITICAL',
+    approval_gate: 'CAB_DUAL_APPROVAL',
+    dmn_rule: 'DMN-01 DEFAULT',
+  });
+  assert.deepEqual(splitFeelList('"path\\\\", "next"'), ['"path\\\\"', '"next"']);
+  assert.equal(matchesFeelUnaryTest('null', undefined), true);
 });
 
 test('RCM-03: DMN-02 Incident Severity independent golden oracle (complete [0..inf) domain + fail-closed SEV-1)', () => {
