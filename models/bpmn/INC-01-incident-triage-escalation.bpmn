@@ -191,6 +191,12 @@
       <bpmn:documentation>Documents blameless Post-Incident Review, records post-hoc Emergency Change Review approval for break-glass containment/remediation (RCM-02 detective SoD), and updates Risk &amp; Control Matrix controls (RCM-05).</bpmn:documentation>
       <bpmn:incoming>SF_I09</bpmn:incoming>
       <bpmn:outgoing>SF_I10</bpmn:outgoing>
+      <bpmn:dataOutputAssociation id="DOA_PirReport_02">
+        <bpmn:targetRef>DataObj_PirReport_02</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
+      <bpmn:dataOutputAssociation id="DOA_Ipe03Register_02">
+        <bpmn:targetRef>DataStore_Ipe03Register_02</bpmn:targetRef>
+      </bpmn:dataOutputAssociation>
     </bpmn:userTask>
 
     <bpmn:endEvent id="End_IncidentResolved_02" name="Incident resolved &amp; RCM updated">
@@ -198,7 +204,8 @@
       <bpmn:incoming>SF_I10</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:dataObjectReference id="DataObj_PirReport_02" name="Signed PIR Report (RCM-05)"/>
+    <bpmn:dataObject id="DataObjDef_PirReport_02" name="Signed PIR Report (RCM-05)"/>
+    <bpmn:dataObjectReference id="DataObj_PirReport_02" name="Signed PIR Report (RCM-05)" dataObjectRef="DataObjDef_PirReport_02"/>
     <bpmn:dataStoreReference id="DataStore_Ipe03Register_02" name="IPE-03 Incident Register"/>
 
     <bpmn:sequenceFlow id="SF_I01a" sourceRef="Start_Alert_02" targetRef="GW_MergeStart_02"/>

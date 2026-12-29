@@ -11,6 +11,37 @@ import { parseXmlStrict } from './dmn-evaluator.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_XML_BYTES = 1_048_576;
+const MAX_SVG_BYTES = 8 * 1024 * 1024; // 8 MiB output cap against reference amplification DoS (CWE-400/776)
+const MAX_SVG_LABEL_CHARS = 240;
+
+function localRefOf(qname) {
+  const s = String(qname ?? '');
+  const idx = s.indexOf(':');
+  return idx === -1 ? s : s.slice(idx + 1);
+}
+
+function truncateLabel(str, maxLen = MAX_SVG_LABEL_CHARS) {
+  const s = String(str ?? '');
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+function createSvgBuffer(label) {
+  const parts = [];
+  let bytes = 0;
+  return {
+    push(line) {
+      bytes += Buffer.byteLength(line, 'utf8') + 1;
+      if (bytes > MAX_SVG_BYTES) {
+        throw new Error(`${label} SVG output exceeds ${MAX_SVG_BYTES} byte cap`);
+      }
+      parts.push(line);
+    },
+    toString() {
+      return `${parts.join('\n')}\n`;
+    },
+  };
+}
 
 export const OKABE_ITO = Object.freeze({
   blue: '#0072B2',
@@ -37,6 +68,7 @@ export const OKABE_ITO = Object.freeze({
 function escapeXml(str) {
   return String(str ?? '')
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -62,23 +94,28 @@ function walkAst(node, visitor) {
   }
 }
 
-function findDirectChild(node, localName) {
-  return (node?.children ?? []).find((c) => c.localName === localName) ?? null;
+function findDirectChild(node, localName, expectedNs = null) {
+  return (
+    (node?.children ?? []).find(
+      (c) => c.localName === localName && (!expectedNs || c.namespaceUri === expectedNs),
+    ) ?? null
+  );
 }
 
 function wrapLines(text, maxCharsPerLine, maxLines = 4) {
-  const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const cleaned = truncateLabel(String(text ?? '').replace(/\s+/g, ' ').trim(), MAX_SVG_LABEL_CHARS);
   if (!cleaned) return [];
   const words = cleaned.split(' ');
   const lines = [];
   let current = '';
   for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
+    const safeWord = word.length > maxCharsPerLine * 2 ? truncateLabel(word, maxCharsPerLine * 2) : word;
+    const candidate = current ? `${current} ${safeWord}` : safeWord;
     if (candidate.length <= maxCharsPerLine || !current) {
       current = candidate;
     } else {
       lines.push(current);
-      current = word;
+      current = safeWord;
     }
   }
   if (current) lines.push(current);
@@ -98,7 +135,8 @@ function maxCharsForBounds(bounds, fontSize, fallbackChars) {
 
 function renderEventIcon(node, cx, cy, stroke, isThrowing) {
   const fill = isThrowing ? stroke : 'none';
-  const hasDef = (defName) => (node?.children ?? []).some((c) => c.localName === defName);
+  const hasDef = (defName) =>
+    (node?.children ?? []).some((c) => c.localName === defName && c.namespaceUri === BPMN_NS);
   if (hasDef('messageEventDefinition')) {
     const flapStroke = isThrowing ? OKABE_ITO.canvasBg : stroke;
     return [
@@ -261,6 +299,8 @@ export function renderBpmnToSvg(rawXml) {
   const defaultFlowIds = new Set();
   const shapes = [];
   const edges = [];
+  const seenShapeRefs = new Set();
+  const seenEdgeRefs = new Set();
 
   walkAst(astRoot, (node) => {
     if (node.namespaceUri === BPMN_NS && semanticTags.has(node.localName)) {
@@ -268,18 +308,23 @@ export function renderBpmnToSvg(rawXml) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs, node });
       }
       if (node.attrs?.default) {
-        defaultFlowIds.add(node.attrs.default);
+        defaultFlowIds.add(localRefOf(node.attrs.default));
       }
     } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNShape') {
       const bounds = parseBoundsFromAst(node, BPMN_DC_NS);
       if (!bounds) return;
+      const ref = localRefOf(node.attrs?.bpmnElement ?? '');
+      if (ref && seenShapeRefs.has(ref)) {
+        throw new Error(`Duplicate <bpmndi:BPMNShape> for bpmnElement '${ref}'`);
+      }
+      if (ref) seenShapeRefs.add(ref);
       const labelNode = (node.children ?? []).find(
         (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
       );
       const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
       shapes.push({
         id: node.attrs?.id ?? '',
-        ref: node.attrs?.bpmnElement ?? '',
+        ref,
         isHorizontal: node.attrs?.isHorizontal === 'true',
         isExpanded: node.attrs?.isExpanded === 'false' ? false : true,
         isMarkerVisible: node.attrs?.isMarkerVisible === 'false' ? false : true,
@@ -289,13 +334,18 @@ export function renderBpmnToSvg(rawXml) {
     } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNEdge') {
       const waypoints = parseWaypointsFromAst(node, BPMN_DI_NS);
       if (waypoints.length < 2) return;
+      const ref = localRefOf(node.attrs?.bpmnElement ?? '');
+      if (ref && seenEdgeRefs.has(ref)) {
+        throw new Error(`Duplicate <bpmndi:BPMNEdge> for bpmnElement '${ref}'`);
+      }
+      if (ref) seenEdgeRefs.add(ref);
       const labelNode = (node.children ?? []).find(
         (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
       );
       const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
       edges.push({
         id: node.attrs?.id ?? '',
-        ref: node.attrs?.bpmnElement ?? '',
+        ref,
         waypoints,
         labelBounds,
       });
@@ -336,9 +386,9 @@ export function renderBpmnToSvg(rawXml) {
   }
 
   const titleEl = [...elements.values()].find((e) => e.tag === 'collaboration');
-  const titleText = titleEl?.attrs.name ?? 'OMG BPMN 2.0.2 Diagram';
+  const titleText = truncateLabel(titleEl?.attrs.name ?? 'OMG BPMN 2.0.2 Diagram');
 
-  const parts = [];
+  const parts = createSvgBuffer('BPMN');
   parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
   parts.push(`<!-- SPDX-License-Identifier: MIT -->`);
   parts.push(
@@ -380,21 +430,21 @@ export function renderBpmnToSvg(rawXml) {
         const cx = x + 15;
         const cy = y + h / 2;
         parts.push(
-          `    <text x="${cx}" y="${cy}" transform="rotate(-90 ${cx} ${cy})" text-anchor="middle" dominant-baseline="central" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="${OKABE_ITO.ink}">${escapeXml(name)}</text>`,
+          `    <text x="${cx}" y="${cy}" transform="rotate(-90 ${cx} ${cy})" text-anchor="middle" dominant-baseline="central" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="${OKABE_ITO.ink}">${escapeXml(truncateLabel(name))}</text>`,
         );
       }
       parts.push(`  </g>`);
     } else if (el.tag === 'lane') {
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="lane">`);
       parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${OKABE_ITO.laneBg}" fill-opacity="0.7" stroke="${OKABE_ITO.border}" stroke-width="1" stroke-dasharray="4 2"/>`);
-      parts.push(`    <text x="${x + 12}" y="${y + 18}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="${OKABE_ITO.mutedInk}">${escapeXml(name)}</text>`);
+      parts.push(`    <text x="${x + 12}" y="${y + 18}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="${OKABE_ITO.mutedInk}">${escapeXml(truncateLabel(name))}</text>`);
       parts.push(`  </g>`);
     } else if (el.tag === 'subProcess') {
       const isEventSub = el.attrs.triggeredByEvent === 'true';
       const subDash = isEventSub ? ' stroke-dasharray="6 3"' : '';
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="subProcess">`);
       parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${OKABE_ITO.subProcessBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.8"${subDash}/>`);
-      parts.push(`    <text x="${x + 14}" y="${y + 20}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700" fill="${OKABE_ITO.blue}">${escapeXml(name)}</text>`);
+      parts.push(`    <text x="${x + 14}" y="${y + 20}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700" fill="${OKABE_ITO.blue}">${escapeXml(truncateLabel(name))}</text>`);
       if (s.isExpanded === false) {
         const mx = x + w / 2;
         const my = y + h - 12;
@@ -483,7 +533,7 @@ export function renderBpmnToSvg(rawXml) {
       }
       parts.push(`  </g>`);
     } else if (el.tag === 'textAnnotation') {
-      const annText = findDirectChild(el.node, 'text')?.text?.trim() || name;
+      const annText = findDirectChild(el.node, 'text', BPMN_NS)?.text?.trim() || name;
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="textAnnotation">`);
       parts.push(`    <path d="M ${x + 12} ${y} H ${x} V ${y + h} H ${x + 12}" fill="none" stroke="${OKABE_ITO.border}" stroke-width="1.8"/>`);
       const maxChars = Math.max(12, Math.floor((w - 16) / 6.2));
@@ -623,7 +673,7 @@ export function renderBpmnToSvg(rawXml) {
   }
 
   parts.push(`</svg>`);
-  return `${parts.join('\n')}\n`;
+  return parts.toString();
 }
 
 /**
@@ -644,6 +694,8 @@ export function renderDmnToSvg(rawXml) {
   const elements = new Map();
   const shapes = [];
   const edges = [];
+  const seenShapeRefs = new Set();
+  const seenEdgeRefs = new Set();
   let diagName = null;
 
   walkAst(astRoot, (node) => {
@@ -656,17 +708,27 @@ export function renderDmnToSvg(rawXml) {
     } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNShape') {
       const bounds = parseBoundsFromAst(node, DMN_DC_NS);
       if (!bounds) return;
+      const ref = localRefOf(node.attrs?.dmnElementRef ?? '');
+      if (ref && seenShapeRefs.has(ref)) {
+        throw new Error(`Duplicate <dmndi:DMNShape> for dmnElementRef '${ref}'`);
+      }
+      if (ref) seenShapeRefs.add(ref);
       shapes.push({
         id: node.attrs?.id ?? '',
-        ref: node.attrs?.dmnElementRef ?? '',
+        ref,
         bounds,
       });
     } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNEdge') {
       const waypoints = parseWaypointsFromAst(node, DMN_DI_NS);
       if (waypoints.length < 2) return;
+      const ref = localRefOf(node.attrs?.dmnElementRef ?? '');
+      if (ref && seenEdgeRefs.has(ref)) {
+        throw new Error(`Duplicate <dmndi:DMNEdge> for dmnElementRef '${ref}'`);
+      }
+      if (ref) seenEdgeRefs.add(ref);
       edges.push({
         id: node.attrs?.id ?? '',
-        ref: node.attrs?.dmnElementRef ?? '',
+        ref,
         waypoints,
       });
     }
@@ -704,9 +766,9 @@ export function renderDmnToSvg(rawXml) {
     throw new Error(`DMN SVG canvas span (${vw}x${vh}) exceeds ${MAX_SVG_CANVAS_SPAN}px cap`);
   }
 
-  const titleText = diagName ?? 'OMG DMN 1.5 DRD Diagram';
+  const titleText = truncateLabel(diagName ?? 'OMG DMN 1.5 DRD Diagram');
 
-  const parts = [];
+  const parts = createSvgBuffer('DMN');
   parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
   parts.push(`<!-- SPDX-License-Identifier: MIT -->`);
   parts.push(
@@ -767,7 +829,7 @@ export function renderDmnToSvg(rawXml) {
   }
 
   parts.push(`</svg>`);
-  return `${parts.join('\n')}\n`;
+  return parts.toString();
 }
 
 /**
