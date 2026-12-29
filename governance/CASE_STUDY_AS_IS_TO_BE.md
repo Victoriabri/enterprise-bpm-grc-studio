@@ -1,6 +1,6 @@
 # Business Redesign Case Study: As-Is → To-Be Change & Incident Governance
 
-> **Scope:** End-to-end Lean BPM redesign case study for synthetic enterprise Change & Incident Governance (`CHG-01` + `INC-01`), demonstrating **SIPOC**, **Value-Added (`VA` / `BVA` / `NVA`)** time-motion analysis, and **Devil's Quadrangle** trade-off evaluation — 100% original synthetic benchmark with zero PII or proprietary customer data.
+> **Scope:** End-to-end Lean BPM redesign case study for synthetic enterprise Change & Incident Governance (`CHG-01` + `INC-01`), demonstrating **SIPOC**, **Value-Added (`VA` / `BVA` / `NVA`)** time-motion analysis, and **Devil's Quadrangle** trade-off evaluation — 100% original synthetic benchmark with zero PII or proprietary customer data. *(See [Trademarks & Originality Notice](../README.md#trademarks--originality-notice) for strictly nominative trademark attribution.)*
 
 ---
 
@@ -57,7 +57,7 @@ All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production opera
 | **Avg End-to-End Lead Time** | `3,295.0 min` (`54.92 h`) | **`373.31 min`** (`6.22 h`; `p50: 170.0m`, `p95: 1,720.0m`) | **`-88.7%`** | **`103.54 min`** (`1.73 h`; `p50: 118.0m`, `p95: 183.0m`) | **`289.01 min`** (`p50: 127.0m`, `p95: 1,651.0m`) |
 | **Aggregate Flow Efficiency (`Avg Service / Avg Lead`)** | `4.40%` (`145 / 3,295`) | **`8.65%`** (`32.29 / 373.31`) | **`1.97×` improvement** | **`40.47%`** (`41.90 / 103.54`) | **`12.21%`** (`35.29 / 289.01`) |
 | **SLA Breaches** | Unmeasured | **`29 / 220` (`13.18%`)** *(> 24h CAB SLA)* | Detectable via `IPE-01` | **`30 / 100` (`30.0%`)** *(`DMN-02`: `15m`/`2h`/`1BD`)* | **`59 / 320` (`18.44%`)** |
-| **BPMN Conformance / TBR Fitness** | Unmeasured | **`94.09%`** (`207 / 220`, `avg_fitness: 0.9934`) | `13` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9920`) | **`94.69%`** (`303 / 320`, `avg_fitness: 0.9929`) |
+| **BPMN Milestone-Graph Replay Fitness** | Unmeasured | **`94.09%`** (`207 / 220`, `avg_fitness: 0.9867`) | `13` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9880`) | **`94.69%`** (`303 / 320`, `avg_fitness: 0.9871`) |
 | **First-Pass Yield / `CHG↔INC` Correlation** | Unmeasured | **`66.36%` FPY** (`146 / 220`); **`23` rollbacks (`10.45%`)** | `100%` linked (`0` orphans) | `4` missing-`PIR` violations caught (`RCM-05`) | `time_to_incident`: `3–12 min` from `CHANGE_DEPLOYED` |
 
 > **Honest Operational Reading:** Even after automating intake and `DMN-01 R8` standard changes (`93` cases), the `CHG-01` `p95` waiting time (`1,670 min` / `27.83 h`) and `29` CAB SLA breaches (`13.18%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 271.80 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `30.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).

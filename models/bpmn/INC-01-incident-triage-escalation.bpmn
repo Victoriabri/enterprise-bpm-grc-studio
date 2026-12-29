@@ -48,6 +48,8 @@
         <bpmn:flowNodeRef>Task_LogMinorSev3_02</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>End_Sev3Closed_02</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>GW_MergePIR_02</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_GRC_PIR_02" name="GRC &amp; Independent PIR Review (SoD)">
         <bpmn:flowNodeRef>Task_PublishPIR_02</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>End_IncidentResolved_02</bpmn:flowNodeRef>
       </bpmn:lane>
@@ -222,13 +224,16 @@
         <dc:Bounds x="60" y="50" width="1540" height="90"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Pool_SRE_02" bpmnElement="Pool_SRE_02" isHorizontal="true">
-        <dc:Bounds x="60" y="190" width="1540" height="640"/>
+        <dc:Bounds x="60" y="190" width="1540" height="780"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Lane_Triage_02" bpmnElement="Lane_Triage_02" isHorizontal="true">
         <dc:Bounds x="90" y="190" width="1510" height="120"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Lane_Response_02" bpmnElement="Lane_Response_02" isHorizontal="true">
         <dc:Bounds x="90" y="310" width="1510" height="520"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Lane_GRC_PIR_02" bpmnElement="Lane_GRC_PIR_02" isHorizontal="true">
+        <dc:Bounds x="90" y="830" width="1510" height="140"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Sub_RootCauseFix_02" bpmnElement="Sub_RootCauseFix_02" isExpanded="true">
         <dc:Bounds x="440" y="440" width="660" height="185"/>
@@ -304,11 +309,11 @@
         <bpmndi:BPMNLabel><dc:Bounds x="1135" y="550" width="100" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Task_PublishPIR_02" bpmnElement="Task_PublishPIR_02">
-        <dc:Bounds x="1260" y="480" width="180" height="80"/>
+        <dc:Bounds x="1260" y="860" width="180" height="80"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_End_IncidentResolved_02" bpmnElement="End_IncidentResolved_02">
-        <dc:Bounds x="1490" y="502" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="1462" y="542" width="92" height="28"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="1490" y="882" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="1462" y="922" width="92" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="Edge_MF_INC_Alert" bpmnElement="MF_INC_Alert">
         <di:waypoint x="184" y="140"/>
@@ -320,7 +325,7 @@
         <di:waypoint x="910" y="805"/>
         <di:waypoint x="1565" y="805"/>
         <di:waypoint x="1565" y="140"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="1180" y="786" width="150" height="16"/></bpmndi:BPMNLabel>
+        <bpmndi:BPMNLabel><dc:Bounds x="1010" y="786" width="150" height="16"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I01a" bpmnElement="SF_I01a">
         <di:waypoint x="202" y="232"/>
@@ -386,11 +391,13 @@
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I09" bpmnElement="SF_I09">
         <di:waypoint x="1210" y="520"/>
-        <di:waypoint x="1260" y="520"/>
+        <di:waypoint x="1235" y="520"/>
+        <di:waypoint x="1235" y="900"/>
+        <di:waypoint x="1260" y="900"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I10" bpmnElement="SF_I10">
-        <di:waypoint x="1440" y="520"/>
-        <di:waypoint x="1490" y="520"/>
+        <di:waypoint x="1440" y="900"/>
+        <di:waypoint x="1490" y="900"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_RC01" bpmnElement="SF_RC01">
         <di:waypoint x="498" y="500"/>

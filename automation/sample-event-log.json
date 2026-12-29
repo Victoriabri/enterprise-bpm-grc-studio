@@ -160,7 +160,8 @@
       "complete_ts": "2026-10-01T19:48:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0003",
@@ -525,7 +526,8 @@
       "complete_ts": "2026-10-02T17:52:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0010",
@@ -818,7 +820,8 @@
       "complete_ts": "2026-10-03T10:51:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0015",
@@ -1579,7 +1582,8 @@
       "complete_ts": "2026-10-05T10:52:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0030",
@@ -1702,7 +1706,8 @@
       "complete_ts": "2026-10-05T16:23:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0032",
@@ -1768,7 +1773,8 @@
       "complete_ts": "2026-10-05T19:40:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0033",
@@ -1834,7 +1840,8 @@
       "complete_ts": "2026-10-05T22:41:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0034",
@@ -3157,7 +3164,8 @@
       "complete_ts": "2026-10-09T12:07:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0060",
@@ -3515,7 +3523,8 @@
       "complete_ts": "2026-10-10T10:56:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0067",
@@ -4802,7 +4811,8 @@
       "complete_ts": "2026-10-13T16:48:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0091",
@@ -5328,7 +5338,8 @@
       "complete_ts": "2026-10-15T01:46:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0101",
@@ -5694,7 +5705,8 @@
       "complete_ts": "2026-10-15T22:19:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0108",
@@ -5817,7 +5829,8 @@
       "complete_ts": "2026-10-16T08:16:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0110",
@@ -6128,7 +6141,8 @@
       "complete_ts": "2026-10-17T03:35:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0116",
@@ -6194,7 +6208,8 @@
       "complete_ts": "2026-10-17T03:08:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0117",
@@ -6260,7 +6275,8 @@
       "complete_ts": "2026-10-17T07:27:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0118",
@@ -6824,7 +6840,8 @@
       "complete_ts": "2026-10-18T18:21:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0128",
@@ -6946,7 +6963,8 @@
       "complete_ts": "2026-10-19T00:18:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0130",
@@ -8500,7 +8518,8 @@
       "complete_ts": "2026-10-22T20:52:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0159",
@@ -9374,7 +9393,8 @@
       "complete_ts": "2026-10-25T03:07:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0175",
@@ -10622,7 +10642,8 @@
       "complete_ts": "2026-10-28T08:40:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0199",
@@ -10801,7 +10822,8 @@
       "complete_ts": "2026-10-28T17:10:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0202",
@@ -11334,7 +11356,8 @@
       "complete_ts": "2026-10-30T03:30:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
-      "outcome": "APPROVED"
+      "outcome": "APPROVED",
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0213",

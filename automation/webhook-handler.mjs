@@ -32,7 +32,45 @@ const ACTOR_ID_RE = /^[a-z0-9._-]{3,64}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
 const MIN_HMAC_SECRET_LEN = 16;
-const DEFAULT_REPLAY_WINDOW_SEC = 300;
+const DEFAULT_MAX_PAST_SKEW_SEC = 300;
+const DEFAULT_MAX_FUTURE_SKEW_SEC = 30;
+
+/**
+ * Bounded in-memory TTL anti-replay cache (zero external deps; evicts expired entries and caps size).
+ */
+export function createInMemoryReplayCache({ maxEntries = 10_000 } = {}) {
+  const entries = new Map();
+  const prune = (nowMs) => {
+    for (const [k, exp] of entries.entries()) {
+      if (exp <= nowMs) entries.delete(k);
+    }
+  };
+  return {
+    has(key, nowMs = Date.now()) {
+      const exp = entries.get(key);
+      if (exp === undefined) return false;
+      if (exp <= nowMs) {
+        entries.delete(key);
+        return false;
+      }
+      return true;
+    },
+    add(key, expiresAtMs, nowMs = Date.now()) {
+      if (entries.size >= maxEntries) {
+        prune(nowMs);
+        while (entries.size >= maxEntries) {
+          const oldest = entries.keys().next().value;
+          if (oldest === undefined) break;
+          entries.delete(oldest);
+        }
+      }
+      entries.set(key, expiresAtMs);
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
 
 /**
  * Compute HMAC-SHA256 signature header ("sha256=<64-hex>").
@@ -83,14 +121,16 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
     return false;
   }
   let tsPrefix = null;
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxPastSkewSec = options?.maxPastSkewSec ?? options?.maxSkewSec ?? DEFAULT_MAX_PAST_SKEW_SEC;
+  const maxFutureSkewSec = options?.maxFutureSkewSec ?? DEFAULT_MAX_FUTURE_SKEW_SEC;
   if (tsHeader !== undefined && tsHeader !== null && tsHeader !== '') {
     if (!/^\d{10}$/.test(String(tsHeader).trim())) {
       return false;
     }
     const tsSec = Number(String(tsHeader).trim());
-    const nowSec = Math.floor((options?.nowMs ?? Date.now()) / 1000);
-    const maxSkewSec = options?.maxSkewSec ?? DEFAULT_REPLAY_WINDOW_SEC;
-    if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > maxSkewSec) {
+    const nowSec = Math.floor(nowMs / 1000);
+    if (!Number.isFinite(tsSec) || (nowSec - tsSec) > maxPastSkewSec || (tsSec - nowSec) > maxFutureSkewSec) {
       return false;
     }
     tsPrefix = `${tsSec}.`;
@@ -105,7 +145,18 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
   if (providedBuf.length !== expectedBuf.length) {
     return false;
   }
-  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return false;
+  }
+  if (options?.replayCache && tsPrefix !== null) {
+    const replayKey = crypto.createHash('sha256').update(`${tsPrefix}${providedHex.toLowerCase()}`).digest('hex');
+    if (options.replayCache.has(replayKey, nowMs)) {
+      return false;
+    }
+    const ttlMs = (maxPastSkewSec + maxFutureSkewSec) * 1000;
+    options.replayCache.add(replayKey, nowMs + ttlMs, nowMs);
+  }
+  return true;
 }
 
 /**
@@ -277,7 +328,18 @@ function canonicalJsonStringify(value) {
  *   3. Evaluate DMN-01 Change Risk directly from canonical XML fail-closed (RCM-03)
  *   4. Persist idempotently in Jira store using canonicalized JSON digest
  */
-export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore, timestampHeader, nowMs, requireTimestamp = true }) {
+export function processJiraWebhook({
+  rawBody,
+  signatureHeader,
+  secret,
+  ticketStore,
+  timestampHeader,
+  nowMs,
+  requireTimestamp = true,
+  maxPastSkewSec,
+  maxFutureSkewSec,
+  replayCache,
+}) {
   if ((typeof rawBody === 'string' || Buffer.isBuffer(rawBody)) && Buffer.byteLength(rawBody, 'utf8') > MAX_WEBHOOK_BYTES) {
     return {
       status: 413,
@@ -285,7 +347,16 @@ export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketSto
       errors: [`Request body exceeds ${MAX_WEBHOOK_BYTES} byte cap`],
     };
   }
-  if (!verifyHmacSignature(rawBody, signatureHeader, secret, { timestampHeader, nowMs, requireTimestamp })) {
+  if (
+    !verifyHmacSignature(rawBody, signatureHeader, secret, {
+      timestampHeader,
+      nowMs,
+      requireTimestamp,
+      maxPastSkewSec,
+      maxFutureSkewSec,
+      replayCache,
+    })
+  ) {
     return { status: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] };
   }
 

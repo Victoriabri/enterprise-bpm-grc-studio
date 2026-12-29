@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="32 22 1596 836" width="1596" height="836" role="img" aria-label="INC-01 Incident Triage &amp; SLA Escalation">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="32 22 1596 976" width="1596" height="976" role="img" aria-label="INC-01 Incident Triage &amp; SLA Escalation">
   <title>INC-01 Incident Triage &amp; SLA Escalation</title>
   <defs>
     <marker id="arrow-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -16,16 +16,16 @@
       <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#D55E00" stroke-width="1.5"/>
     </marker>
   </defs>
-  <rect x="32" y="22" width="1596" height="836" fill="#FFFFFF"/>
+  <rect x="32" y="22" width="1596" height="976" fill="#FFFFFF"/>
   <g data-element-id="Pool_Monitoring_02" data-type="participant">
     <rect x="60" y="50" width="1540" height="90" rx="4" fill="#F0F9FF" stroke="#0072B2" stroke-width="2"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#0F172A"><tspan x="830" y="99.5">Alerting &amp; ITSM Intake (Black-Box)</tspan></text>
   </g>
   <g data-element-id="Pool_SRE_02" data-type="participant">
-    <rect x="60" y="190" width="1540" height="640" rx="4" fill="#F8FAFC" stroke="#0072B2" stroke-width="2"/>
-    <rect x="60" y="190" width="30" height="640" fill="#0072B2" opacity="0.14"/>
-    <line x1="90" y1="190" x2="90" y2="830" stroke="#0072B2" stroke-width="1.5"/>
-    <text x="75" y="510" transform="rotate(-90 75 510)" text-anchor="middle" dominant-baseline="central" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#0F172A">SRE &amp; Security Incident Response</text>
+    <rect x="60" y="190" width="1540" height="780" rx="4" fill="#F8FAFC" stroke="#0072B2" stroke-width="2"/>
+    <rect x="60" y="190" width="30" height="780" fill="#0072B2" opacity="0.14"/>
+    <line x1="90" y1="190" x2="90" y2="970" stroke="#0072B2" stroke-width="1.5"/>
+    <text x="75" y="580" transform="rotate(-90 75 580)" text-anchor="middle" dominant-baseline="central" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#0F172A">SRE &amp; Security Incident Response</text>
   </g>
   <g data-element-id="Lane_Triage_02" data-type="lane">
     <rect x="90" y="190" width="1510" height="120" fill="#FFFFFF" fill-opacity="0.7" stroke="#475569" stroke-width="1" stroke-dasharray="4 2"/>
@@ -34,6 +34,10 @@
   <g data-element-id="Lane_Response_02" data-type="lane">
     <rect x="90" y="310" width="1510" height="520" fill="#FFFFFF" fill-opacity="0.7" stroke="#475569" stroke-width="1" stroke-dasharray="4 2"/>
     <text x="102" y="328" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#334155">Incident Commander &amp; On-Call SRE</text>
+  </g>
+  <g data-element-id="Lane_GRC_PIR_02" data-type="lane">
+    <rect x="90" y="830" width="1510" height="140" fill="#FFFFFF" fill-opacity="0.7" stroke="#475569" stroke-width="1" stroke-dasharray="4 2"/>
+    <text x="102" y="848" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#334155">GRC &amp; Independent PIR Review (SoD)</text>
   </g>
   <g data-element-id="Sub_RootCauseFix_02" data-type="subProcess">
     <rect x="440" y="440" width="660" height="185" rx="10" fill="#F1F5F9" stroke="#0072B2" stroke-width="1.8"/>
@@ -132,13 +136,13 @@
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="1185" y="555.0">Proceed to</tspan><tspan x="1185" y="567.5">Post-Incident</tspan><tspan x="1185" y="580.0">Review</tspan></text>
   </g>
   <g data-element-id="Task_PublishPIR_02" data-type="userTask">
-    <rect x="1260" y="480" width="180" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
-    <text x="1268" y="494" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="1350" y="521.1">Publish blameless PIR &amp;</tspan><tspan x="1350" y="534.2">update RCM controls</tspan></text>
+    <rect x="1260" y="860" width="180" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
+    <text x="1268" y="874" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="1350" y="901.1">Publish blameless PIR &amp;</tspan><tspan x="1350" y="914.2">update RCM controls</tspan></text>
   </g>
   <g data-element-id="End_IncidentResolved_02" data-type="endEvent">
-    <circle cx="1508" cy="520" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1508" y="547.5">Incident</tspan><tspan x="1508" y="559.3">resolved &amp; RCM</tspan><tspan x="1508" y="571.2">updated</tspan></text>
+    <circle cx="1508" cy="900" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1508" y="927.5">Incident</tspan><tspan x="1508" y="939.3">resolved &amp; RCM</tspan><tspan x="1508" y="951.2">updated</tspan></text>
   </g>
   <g data-element-id="MF_INC_Alert" data-type="messageFlow">
     <polyline points="184,140 184,214" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-start="url(#msg-start)" marker-end="url(#arrow-msg)"/>
@@ -146,7 +150,7 @@
   </g>
   <g data-element-id="MF_INC_Update" data-type="messageFlow">
     <polyline points="910,770 910,805 1565,805 1565,140" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-start="url(#msg-start)" marker-end="url(#arrow-msg)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="1255" y="788.1">Stakeholder SLA Status</tspan><tspan x="1255" y="800.0">Update</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="1085" y="788.1">Stakeholder SLA Status</tspan><tspan x="1085" y="800.0">Update</tspan></text>
   </g>
   <g data-element-id="SF_I01a" data-type="sequenceFlow">
     <polyline points="202,232 257,232" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
@@ -192,10 +196,10 @@
     <polyline points="630,740 670,740" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_I09" data-type="sequenceFlow">
-    <polyline points="1210,520 1260,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <polyline points="1210,520 1235,520 1235,900 1260,900" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_I10" data-type="sequenceFlow">
-    <polyline points="1440,520 1490,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <polyline points="1440,900 1490,900" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_RC01" data-type="sequenceFlow">
     <polyline points="498,500 530,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
