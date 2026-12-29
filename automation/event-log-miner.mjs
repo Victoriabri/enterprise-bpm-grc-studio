@@ -135,6 +135,8 @@ export function validateEventLogDataset(dataset) {
     'dmn_rule',
     'outcome',
     'linked_change_id',
+    'requester_id',
+    'approver_id',
   ]);
   const chgCases = new Set();
   const incCases = new Set();
@@ -178,6 +180,13 @@ export function validateEventLogDataset(dataset) {
     if (ev.linked_change_id !== undefined && ev.linked_change_id !== null) {
       if (typeof ev.linked_change_id !== 'string' || !LINKED_CHG_RE.test(ev.linked_change_id)) {
         errors.push(`events[${i}]: invalid linked_change_id`);
+      }
+    }
+    for (const actorField of ['requester_id', 'approver_id']) {
+      if (ev[actorField] !== undefined && ev[actorField] !== null) {
+        if (typeof ev[actorField] !== 'string' || ev[actorField].length === 0 || ev[actorField].length > 64) {
+          errors.push(`events[${i}]: invalid ${actorField}`);
+        }
       }
     }
     if (errors.length >= 25) break;
