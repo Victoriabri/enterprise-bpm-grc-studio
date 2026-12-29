@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   SPDX-License-Identifier: MIT
-  Decision: DMN-02 · Enterprise Incident Severity & SLA Routing (OMG DMN 1.5)
+  Decision: DMN-02 · Enterprise Incident Severity & SLA Routing (OMG DMN 1.5 + DMNDI)
   Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
 -->
 <definitions
@@ -11,14 +11,50 @@
   xmlns:di="https://www.omg.org/spec/DMN/20180521/DI/"
   id="Defs_DMN_02_IncidentSeverity"
   name="DMN-02 Enterprise Incident Severity Routing"
-  namespace="https://example.org/enterprise-bpm-grc-studio/dmn/dmn-02">
+  namespace="https://example.org/enterprise-bpm-grc-studio/dmn/dmn-02"
+  expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
+  typeLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/">
 
-  <inputData id="Input_SecExposure" name="security_or_data_exposure"/>
-  <inputData id="Input_Tier1Outage" name="service_outage_tier1"/>
-  <inputData id="Input_Recurrence7d" name="recurrence_7d"/>
+  <itemDefinition id="ItemDef_Severity" name="tSeverity">
+    <typeRef>string</typeRef>
+    <allowedValues id="AV_Severity">
+      <text>"SEV-1","SEV-2","SEV-3"</text>
+    </allowedValues>
+  </itemDefinition>
+
+  <itemDefinition id="ItemDef_ResponseSla" name="tResponseSla">
+    <typeRef>string</typeRef>
+    <allowedValues id="AV_ResponseSla">
+      <text>"15m_SECURITY_COMMANDER","2h_ONCALL_SRE","1BD_QUEUE"</text>
+    </allowedValues>
+  </itemDefinition>
+
+  <itemDefinition id="ItemDef_PirRequirement" name="tPirRequirement">
+    <typeRef>string</typeRef>
+    <allowedValues id="AV_PirRequirement">
+      <text>"MANDATORY_PIR_AND_RCM_UPDATE","MANDATORY_PIR_AND_TEST","LOG_AND_TREND"</text>
+    </allowedValues>
+  </itemDefinition>
+
+  <itemDefinition id="ItemDef_IncidentSeverityResult" name="tIncidentSeverityResult">
+    <itemComponent id="IC_IS_Sev" name="severity"><typeRef>tSeverity</typeRef></itemComponent>
+    <itemComponent id="IC_IS_Sla" name="response_sla"><typeRef>tResponseSla</typeRef></itemComponent>
+    <itemComponent id="IC_IS_Pir" name="pir_requirement"><typeRef>tPirRequirement</typeRef></itemComponent>
+  </itemDefinition>
+
+  <inputData id="Input_SecExposure" name="security_or_data_exposure">
+    <variable id="Var_SecExposure" name="security_or_data_exposure" typeRef="boolean"/>
+  </inputData>
+  <inputData id="Input_Tier1Outage" name="service_outage_tier1">
+    <variable id="Var_Tier1Outage" name="service_outage_tier1" typeRef="boolean"/>
+  </inputData>
+  <inputData id="Input_Recurrence7d" name="recurrence_7d">
+    <variable id="Var_Recurrence7d" name="recurrence_7d" typeRef="number"/>
+  </inputData>
   <knowledgeSource id="KS_IncidentPolicy" name="Enterprise ITSM Incident &amp; SLA Policy"/>
 
   <decision id="Decision_IncidentSeverity" name="Incident Severity and SLA Routing">
+    <variable id="Var_IncidentSeverity" name="Incident Severity and SLA Routing" typeRef="tIncidentSeverityResult"/>
     <informationRequirement id="IR_IS_1"><requiredInput href="#Input_SecExposure"/></informationRequirement>
     <informationRequirement id="IR_IS_2"><requiredInput href="#Input_Tier1Outage"/></informationRequirement>
     <informationRequirement id="IR_IS_3"><requiredInput href="#Input_Recurrence7d"/></informationRequirement>
@@ -35,15 +71,15 @@
         <inputExpression id="InExpr_Rec7d" typeRef="number"><text>recurrence_7d</text></inputExpression>
       </input>
 
-      <output id="Out_Sev" label="Severity" name="severity" typeRef="string">
+      <output id="Out_Sev" label="Severity" name="severity" typeRef="tSeverity">
         <outputValues id="OV_Sev"><text>"SEV-1","SEV-2","SEV-3"</text></outputValues>
         <defaultOutputEntry id="Def_Sev"><text>"SEV-1"</text></defaultOutputEntry>
       </output>
-      <output id="Out_Sla" label="Response SLA" name="response_sla" typeRef="string">
+      <output id="Out_Sla" label="Response SLA" name="response_sla" typeRef="tResponseSla">
         <outputValues id="OV_Sla"><text>"15m_SECURITY_COMMANDER","2h_ONCALL_SRE","1BD_QUEUE"</text></outputValues>
         <defaultOutputEntry id="Def_Sla"><text>"15m_SECURITY_COMMANDER"</text></defaultOutputEntry>
       </output>
-      <output id="Out_Pir" label="PIR Requirement" name="pir_requirement" typeRef="string">
+      <output id="Out_Pir" label="PIR Requirement" name="pir_requirement" typeRef="tPirRequirement">
         <outputValues id="OV_Pir"><text>"MANDATORY_PIR_AND_RCM_UPDATE","MANDATORY_PIR_AND_TEST","LOG_AND_TREND"</text></outputValues>
         <defaultOutputEntry id="Def_Pir"><text>"MANDATORY_PIR_AND_RCM_UPDATE"</text></defaultOutputEntry>
       </output>
@@ -89,4 +125,46 @@
       </rule>
     </decisionTable>
   </decision>
+
+  <dmndi:DMNDI>
+    <dmndi:DMNDiagram id="DMNDiag_DMN_02" name="DMN-02 Incident Severity DRD">
+      <dmndi:Size width="860" height="440"/>
+      <dmndi:DMNShape id="DMNShape_Decision_IncidentSeverity" dmnElementRef="Decision_IncidentSeverity">
+        <dc:Bounds x="320" y="90" width="220" height="80"/>
+        <dmndi:DMNLabel/>
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_KS_IncidentPolicy" dmnElementRef="KS_IncidentPolicy">
+        <dc:Bounds x="620" y="95" width="190" height="70"/>
+        <dmndi:DMNLabel/>
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_SecExposure" dmnElementRef="Input_SecExposure">
+        <dc:Bounds x="70" y="290" width="210" height="50"/>
+        <dmndi:DMNLabel/>
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_Tier1Outage" dmnElementRef="Input_Tier1Outage">
+        <dc:Bounds x="330" y="290" width="190" height="50"/>
+        <dmndi:DMNLabel/>
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_Recurrence7d" dmnElementRef="Input_Recurrence7d">
+        <dc:Bounds x="570" y="290" width="170" height="50"/>
+        <dmndi:DMNLabel/>
+      </dmndi:DMNShape>
+      <dmndi:DMNEdge id="DMNEdge_IR_IS_1" dmnElementRef="IR_IS_1">
+        <di:waypoint x="175" y="290"/>
+        <di:waypoint x="380" y="170"/>
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_IS_2" dmnElementRef="IR_IS_2">
+        <di:waypoint x="425" y="290"/>
+        <di:waypoint x="430" y="170"/>
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_IS_3" dmnElementRef="IR_IS_3">
+        <di:waypoint x="655" y="290"/>
+        <di:waypoint x="480" y="170"/>
+      </dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_AR_IS_1" dmnElementRef="AR_IS_1">
+        <di:waypoint x="620" y="130"/>
+        <di:waypoint x="540" y="130"/>
+      </dmndi:DMNEdge>
+    </dmndi:DMNDiagram>
+  </dmndi:DMNDI>
 </definitions>
