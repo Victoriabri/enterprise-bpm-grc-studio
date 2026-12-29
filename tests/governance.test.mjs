@@ -1501,6 +1501,20 @@ test('Red-Team P0/P1 regressions: DMN C# distinct, validator XOR->AND & not() ov
   assert.equal(sodReport.sod_audit.violations_count, 1);
   assert.equal(sodReport.sod_audit.violations[0].case_id, 'CHG-SOD-1');
 
+  // validateEventLogDataset accepts optional requester_id and approver_id matching event-log.schema.json (F-08)
+  const dsWithActors = {
+    dataset_version: '1.0.0',
+    generator: 'unit-test',
+    seed: 1,
+    cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 },
+    origin: 'SYNTHETIC / ILLUSTRATIVE',
+    events: [
+      { ...sodEvents[0], requester_id: 'alice.eng', approver_id: null },
+      { ...sodEvents[2], requester_id: 'alice.eng', approver_id: 'bob.cab' },
+    ],
+  };
+  assert.equal(validateEventLogDataset(dsWithActors).valid, true);
+
   // 7. SVG renderer rejects non-finite coordinates
   assert.throws(() => renderBpmnToSvg(`
     <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
