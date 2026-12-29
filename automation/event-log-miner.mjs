@@ -5,6 +5,7 @@
 // computes Waiting vs. Service vs. Lead Time decomposition, DFG bottlenecks, SLA breaches,
 // and CHG <-> INC correlation via linked_change_id.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,10 +14,17 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const DEFAULT_CHG01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn');
 const DEFAULT_INC01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'INC-01-incident-triage-escalation.bpmn');
 const MAX_XML_BYTES = 1_048_576;
+const HEX64_RE = /^[0-9a-f]{64}$/i;
+
+export const INC01_SLA_BY_SEVERITY_MS = Object.freeze({
+  'SEV-1': 15 * 60 * 1000,       // 15m (DMN-02 R1: 15m_SECURITY_COMMANDER)
+  'SEV-2': 2 * 60 * 60 * 1000,   // 2h  (DMN-02 R2/R3: 2h_ONCALL_SRE)
+  'SEV-3': 8 * 60 * 60 * 1000,   // 1BD = 8h (DMN-02 R4: 1BD_QUEUE)
+});
 
 export const SLA_THRESHOLDS_MS = Object.freeze({
   'CHG-01': 24 * 60 * 60 * 1000, // 24h lead time SLA
-  'INC-01': 30 * 60 * 1000,      // 30m response/containment SLA
+  'INC-01': INC01_SLA_BY_SEVERITY_MS,
 });
 
 export const CHG01_MILESTONE_NODE_MAP = Object.freeze({
@@ -37,10 +45,202 @@ export const INC01_MILESTONE_NODE_MAP = Object.freeze({
   SLA_UPDATE_SENT: ['Task_SendSlaUpdate_02'],
   MINOR_LOGGED: ['Task_LogMinorSev3_02'],
   PIR_PUBLISHED: ['Task_PublishPIR_02'],
-  CLOSED: ['End_IncidentResolved_02', 'End_Sev3Closed_02', 'End_SlaUpdateSent_02'],
+  CLOSED: ['End_IncidentResolved_02', 'End_Sev3Closed_02'],
 });
 
 const INC01_RESPONSE_MILESTONES = new Set(['CONTAINED', 'REMEDIATED', 'MINOR_LOGGED']);
+const VALID_PROCESS_IDS = new Set(['CHG-01', 'INC-01']);
+const VALID_ACTIVITIES = new Set([
+  ...Object.keys(CHG01_MILESTONE_NODE_MAP),
+  ...Object.keys(INC01_MILESTONE_NODE_MAP),
+]);
+const CASE_ID_RE = /^(CHG|INC)-[A-Za-z0-9._-]{1,60}$/;
+const LINKED_CHG_RE = /^CHG-[A-Za-z0-9._-]{1,60}$/;
+
+/**
+ * Compute SHA-256 hex digest of an event log payload (string, Buffer, or dataset object).
+ */
+export function computeEventLogSha256(input) {
+  const payload =
+    typeof input === 'string' || Buffer.isBuffer(input)
+      ? input
+      : `${JSON.stringify(input, null, 2)}\n`;
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Verify event log integrity against an expected 64-hex SHA-256 digest in constant time (IPE-01).
+ */
+export function verifyEventLogIntegrity(rawOrDataset, expectedSha256) {
+  if (typeof expectedSha256 !== 'string' || !HEX64_RE.test(expectedSha256)) {
+    return { valid: false, actual_sha256: null, expected_sha256: expectedSha256 ?? null, reason: 'invalid_expected_sha256' };
+  }
+  const actual = computeEventLogSha256(rawOrDataset);
+  const actualBuf = Buffer.from(actual.toLowerCase(), 'hex');
+  const expectedBuf = Buffer.from(expectedSha256.toLowerCase(), 'hex');
+  const valid = actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+  return {
+    valid,
+    actual_sha256: actual,
+    expected_sha256: expectedSha256.toLowerCase(),
+    reason: valid ? null : 'sha256_mismatch',
+  };
+}
+
+/**
+ * Validate a dual-timestamp event log dataset against automation/schemas/event-log.schema.json (IPE-01).
+ */
+export function validateEventLogDataset(dataset) {
+  const errors = [];
+  if (!dataset || typeof dataset !== 'object' || Array.isArray(dataset)) {
+    return { valid: false, errors: ['dataset must be a JSON object'] };
+  }
+  const allowedTop = new Set(['dataset_version', 'generator', 'seed', 'cases_summary', 'origin', 'events']);
+  for (const k of Object.keys(dataset)) {
+    if (!allowedTop.has(k)) errors.push(`unexpected top-level property: ${k}`);
+  }
+  if (typeof dataset.dataset_version !== 'string' || !/^\d+\.\d+\.\d+$/.test(dataset.dataset_version)) {
+    errors.push('dataset_version must be semver string');
+  }
+  if (typeof dataset.generator !== 'string' || dataset.generator.length === 0) {
+    errors.push('generator must be a non-empty string');
+  }
+  if (!Number.isInteger(dataset.seed) || dataset.seed < 0) {
+    errors.push('seed must be a non-negative integer');
+  }
+  if (typeof dataset.origin !== 'string' || dataset.origin.length === 0) {
+    errors.push('origin must be a non-empty string');
+  }
+  if (!dataset.cases_summary || typeof dataset.cases_summary !== 'object' || Array.isArray(dataset.cases_summary)) {
+    errors.push('cases_summary must be an object');
+  } else {
+    for (const k of ['total', 'CHG-01', 'INC-01']) {
+      if (!Number.isInteger(dataset.cases_summary[k]) || dataset.cases_summary[k] < 0) {
+        errors.push(`cases_summary.${k} must be a non-negative integer`);
+      }
+    }
+  }
+  if (!Array.isArray(dataset.events)) {
+    errors.push('events must be an array');
+    return { valid: false, errors };
+  }
+
+  const allowedEventKeys = new Set([
+    'case_id',
+    'process_id',
+    'activity',
+    'start_ts',
+    'complete_ts',
+    'resource',
+    'dmn_rule',
+    'outcome',
+    'linked_change_id',
+  ]);
+  const chgCases = new Set();
+  const incCases = new Set();
+
+  for (let i = 0; i < dataset.events.length; i += 1) {
+    const ev = dataset.events[i];
+    if (!ev || typeof ev !== 'object' || Array.isArray(ev)) {
+      errors.push(`events[${i}] must be an object`);
+      continue;
+    }
+    for (const k of Object.keys(ev)) {
+      if (!allowedEventKeys.has(k)) errors.push(`events[${i}]: unexpected property '${k}'`);
+    }
+    if (typeof ev.case_id !== 'string' || !CASE_ID_RE.test(ev.case_id)) {
+      errors.push(`events[${i}]: invalid case_id`);
+    }
+    if (!VALID_PROCESS_IDS.has(ev.process_id)) {
+      errors.push(`events[${i}]: invalid process_id`);
+    } else if (ev.process_id === 'CHG-01') {
+      chgCases.add(ev.case_id);
+    } else {
+      incCases.add(ev.case_id);
+    }
+    if (!VALID_ACTIVITIES.has(ev.activity)) {
+      errors.push(`events[${i}]: invalid activity '${ev.activity}'`);
+    }
+    const startMs = typeof ev.start_ts === 'string' ? Date.parse(ev.start_ts) : Number.NaN;
+    const completeMs = typeof ev.complete_ts === 'string' ? Date.parse(ev.complete_ts) : Number.NaN;
+    if (!Number.isFinite(startMs) || !Number.isFinite(completeMs) || completeMs < startMs) {
+      errors.push(`events[${i}]: invalid or inverted dual timestamps`);
+    }
+    if (typeof ev.resource !== 'string' || ev.resource.length === 0 || ev.resource.length > 64) {
+      errors.push(`events[${i}]: invalid resource`);
+    }
+    if (ev.dmn_rule !== null && typeof ev.dmn_rule !== 'string') {
+      errors.push(`events[${i}]: dmn_rule must be string or null`);
+    }
+    if (typeof ev.outcome !== 'string' || ev.outcome.length === 0 || ev.outcome.length > 64) {
+      errors.push(`events[${i}]: invalid outcome`);
+    }
+    if (ev.linked_change_id !== undefined && ev.linked_change_id !== null) {
+      if (typeof ev.linked_change_id !== 'string' || !LINKED_CHG_RE.test(ev.linked_change_id)) {
+        errors.push(`events[${i}]: invalid linked_change_id`);
+      }
+    }
+    if (errors.length >= 25) break;
+  }
+
+  if (errors.length === 0 && dataset.cases_summary) {
+    if (dataset.cases_summary['CHG-01'] !== chgCases.size) {
+      errors.push(`cases_summary['CHG-01'] (${dataset.cases_summary['CHG-01']}) != actual distinct cases (${chgCases.size})`);
+    }
+    if (dataset.cases_summary['INC-01'] !== incCases.size) {
+      errors.push(`cases_summary['INC-01'] (${dataset.cases_summary['INC-01']}) != actual distinct cases (${incCases.size})`);
+    }
+    if (dataset.cases_summary.total !== chgCases.size + incCases.size) {
+      errors.push(`cases_summary.total (${dataset.cases_summary.total}) != actual distinct cases (${chgCases.size + incCases.size})`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+function computeActiveUnionDurationMs(events) {
+  const intervals = [];
+  for (const ev of events) {
+    if (ev._completeMs > ev._startMs) {
+      intervals.push([ev._startMs, ev._completeMs]);
+    }
+  }
+  if (intervals.length === 0) return 0;
+  intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let total = 0;
+  let [curStart, curEnd] = intervals[0];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const [s, e] = intervals[i];
+    if (s <= curEnd) {
+      if (e > curEnd) curEnd = e;
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  total += curEnd - curStart;
+  return total;
+}
+
+function resolveInc01Severity(events, trace) {
+  // If escalated to SEV-1 containment (e.g. Boundary_SecEscalation_02), enforce strictest SEV-1 SLA
+  if (trace.includes('CONTAINED')) {
+    return 'SEV-1';
+  }
+  const sevEv = events.find((e) => e.activity === 'SEVERITY_CLASSIFIED');
+  if (sevEv) {
+    if (sevEv.outcome === 'SEV-1' || sevEv.outcome === 'SEV-2' || sevEv.outcome === 'SEV-3') {
+      return sevEv.outcome;
+    }
+    if (sevEv.dmn_rule === 'DMN-02 R1') return 'SEV-1';
+    if (sevEv.dmn_rule === 'DMN-02 R2' || sevEv.dmn_rule === 'DMN-02 R3') return 'SEV-2';
+    if (sevEv.dmn_rule === 'DMN-02 R4') return 'SEV-3';
+  }
+  if (trace.includes('REMEDIATED')) return 'SEV-2';
+  if (trace.includes('MINOR_LOGGED')) return 'SEV-3';
+  return 'SEV-1'; // fail-closed to strictest SLA
+}
 
 function round2(n) {
   return Math.round(n * 100) / 100;
@@ -248,7 +448,7 @@ export function loadBpmnTransitionGraph(bpmnPath = DEFAULT_CHG01_BPMN, milestone
  * Check a single activity trace against a BPMN-derived milestone transition graph.
  * Returns conformant flag, exact violations, and token/edge fitness in [0, 1].
  */
-export function checkTraceConformanceAgainstBpmn(trace, graph) {
+export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   if (!Array.isArray(trace) || trace.length === 0) {
     return { conformant: false, violations: ['empty_trace'], fitness: 0 };
   }
@@ -268,7 +468,21 @@ export function checkTraceConformanceAgainstBpmn(trace, graph) {
   if (!graph.endMilestones.has(last)) {
     violations.push(`invalid_end:${last}`);
   }
-  const totalChecks = trace.length + 1;
+
+  let totalChecks = trace.length + 1;
+
+  // RCM-05 mandatory PIR check for INC-01: SEV-1 (CONTAINED) and SEV-2 (REMEDIATED)
+  // MUST record PIR_PUBLISHED before CLOSED (closes non-interrupting Boundary_SlaUpdate_02 FP).
+  const enforceInc01Pir = options.requirePirBeforeClosed ?? graph.transitions.has('PIR_PUBLISHED');
+  if (enforceInc01Pir && (trace.includes('CONTAINED') || trace.includes('REMEDIATED')) && trace.includes('CLOSED')) {
+    totalChecks += 1;
+    const closedIdx = trace.lastIndexOf('CLOSED');
+    const pirIdx = trace.indexOf('PIR_PUBLISHED');
+    if (pirIdx === -1 || pirIdx > closedIdx) {
+      violations.push('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED');
+    }
+  }
+
   const fitness = round4(Math.max(0, 1 - violations.length / totalChecks));
   return {
     conformant: violations.length === 0,
@@ -595,15 +809,17 @@ export function mineEventLog(events, options = {}) {
     } else if (c.process_id === 'INC-01') {
       slaProcessTotals.set('INC-01', (slaProcessTotals.get('INC-01') ?? 0) + 1);
       slaMetric = 'response_containment_ms';
+      const severity = resolveInc01Severity(c.events, trace);
       const responseEvent = c.events.find((e) => INC01_RESPONSE_MILESTONES.has(e.activity));
       slaMeasuredMs = responseEvent ? responseEvent._completeMs - minStartMs : caseLeadMs;
-      slaThresholdMs = SLA_THRESHOLDS_MS['INC-01'];
+      slaThresholdMs = INC01_SLA_BY_SEVERITY_MS[severity] ?? INC01_SLA_BY_SEVERITY_MS['SEV-1'];
       if (slaMeasuredMs > slaThresholdMs) {
         slaBreached = true;
         slaProcessBreaches.set('INC-01', (slaProcessBreaches.get('INC-01') ?? 0) + 1);
         slaBreachedCases.push({
           case_id: c.case_id,
           process_id: 'INC-01',
+          severity,
           metric: slaMetric,
           measured_ms: slaMeasuredMs,
           threshold_ms: slaThresholdMs,
@@ -612,20 +828,26 @@ export function mineEventLog(events, options = {}) {
       }
     }
 
+    const activeUnionMs = computeActiveUnionDurationMs(c.events);
+    const deployEvent = c.process_id === 'CHG-01' ? c.events.find((e) => e.activity === 'CHANGE_DEPLOYED') : null;
+
     const metricRecord = {
       case_id: c.case_id,
       process_id: c.process_id,
       lead_time_ms: caseLeadMs,
       service_time_ms: caseServiceMs,
+      active_time_ms: activeUnionMs,
       waiting_time_ms: caseWaitMs,
-      flow_efficiency_pct: caseLeadMs > 0 ? round2((caseServiceMs / caseLeadMs) * 100) : 100,
+      flow_efficiency_pct: caseLeadMs > 0 ? round2(Math.min(100, (activeUnionMs / caseLeadMs) * 100)) : 100,
       conformant: conformanceCheck ? conformanceCheck.conformant : null,
       fitness: conformanceCheck ? conformanceCheck.fitness : null,
       sla_breached: slaBreached,
       sla_measured_ms: slaMeasuredMs,
+      sla_threshold_ms: slaThresholdMs,
       linked_change_id: c.linked_change_id,
       _startMs: minStartMs,
       _completeMs: maxCompleteMs,
+      _deployCompleteMs: deployEvent ? deployEvent._completeMs : null,
       _hadRollback: trace.includes('COMPENSATED_AND_ESCALATED'),
     };
     caseMetrics.push(metricRecord);
@@ -635,7 +857,7 @@ export function mineEventLog(events, options = {}) {
     }
   }
 
-  // CHG <-> INC correlation via linked_change_id
+  // CHG <-> INC correlation via linked_change_id (measured from CHANGE_DEPLOYED, not RFC submission)
   const linkedPairs = [];
   const linkedChangeIds = new Set();
   const orphanLinks = [];
@@ -648,6 +870,7 @@ export function mineEventLog(events, options = {}) {
     } else {
       linkedChangeIds.add(chg.case_id);
     }
+    const deployRefMs = chg ? (chg._deployCompleteMs ?? chg._startMs) : null;
     linkedPairs.push({
       incident_case_id: m.case_id,
       linked_change_id: m.linked_change_id,
@@ -655,7 +878,7 @@ export function mineEventLog(events, options = {}) {
       change_conformant: chg ? chg.conformant : null,
       change_had_rollback: chg ? chg._hadRollback : null,
       incident_sla_breached: m.sla_breached,
-      time_to_incident_ms: chg ? Math.max(0, m._startMs - chg._startMs) : null,
+      time_to_incident_ms: deployRefMs !== null ? Math.max(0, m._startMs - deployRefMs) : null,
     });
   }
 
@@ -734,7 +957,7 @@ export function mineEventLog(events, options = {}) {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([variant, count]) => ({ variant, count }));
 
-  const publicCaseMetrics = caseMetrics.map(({ _startMs, _completeMs, _hadRollback, ...rest }) => rest);
+  const publicCaseMetrics = caseMetrics.map(({ _startMs, _completeMs, _deployCompleteMs, _hadRollback, ...rest }) => rest);
 
   return {
     tool: 'event-log-miner',
@@ -800,7 +1023,17 @@ export function mineEventLog(events, options = {}) {
 }
 
 function parseCliArgs(argv) {
-  const args = { inFile: null, bpmnFile: null, incBpmnFile: null, processId: null, minCases: 5, json: false, help: false };
+  const args = {
+    inFile: null,
+    bpmnFile: null,
+    incBpmnFile: null,
+    manifestFile: null,
+    expectedSha256: null,
+    processId: null,
+    minCases: 5,
+    json: false,
+    help: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === '--in' && argv[i + 1]) {
@@ -809,6 +1042,10 @@ function parseCliArgs(argv) {
       args.bpmnFile = argv[++i];
     } else if (token === '--inc-bpmn' && argv[i + 1]) {
       args.incBpmnFile = argv[++i];
+    } else if (token === '--manifest' && argv[i + 1]) {
+      args.manifestFile = argv[++i];
+    } else if (token === '--expected-sha256' && argv[i + 1]) {
+      args.expectedSha256 = argv[++i];
     } else if (token === '--process-id' && argv[i + 1]) {
       args.processId = argv[++i];
     } else if (token === '--min-cases' && argv[i + 1]) {
@@ -834,7 +1071,7 @@ if (isMain) {
     const cli = parseCliArgs(process.argv.slice(2));
     if (cli.help) {
       console.log(
-        'Usage: node automation/event-log-miner.mjs --in <file.json> [--bpmn <CHG-01.bpmn>] [--inc-bpmn <INC-01.bpmn>] [--process-id CHG-01|INC-01] [--min-cases 5] [--json]',
+        'Usage: node automation/event-log-miner.mjs --in <file.json> [--manifest <manifest.json>] [--expected-sha256 <hex64>] [--bpmn <CHG-01.bpmn>] [--inc-bpmn <INC-01.bpmn>] [--process-id CHG-01|INC-01] [--min-cases 5] [--json]',
       );
       process.exit(0);
     }
@@ -845,6 +1082,22 @@ if (isMain) {
       throw new Error(`Symlink rejected for event log: ${targetPath}`);
     }
     const raw = fs.readFileSync(targetPath, 'utf8');
+    let expectedSha = cli.expectedSha256;
+    if (cli.manifestFile) {
+      const mPath = path.resolve(cli.manifestFile);
+      const mStat = fs.lstatSync(mPath);
+      if (mStat.isSymbolicLink()) {
+        throw new Error(`Symlink rejected for manifest: ${mPath}`);
+      }
+      const manifest = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+      expectedSha = manifest.sha256;
+    }
+    if (expectedSha) {
+      const check = verifyEventLogIntegrity(raw, expectedSha);
+      if (!check.valid) {
+        throw new Error(`Event log SHA-256 verification failed (${check.reason})`);
+      }
+    }
     const parsed = JSON.parse(raw);
     const events = Array.isArray(parsed) ? parsed : parsed.events;
     const report = mineEventLog(events, {

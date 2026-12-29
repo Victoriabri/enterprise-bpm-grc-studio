@@ -8,6 +8,7 @@
   "required": [
     "change_id",
     "requester_id",
+    "approver_id",
     "change_scope",
     "touches_regulated_data",
     "has_automated_rollback",

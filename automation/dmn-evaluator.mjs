@@ -9,21 +9,31 @@ import fs from 'node:fs';
 
 const MAX_XML_BYTES = 1_048_576; // 1 MiB cap
 const MAX_XML_DEPTH = 64;
+export const MAX_XML_ELEMENTS = 10_000;
+const ALLOWED_DMN_NAMESPACES = new Set(['https://www.omg.org/spec/DMN/20230324/MODEL/']);
+const XML_ENTITY_RE = /&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g;
 const ISO_INTERVAL_AT_RE = /^[\[\(\]]\s*-?\d+(?:\.\d+)?\s*\.\.\s*-?\d+(?:\.\d+)?\s*[\]\)\[]/;
 const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/;
 const FEEL_STRING_RE = /^"(?:[^"\\]|\\.)*"$/;
 const FEEL_CMP_RE = /^(<=|>=|<|>)\s*(.+)$/;
 const SIMPLE_INPUT_EXPR_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
-function unescapeXml(str) {
-  return String(str ?? '')
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+function unescapeXml(str, fileLabel = '<memory.dmn>') {
+  return String(str ?? '').replace(XML_ENTITY_RE, (match, hex, dec, named) => {
+    if (hex !== undefined || dec !== undefined) {
+      const cp = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+      if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        throw new Error(`Invalid XML numeric character reference '${match}' in ${fileLabel}`);
+      }
+      return String.fromCodePoint(cp);
+    }
+    if (named === 'lt') return '<';
+    if (named === 'gt') return '>';
+    if (named === 'quot') return '"';
+    if (named === 'apos') return "'";
+    if (named === 'amp') return '&';
+    return match;
+  });
 }
 
 function localNameOf(qname) {
@@ -31,18 +41,18 @@ function localNameOf(qname) {
   return idx === -1 ? qname : qname.slice(idx + 1);
 }
 
-function parseTagAttrs(raw) {
+function parseTagAttrs(raw, fileLabel = '<memory.dmn>') {
   const attrs = Object.create(null);
   const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
   while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3]);
+    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3], fileLabel);
   }
   return attrs;
 }
 
 /**
- * Deterministic zero-dependency stack-based XML parser (anti-XXE, 1 MiB cap, depth cap).
+ * Deterministic zero-dependency stack-based XML parser (anti-XXE, 1 MiB cap, depth & element caps, BOM support).
  */
 export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
   if (typeof rawXml !== 'string') {
@@ -51,52 +61,57 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
   if (Buffer.byteLength(rawXml, 'utf8') > MAX_XML_BYTES) {
     throw new Error(`DMN XML exceeds ${MAX_XML_BYTES} byte cap (${fileLabel})`);
   }
-  if (/<!DOCTYPE\b/i.test(rawXml) || /<!ENTITY\b/i.test(rawXml) || /<!NOTATION\b/i.test(rawXml)) {
-    throw new Error(`Forbidden XXE declaration in DMN XML (${fileLabel})`);
-  }
 
+  const xml = rawXml.startsWith('\uFEFF') ? rawXml.slice(1) : rawXml;
   const stack = [];
   let root = null;
+  let elementCount = 0;
   let i = 0;
-  const n = rawXml.length;
+  const n = xml.length;
 
   while (i < n) {
-    const lt = rawXml.indexOf('<', i);
+    const lt = xml.indexOf('<', i);
     if (lt === -1) {
-      const tail = rawXml.slice(i);
+      const tail = xml.slice(i);
       if (stack.length > 0) {
-        stack[stack.length - 1].text += unescapeXml(tail);
+        stack[stack.length - 1].text += unescapeXml(tail, fileLabel);
       } else if (tail.trim().length > 0) {
         throw new Error(`Unexpected text outside root element in ${fileLabel}`);
       }
       break;
     }
     if (lt > i) {
-      const txt = rawXml.slice(i, lt);
+      const txt = xml.slice(i, lt);
       if (stack.length > 0) {
-        stack[stack.length - 1].text += unescapeXml(txt);
+        stack[stack.length - 1].text += unescapeXml(txt, fileLabel);
       } else if (txt.trim().length > 0) {
         throw new Error(`Unexpected text outside root element in ${fileLabel}`);
       }
     }
 
-    if (rawXml.startsWith('<!--', lt)) {
-      const end = rawXml.indexOf('-->', lt + 4);
+    if (xml.startsWith('<!--', lt)) {
+      const end = xml.indexOf('-->', lt + 4);
       if (end === -1) throw new Error(`Unterminated XML comment in ${fileLabel}`);
       i = end + 3;
       continue;
     }
-    if (rawXml.startsWith('<![CDATA[', lt)) {
-      const end = rawXml.indexOf(']]>', lt + 9);
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const end = xml.indexOf(']]>', lt + 9);
       if (end === -1) throw new Error(`Unterminated CDATA section in ${fileLabel}`);
       if (stack.length > 0) {
-        stack[stack.length - 1].text += rawXml.slice(lt + 9, end);
+        stack[stack.length - 1].text += xml.slice(lt + 9, end);
       }
       i = end + 3;
       continue;
     }
-    if (rawXml.startsWith('<?', lt)) {
-      const end = rawXml.indexOf('?>', lt + 2);
+    if (xml.startsWith('<!', lt)) {
+      if (/^<!(?:DOCTYPE|ENTITY|NOTATION)\b/i.test(xml.slice(lt, lt + 16))) {
+        throw new Error(`Forbidden XXE declaration in DMN XML (${fileLabel})`);
+      }
+      throw new Error(`Unsupported XML declaration in ${fileLabel}`);
+    }
+    if (xml.startsWith('<?', lt)) {
+      const end = xml.indexOf('?>', lt + 2);
       if (end === -1) throw new Error(`Unterminated XML processing instruction in ${fileLabel}`);
       i = end + 2;
       continue;
@@ -106,7 +121,7 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     let gt = -1;
     let quote = null;
     for (let j = lt + 1; j < n; j += 1) {
-      const ch = rawXml[j];
+      const ch = xml[j];
       if (quote) {
         if (ch === quote) quote = null;
       } else if (ch === '"' || ch === "'") {
@@ -118,7 +133,7 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     }
     if (gt === -1) throw new Error(`Unterminated XML tag in ${fileLabel}`);
 
-    const rawTag = rawXml.slice(lt + 1, gt).trim();
+    const rawTag = xml.slice(lt + 1, gt).trim();
     i = gt + 1;
 
     if (rawTag.startsWith('/')) {
@@ -142,10 +157,15 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
       throw new Error(`Invalid XML tag name '${tagName}' in ${fileLabel}`);
     }
 
+    elementCount += 1;
+    if (elementCount > MAX_XML_ELEMENTS) {
+      throw new Error(`XML element count exceeds ${MAX_XML_ELEMENTS} in ${fileLabel}`);
+    }
+
     const node = {
       name: tagName,
       localName: localNameOf(tagName),
-      attrs: parseTagAttrs(attrStr),
+      attrs: parseTagAttrs(attrStr, fileLabel),
       children: [],
       text: '',
     };
@@ -298,6 +318,36 @@ function feelDeepEqual(a, b) {
   return false;
 }
 
+function extractTopLevelNot(expr) {
+  const m = /^not\s*\(/.exec(expr);
+  if (!m || !expr.endsWith(')')) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  const openIdx = m[0].length - 1;
+  for (let i = openIdx; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return i === expr.length - 1 ? expr.slice(openIdx + 1, i) : null;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Evaluate a single S-FEEL 1.5 unary test atom using three-valued logic (true | false | null).
  * Per OMG DMN 1.5 §10.3.2.15, ordering (<, <=, >, >=) is only defined on ordered types
@@ -307,10 +357,10 @@ function evalSingleFeelAtom(testExpr, value) {
   const t = testExpr.trim();
   if (t === '-' || t === '') return true;
 
-  // Negation: not(...)
-  const notMatch = /^not\s*\(([\s\S]+)\)$/.exec(t);
-  if (notMatch) {
-    const inner = evalFeelUnaryTest(notMatch[1], value);
+  // Negation: not(...) — non-greedy balanced parenthesis check
+  const notInner = extractTopLevelNot(t);
+  if (notInner !== null) {
+    const inner = evalFeelUnaryTest(notInner, value);
     return inner === null ? null : !inner;
   }
 
@@ -369,9 +419,9 @@ export function evalFeelUnaryTest(expr, value) {
   const trimmed = String(expr ?? '').trim();
   if (trimmed === '-' || trimmed === '') return true;
 
-  const notMatch = /^not\s*\(([\s\S]+)\)$/.exec(trimmed);
-  if (notMatch) {
-    const inner = evalFeelUnaryTest(notMatch[1], value);
+  const notInner = extractTopLevelNot(trimmed);
+  if (notInner !== null) {
+    const inner = evalFeelUnaryTest(notInner, value);
     return inner === null ? null : !inner;
   }
 
@@ -400,6 +450,11 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
   const root = parseXmlStrict(rawXml, fileLabel);
   if (root.localName !== 'definitions') {
     throw new Error(`Expected <definitions> root in ${fileLabel}, got <${root.name}>`);
+  }
+  const rootPrefix = root.name.includes(':') ? root.name.slice(0, root.name.indexOf(':')) : '';
+  const rootNs = rootPrefix ? root.attrs[`xmlns:${rootPrefix}`] : root.attrs.xmlns;
+  if (!ALLOWED_DMN_NAMESPACES.has(rootNs)) {
+    throw new Error(`Invalid or missing OMG DMN 1.5 namespace '${rootNs ?? ''}' in ${fileLabel}`);
   }
 
   // Collect itemDefinitions for enum domain resolution
@@ -621,10 +676,6 @@ function buildDefaultOutput(table) {
     return { ruleId: null, matched: false, output: [] };
   }
 
-  const catchAll = table.rules.find((r) => r.isCatchAll);
-  if (catchAll) {
-    return buildRuleOutput(table, catchAll);
-  }
   if (table.outputs.length === 1) {
     const col = table.outputs[0];
     return { ruleId: null, matched: false, output: col.hasDefault ? col.defaultValue : null };
@@ -638,10 +689,17 @@ function buildDefaultOutput(table) {
 
 function compareByPriority(table, a, b) {
   for (let i = 0; i < table.outputs.length; i += 1) {
+    const ovRaw = table.outputs[i].outputValuesRaw;
     const ov = table.outputs[i].outputValues;
-    if (!ov) continue;
-    const ra = ov.findIndex((v) => feelDeepEqual(v, a.outputEntries[i]));
-    const rb = ov.findIndex((v) => feelDeepEqual(v, b.outputEntries[i]));
+    if (!ovRaw && !ov) continue;
+    const valA = a.outputEntries[i];
+    const valB = b.outputEntries[i];
+    const ra = ovRaw
+      ? ovRaw.findIndex((expr) => evalFeelUnaryTest(expr, valA) === true)
+      : ov.findIndex((v) => feelDeepEqual(v, valA));
+    const rb = ovRaw
+      ? ovRaw.findIndex((expr) => evalFeelUnaryTest(expr, valB) === true)
+      : ov.findIndex((v) => feelDeepEqual(v, valB));
     const normA = ra === -1 ? Number.MAX_SAFE_INTEGER : ra;
     const normB = rb === -1 ? Number.MAX_SAFE_INTEGER : rb;
     if (normA !== normB) return normA - normB;
@@ -800,10 +858,11 @@ export function evaluateDmnDecision(model, decisionId, inputContext, options = {
   }
   visited.add(decisionId);
 
-  const ctx = Object.assign(Object.create(null), inputContext && typeof inputContext === 'object' ? inputContext : {});
+  const baseCtx = Object.assign(Object.create(null), inputContext && typeof inputContext === 'object' ? inputContext : {});
+  const ctx = Object.assign(Object.create(null), baseCtx);
   for (const reqId of dec.requiredDecisions) {
     const depDec = model.decisions.get(reqId);
-    const depRes = evaluateDmnDecision(model, reqId, ctx, options, new Set(visited));
+    const depRes = evaluateDmnDecision(model, reqId, baseCtx, options, new Set(visited));
     if (depDec) {
       ctx[depDec.varName] = depRes.output;
       if (depDec.name && depDec.name !== depDec.varName) {
