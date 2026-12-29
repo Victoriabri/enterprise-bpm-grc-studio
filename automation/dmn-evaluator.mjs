@@ -13,7 +13,9 @@ const MAX_XML_DEPTH = 64;
 const MAX_FEEL_DEPTH = 32;
 export const MAX_XML_ELEMENTS = 10_000;
 const ALLOWED_DMN_NAMESPACES = new Set(['https://www.omg.org/spec/DMN/20230324/MODEL/']);
-const XML_ENTITY_RE = /&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g;
+const VALID_DMN_AGGREGATIONS = new Set(['SUM', 'COUNT', 'MIN', 'MAX']);
+const XML_QNAME_RE = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/;
+const XML_ENTITY_SCAN_RE = /&([^;\s<]*)(;?)/g;
 const ISO_INTERVAL_AT_RE = /^[\[\(\]]\s*-?(?:\d+(?:\.\d+)?|\.\d+)\s*\.\.\s*-?(?:\d+(?:\.\d+)?|\.\d+)\s*[\]\)\[]/;
 const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*\.\.\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*([\]\)\[])$/;
 const FEEL_STRING_RE = /^"(?:[^"\\]|\\.)*"$/;
@@ -34,20 +36,38 @@ function isValidXml10CodePoint(cp) {
 }
 
 export function unescapeXml(str, fileLabel = '<memory.dmn>') {
-  return String(str ?? '').replace(XML_ENTITY_RE, (match, hex, dec, named) => {
-    if (hex !== undefined || dec !== undefined) {
-      const cp = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec, 10);
+  return String(str ?? '').replace(XML_ENTITY_SCAN_RE, (match, body, semi) => {
+    if (semi !== ';') {
+      throw new Error(`Invalid or unterminated XML entity reference '${match}' in ${fileLabel}`);
+    }
+    if (body.startsWith('#x')) {
+      const hex = body.slice(2);
+      if (!/^[0-9a-fA-F]+$/.test(hex)) {
+        throw new Error(`Invalid XML numeric character reference '${match}' in ${fileLabel}`);
+      }
+      const cp = Number.parseInt(hex, 16);
       if (!Number.isInteger(cp) || !isValidXml10CodePoint(cp)) {
         throw new Error(`Invalid XML numeric character reference '${match}' in ${fileLabel}`);
       }
       return String.fromCodePoint(cp);
     }
-    if (named === 'lt') return '<';
-    if (named === 'gt') return '>';
-    if (named === 'quot') return '"';
-    if (named === 'apos') return "'";
-    if (named === 'amp') return '&';
-    return match;
+    if (body.startsWith('#')) {
+      const dec = body.slice(1);
+      if (!/^\d+$/.test(dec)) {
+        throw new Error(`Invalid XML numeric character reference '${match}' in ${fileLabel}`);
+      }
+      const cp = Number.parseInt(dec, 10);
+      if (!Number.isInteger(cp) || !isValidXml10CodePoint(cp)) {
+        throw new Error(`Invalid XML numeric character reference '${match}' in ${fileLabel}`);
+      }
+      return String.fromCodePoint(cp);
+    }
+    if (body === 'lt') return '<';
+    if (body === 'gt') return '>';
+    if (body === 'quot') return '"';
+    if (body === 'apos') return "'";
+    if (body === 'amp') return '&';
+    throw new Error(`Unknown XML entity reference '${match}' in ${fileLabel}`);
   });
 }
 
@@ -56,14 +76,26 @@ function localNameOf(qname) {
   return idx === -1 ? qname : qname.slice(idx + 1);
 }
 
+function prefixOf(qname) {
+  const idx = qname.indexOf(':');
+  return idx === -1 ? '' : qname.slice(0, idx);
+}
+
 function parseTagAttrs(raw, fileLabel = '<memory.dmn>') {
   const attrs = Object.create(null);
   const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let lastIndex = 0;
   let m;
   while ((m = re.exec(raw)) !== null) {
-    if (raw.slice(lastIndex, m.index).trim().length > 0) {
+    const gap = raw.slice(lastIndex, m.index);
+    if (gap.trim().length > 0) {
       throw new Error(`Malformed XML attribute syntax in ${fileLabel}`);
+    }
+    if (lastIndex > 0 && gap.length === 0) {
+      throw new Error(`Missing whitespace between XML attributes near '${m[1]}' in ${fileLabel}`);
+    }
+    if (!XML_QNAME_RE.test(m[1])) {
+      throw new Error(`Invalid XML attribute name '${m[1]}' in ${fileLabel}`);
     }
     if (Object.prototype.hasOwnProperty.call(attrs, m[1])) {
       throw new Error(`Duplicate XML attribute '${m[1]}' in ${fileLabel}`);
@@ -78,7 +110,7 @@ function parseTagAttrs(raw, fileLabel = '<memory.dmn>') {
 }
 
 /**
- * Deterministic zero-dependency stack-based XML parser (anti-XXE, 1 MiB cap, depth & element caps, BOM support).
+ * Deterministic zero-dependency stack-based XML parser (anti-XXE, 1 MiB cap, depth & element caps, BOM support, XML 1.0 + NS resolution).
  */
 export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
   if (typeof rawXml !== 'string') {
@@ -93,6 +125,13 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     throw new Error(`Forbidden XML 1.0 control character in ${fileLabel}`);
   }
   const stack = [];
+  const nsStack = [
+    Object.assign(Object.create(null), {
+      '': '',
+      xml: 'http://www.w3.org/XML/1998/namespace',
+      xmlns: 'http://www.w3.org/2000/xmlns/',
+    }),
+  ];
   let root = null;
   let elementCount = 0;
   let i = 0;
@@ -102,6 +141,9 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     const lt = xml.indexOf('<', i);
     if (lt === -1) {
       const tail = xml.slice(i);
+      if (tail.includes(']]>')) {
+        throw new Error(`Forbidden ']]>' sequence in XML text in ${fileLabel}`);
+      }
       if (stack.length > 0) {
         stack[stack.length - 1].text += unescapeXml(tail, fileLabel);
       } else if (tail.trim().length > 0) {
@@ -111,6 +153,9 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     }
     if (lt > i) {
       const txt = xml.slice(i, lt);
+      if (txt.includes(']]>')) {
+        throw new Error(`Forbidden ']]>' sequence in XML text in ${fileLabel}`);
+      }
       if (stack.length > 0) {
         stack[stack.length - 1].text += unescapeXml(txt, fileLabel);
       } else if (txt.trim().length > 0) {
@@ -121,6 +166,10 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     if (xml.startsWith('<!--', lt)) {
       const end = xml.indexOf('-->', lt + 4);
       if (end === -1) throw new Error(`Unterminated XML comment in ${fileLabel}`);
+      const commentBody = xml.slice(lt + 4, end);
+      if (commentBody.includes('--') || commentBody.endsWith('-')) {
+        throw new Error(`Invalid '--' inside XML comment in ${fileLabel}`);
+      }
       i = end + 3;
       continue;
     }
@@ -143,6 +192,17 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     if (xml.startsWith('<?', lt)) {
       const end = xml.indexOf('?>', lt + 2);
       if (end === -1) throw new Error(`Unterminated XML processing instruction in ${fileLabel}`);
+      const piBody = xml.slice(lt + 2, end);
+      const piTargetMatch = /^([A-Za-z_][\w.-]*)/.exec(piBody);
+      if (!piTargetMatch) {
+        throw new Error(`Malformed XML processing instruction in ${fileLabel}`);
+      }
+      const piTarget = piTargetMatch[1];
+      if (piTarget.toLowerCase() === 'xml') {
+        if (lt !== 0 || piTarget !== 'xml') {
+          throw new Error(`Misplaced or invalid XML declaration '<?${piTarget}...' in ${fileLabel}`);
+        }
+      }
       i = end + 2;
       continue;
     }
@@ -166,15 +226,26 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     }
     if (gt === -1) throw new Error(`Unterminated XML tag in ${fileLabel}`);
 
-    const rawTag = xml.slice(lt + 1, gt).trim();
+    const rawTagUntrimmed = xml.slice(lt + 1, gt);
+    if (/^\s/.test(rawTagUntrimmed)) {
+      throw new Error(`Invalid whitespace after '<' in ${fileLabel}`);
+    }
+    const rawTag = rawTagUntrimmed.trimEnd();
     i = gt + 1;
 
     if (rawTag.startsWith('/')) {
-      const closeName = rawTag.slice(1).trim();
+      if (/^\/\s/.test(rawTag)) {
+        throw new Error(`Invalid whitespace after '</' in ${fileLabel}`);
+      }
+      const closeName = rawTag.slice(1);
+      if (!XML_QNAME_RE.test(closeName)) {
+        throw new Error(`Invalid XML closing tag name '</${closeName}>' in ${fileLabel}`);
+      }
       if (stack.length === 0) {
         throw new Error(`Unexpected closing tag </${closeName}> in ${fileLabel}`);
       }
       const top = stack.pop();
+      nsStack.pop();
       if (top.name !== closeName) {
         throw new Error(`Mismatched closing tag </${closeName}> (expected </${top.name}>) in ${fileLabel}`);
       }
@@ -182,11 +253,14 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     }
 
     const selfClosing = rawTag.endsWith('/');
-    const header = selfClosing ? rawTag.slice(0, -1).trim() : rawTag;
+    if (selfClosing && /\/\s+$/.test(rawTagUntrimmed)) {
+      throw new Error(`Invalid whitespace inside self-closing tag '/>' in ${fileLabel}`);
+    }
+    const header = selfClosing ? rawTag.slice(0, -1).trimEnd() : rawTag;
     const spaceIdx = header.search(/\s/);
     const tagName = spaceIdx === -1 ? header : header.slice(0, spaceIdx);
     const attrStr = spaceIdx === -1 ? '' : header.slice(spaceIdx + 1);
-    if (!/^[A-Za-z_][\w:.-]*$/.test(tagName)) {
+    if (!XML_QNAME_RE.test(tagName)) {
       throw new Error(`Invalid XML tag name '${tagName}' in ${fileLabel}`);
     }
 
@@ -195,10 +269,37 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
       throw new Error(`XML element count exceeds ${MAX_XML_ELEMENTS} in ${fileLabel}`);
     }
 
+    const attrs = parseTagAttrs(attrStr, fileLabel);
+    const curNs = Object.assign(Object.create(null), nsStack[nsStack.length - 1]);
+    for (const k of Object.keys(attrs)) {
+      if (k === 'xmlns') {
+        curNs[''] = attrs[k];
+      } else if (k.startsWith('xmlns:')) {
+        const pfx = k.slice(6);
+        if (!pfx || pfx === 'xml' || pfx === 'xmlns') {
+          throw new Error(`Invalid namespace prefix declaration '${k}' in ${fileLabel}`);
+        }
+        curNs[pfx] = attrs[k];
+      }
+    }
+
+    const tagPrefix = prefixOf(tagName);
+    if (tagPrefix && !curNs[tagPrefix]) {
+      throw new Error(`Undeclared XML namespace prefix '${tagPrefix}' on <${tagName}> in ${fileLabel}`);
+    }
+    for (const k of Object.keys(attrs)) {
+      if (k === 'xmlns' || k.startsWith('xmlns:')) continue;
+      const attrPrefix = prefixOf(k);
+      if (attrPrefix && !curNs[attrPrefix]) {
+        throw new Error(`Undeclared XML namespace prefix '${attrPrefix}' on attribute '${k}' in ${fileLabel}`);
+      }
+    }
+
     const node = {
       name: tagName,
       localName: localNameOf(tagName),
-      attrs: parseTagAttrs(attrStr, fileLabel),
+      namespaceUri: tagPrefix ? curNs[tagPrefix] : curNs[''],
+      attrs,
       children: [],
       text: '',
     };
@@ -217,6 +318,7 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
         throw new Error(`XML nesting depth exceeds ${MAX_XML_DEPTH} in ${fileLabel}`);
       }
       stack.push(node);
+      nsStack.push(curNs);
     }
   }
 
@@ -229,8 +331,10 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
   return root;
 }
 
-function childText(node, childLocalName) {
-  const ch = node.children.find((c) => c.localName === childLocalName);
+function childText(node, childLocalName, requiredNs = null) {
+  const ch = node.children.find(
+    (c) => c.localName === childLocalName && (requiredNs === null || c.namespaceUri === requiredNs),
+  );
   return ch ? ch.text.trim() : '';
 }
 
@@ -245,6 +349,7 @@ export function splitFeelList(expr) {
   let escaped = false;
   let parenDepth = 0;
   let bracketDepth = 0;
+  let sawComma = false;
 
   for (let i = 0; i < expr.length; i += 1) {
     const ch = expr[i];
@@ -289,8 +394,13 @@ export function splitFeelList(expr) {
       bracketDepth -= 1;
       current += ch;
     } else if (parenDepth === 0 && bracketDepth === 0 && ch === ',') {
-      items.push(current.trim());
+      const trimmedItem = current.trim();
+      if (trimmedItem.length === 0) {
+        throw new Error(`Empty item in FEEL list expression: ${expr}`);
+      }
+      items.push(trimmedItem);
       current = '';
+      sawComma = true;
     } else {
       current += ch;
     }
@@ -298,8 +408,12 @@ export function splitFeelList(expr) {
   if (inString || parenDepth !== 0 || bracketDepth !== 0) {
     throw new Error(`Malformed FEEL list expression: ${expr}`);
   }
-  if (current.trim().length > 0) {
-    items.push(current.trim());
+  const finalItem = current.trim();
+  if (sawComma && finalItem.length === 0) {
+    throw new Error(`Trailing comma / empty item in FEEL list expression: ${expr}`);
+  }
+  if (finalItem.length > 0) {
+    items.push(finalItem);
   }
   return items;
 }
@@ -340,7 +454,11 @@ export function parseFeelLiteral(raw, depth = 0) {
     return decodeFeelString(trimmed);
   }
   if (/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
-    return Number(trimmed);
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) {
+      throw new Error(`Numeric overflow in FEEL literal: '${trimmed}'`);
+    }
+    return num;
   }
   if (trimmed.startsWith('[') && trimmed.endsWith(']') && !ISO_INTERVAL_FULL_RE.test(trimmed)) {
     const inner = trimmed.slice(1, -1).trim();
@@ -356,16 +474,19 @@ function feelTypeOf(v) {
   return typeof v;
 }
 
-function feelDeepEqual(a, b) {
+function feelDeepEqual(a, b, depth = 0) {
+  if (depth > MAX_FEEL_DEPTH) {
+    throw new Error(`FEEL_MAX_DEPTH_EXCEEDED: feelDeepEqual nesting exceeds ${MAX_FEEL_DEPTH}`);
+  }
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((v, idx) => feelDeepEqual(v, b[idx]));
+    return a.length === b.length && a.every((v, idx) => feelDeepEqual(v, b[idx], depth + 1));
   }
   if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
     const keysA = Object.keys(a);
     const keysB = Object.keys(b);
     if (keysA.length !== keysB.length) return false;
-    return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && feelDeepEqual(a[k], b[k]));
+    return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && feelDeepEqual(a[k], b[k], depth + 1));
   }
   return false;
 }
@@ -417,7 +538,9 @@ function evalSingleFeelAtom(testExpr, value, depth = 0) {
     throw new Error(`FEEL_MAX_DEPTH_EXCEEDED: FEEL unary test nesting exceeds ${MAX_FEEL_DEPTH}`);
   }
   const t = testExpr.trim();
-  if (t === '-' || t === '') return true;
+  if (t === '-' || t === '') {
+    throw new Error(`Invalid FEEL unary test atom '${t}': wildcard '-' is only permitted as the sole top-level cell expression`);
+  }
 
   // Per OMG DMN 1.5 §10.3.1.2 rule 15, not(...) is only permitted at top-level unary tests
   if (extractTopLevelNot(t) !== null) {
@@ -543,21 +666,21 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
   if (root.localName !== 'definitions') {
     throw new Error(`Expected <definitions> root in ${fileLabel}, got <${root.name}>`);
   }
-  const rootPrefix = root.name.includes(':') ? root.name.slice(0, root.name.indexOf(':')) : '';
-  const rootNs = rootPrefix ? root.attrs[`xmlns:${rootPrefix}`] : root.attrs.xmlns;
+  const rootNs = root.namespaceUri;
   if (!ALLOWED_DMN_NAMESPACES.has(rootNs)) {
     throw new Error(`Invalid or missing OMG DMN 1.5 namespace '${rootNs ?? ''}' in ${fileLabel}`);
   }
+  const isDmn = (node, localName) => node.localName === localName && node.namespaceUri === rootNs;
 
-  // Collect itemDefinitions for enum domain resolution
+  // Collect itemDefinitions for enum domain resolution (DMN namespace only)
   const itemDefs = new Map();
   for (const ch of root.children) {
-    if (ch.localName !== 'itemDefinition') continue;
+    if (!isDmn(ch, 'itemDefinition')) continue;
     const name = ch.attrs.name;
     if (!name) continue;
-    const typeRefNode = ch.children.find((c) => c.localName === 'typeRef');
-    const avNode = ch.children.find((c) => c.localName === 'allowedValues');
-    const allowedValuesExpr = avNode ? childText(avNode, 'text') : null;
+    const typeRefNode = ch.children.find((c) => isDmn(c, 'typeRef'));
+    const avNode = ch.children.find((c) => isDmn(c, 'allowedValues'));
+    const allowedValuesExpr = avNode ? childText(avNode, 'text', rootNs) : null;
     const allowedValues = allowedValuesExpr
       ? splitFeelList(allowedValuesExpr).map((item) =>
           ISO_INTERVAL_FULL_RE.test(item) || FEEL_CMP_RE.test(item) || extractTopLevelNot(item) !== null
@@ -572,29 +695,54 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
     });
   }
 
+  const resolveItemDef = (typeRef) => {
+    const visited = new Set();
+    let curName = typeRef;
+    let baseType = typeRef;
+    let allowedValues = null;
+    let allowedValuesExpr = null;
+    while (curName && itemDefs.has(curName) && !visited.has(curName)) {
+      visited.add(curName);
+      const def = itemDefs.get(curName);
+      if (allowedValues === null && def.allowedValues !== null) {
+        allowedValues = def.allowedValues;
+        allowedValuesExpr = def.allowedValuesExpr;
+      }
+      if (!def.baseType) break;
+      baseType = def.baseType;
+      curName = def.baseType;
+    }
+    return { baseType, allowedValues, allowedValuesExpr };
+  };
+
+  const UNSUPPORTED_BOXED_TAGS = new Set(['context', 'invocation', 'relation', 'list', 'functionDefinition']);
   const decisions = new Map();
   for (const decNode of root.children) {
-    if (decNode.localName !== 'decision') continue;
+    if (!isDmn(decNode, 'decision')) continue;
     const decId = decNode.attrs.id || '';
-    const tbl = decNode.children.find((c) => c.localName === 'decisionTable');
+    const tbl = decNode.children.find((c) => isDmn(c, 'decisionTable'));
     if (!tbl) {
-      const litExpr = decNode.children.find((c) => c.localName === 'literalExpression');
+      const litExpr = decNode.children.find((c) => isDmn(c, 'literalExpression'));
       if (litExpr) {
         throw new Error(`DMN_UNSUPPORTED_LITERAL_EXPRESSION: decision '${decId || decNode.attrs.name || 'unknown'}' uses <literalExpression>, which is outside the supported S-FEEL decisionTable subset`);
+      }
+      const boxedExpr = decNode.children.find((c) => c.namespaceUri === rootNs && UNSUPPORTED_BOXED_TAGS.has(c.localName));
+      if (boxedExpr) {
+        throw new Error(`DMN_UNSUPPORTED_EXPRESSION: decision '${decId || decNode.attrs.name || 'unknown'}' uses <${boxedExpr.localName}>, which is outside the supported S-FEEL decisionTable subset`);
       }
       continue;
     }
     if (!decId) continue;
 
-    const varNode = decNode.children.find((c) => c.localName === 'variable');
+    const varNode = decNode.children.find((c) => isDmn(c, 'variable'));
     const decName = (decNode.attrs.name || decId).trim();
     const varName = (varNode?.attrs?.name || decName).trim();
 
     const requiredDecisions = [];
     for (const ir of decNode.children) {
-      if (ir.localName !== 'informationRequirement') continue;
+      if (!isDmn(ir, 'informationRequirement')) continue;
       for (const req of ir.children) {
-        if (req.localName === 'requiredDecision' && req.attrs.href) {
+        if (isDmn(req, 'requiredDecision') && req.attrs.href) {
           requiredDecisions.push(req.attrs.href.replace(/^#/, ''));
         }
       }
@@ -602,24 +750,27 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
 
     const hitPolicy = (tbl.attrs.hitPolicy ?? 'UNIQUE').trim().toUpperCase();
     const aggregation = tbl.attrs.aggregation ? tbl.attrs.aggregation.trim().toUpperCase() : null;
+    if (aggregation !== null && (hitPolicy !== 'COLLECT' || !VALID_DMN_AGGREGATIONS.has(aggregation))) {
+      throw new Error(`DMN_INVALID_AGGREGATION: aggregation '${aggregation}' is invalid for hitPolicy '${hitPolicy}' in '${decId}'`);
+    }
 
     const inputs = tbl.children
-      .filter((c) => c.localName === 'input')
+      .filter((c) => isDmn(c, 'input'))
       .map((inp) => {
-        const exprNode = inp.children.find((c) => c.localName === 'inputExpression');
-        const exprName = exprNode ? childText(exprNode, 'text') : (inp.attrs.label ?? inp.attrs.id ?? '');
+        const exprNode = inp.children.find((c) => isDmn(c, 'inputExpression'));
+        const exprName = exprNode ? childText(exprNode, 'text', rootNs) : (inp.attrs.label ?? inp.attrs.id ?? '');
         const declaredType = exprNode?.attrs?.typeRef ?? 'string';
-        const def = itemDefs.get(declaredType);
-        const baseType = def?.baseType ?? declaredType;
-        const ivNode = inp.children.find((c) => c.localName === 'inputValues');
-        const allowedValuesExpr = ivNode ? childText(ivNode, 'text') : (def?.allowedValuesExpr ?? null);
+        const resolved = resolveItemDef(declaredType);
+        const baseType = resolved.baseType ?? declaredType;
+        const ivNode = inp.children.find((c) => isDmn(c, 'inputValues'));
+        const allowedValuesExpr = ivNode ? childText(ivNode, 'text', rootNs) : (resolved.allowedValuesExpr ?? null);
         const allowedValues = ivNode
-          ? splitFeelList(childText(ivNode, 'text')).map((item) =>
+          ? splitFeelList(childText(ivNode, 'text', rootNs)).map((item) =>
               ISO_INTERVAL_FULL_RE.test(item) || FEEL_CMP_RE.test(item) || extractTopLevelNot(item) !== null
                 ? item
                 : parseFeelLiteral(item),
             )
-          : (def?.allowedValues ?? null);
+          : (resolved.allowedValues ?? null);
         return {
           id: inp.attrs.id ?? '',
           label: inp.attrs.label ?? '',
@@ -632,44 +783,46 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
 
     const FORBIDDEN_OUTPUT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
     const outputs = tbl.children
-      .filter((c) => c.localName === 'output')
+      .filter((c) => isDmn(c, 'output'))
       .map((out) => {
-        const ovNode = out.children.find((c) => c.localName === 'outputValues');
-        const defNode = out.children.find((c) => c.localName === 'defaultOutputEntry');
-        const rawOv = ovNode ? splitFeelList(childText(ovNode, 'text')) : null;
+        const ovNode = out.children.find((c) => isDmn(c, 'outputValues'));
+        const defNode = out.children.find((c) => isDmn(c, 'defaultOutputEntry'));
+        const rawOv = ovNode ? splitFeelList(childText(ovNode, 'text', rootNs)) : null;
         const outName = out.attrs.name ?? out.attrs.label ?? out.attrs.id ?? '';
         if (FORBIDDEN_OUTPUT_KEYS.has(outName)) {
           throw new Error(`DMN_FORBIDDEN_OUTPUT_NAME: forbidden output name '${outName}'`);
         }
         const outTypeRef = out.attrs.typeRef ?? 'string';
-        const outDef = itemDefs.get(outTypeRef);
+        const outDef = resolveItemDef(outTypeRef);
+        const inheritedOvRaw = !rawOv && outDef.allowedValuesExpr ? splitFeelList(outDef.allowedValuesExpr) : null;
+        const effectiveOvRaw = rawOv ?? inheritedOvRaw;
         const resolvedOutputValues = rawOv
           ? rawOv.map((v) =>
               ISO_INTERVAL_FULL_RE.test(v) || FEEL_CMP_RE.test(v) || extractTopLevelNot(v) !== null
                 ? v
                 : parseFeelLiteral(v),
             )
-          : (outDef?.allowedValues ?? null);
+          : (outDef.allowedValues ?? null);
         return {
           id: out.attrs.id ?? '',
           name: outName,
-          typeRef: outDef?.baseType ?? outTypeRef,
+          typeRef: outDef.baseType ?? outTypeRef,
           outputValues: resolvedOutputValues,
-          outputValuesRaw: rawOv,
+          outputValuesRaw: effectiveOvRaw,
           hasDefault: Boolean(defNode),
-          defaultValue: defNode ? parseFeelLiteral(childText(defNode, 'text')) : undefined,
+          defaultValue: defNode ? parseFeelLiteral(childText(defNode, 'text', rootNs)) : undefined,
         };
       });
 
     const rules = tbl.children
-      .filter((c) => c.localName === 'rule')
+      .filter((c) => isDmn(c, 'rule'))
       .map((r) => {
         const inputEntries = r.children
-          .filter((c) => c.localName === 'inputEntry')
-          .map((ie) => childText(ie, 'text'));
+          .filter((c) => isDmn(c, 'inputEntry'))
+          .map((ie) => childText(ie, 'text', rootNs));
         const outputEntries = r.children
-          .filter((c) => c.localName === 'outputEntry')
-          .map((oe) => parseFeelLiteral(childText(oe, 'text')));
+          .filter((c) => isDmn(c, 'outputEntry'))
+          .map((oe) => parseFeelLiteral(childText(oe, 'text', rootNs)));
         const isCatchAll = inputEntries.length > 0 && inputEntries.every((e) => e === '-' || e === '');
         return {
           id: r.attrs.id ?? '',
