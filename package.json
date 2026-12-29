@@ -10,7 +10,9 @@
   },
   "scripts": {
     "validate": "node tools/validate-models.mjs --json",
+    "generate-log": "node automation/generate-synthetic-log.mjs",
     "mine": "node automation/event-log-miner.mjs --in automation/sample-event-log.json --json",
+    "render-svg": "node automation/render-di-svg.mjs",
     "test": "node --test tests/governance.test.mjs",
     "ci": "npm run validate && npm run mine && npm test"
   },

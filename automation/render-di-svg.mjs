@@ -1,0 +1,623 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+// Deterministic 0-deps SVG Renderer for OMG BPMN 2.0.2 (<bpmndi:BPMNDiagram>)
+// and OMG DMN 1.5 (<dmndi:DMNDI>) using the accessible Okabe-Ito palette.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MAX_XML_BYTES = 1_048_576;
+
+export const OKABE_ITO = Object.freeze({
+  blue: '#0072B2',
+  skyBlue: '#56B4E9',
+  bluishGreen: '#009E73',
+  orange: '#E69F00',
+  vermilion: '#D55E00',
+  reddishPurple: '#CC79A7',
+  yellow: '#F0E442',
+  ink: '#0F172A',
+  mutedInk: '#334155',
+  border: '#475569',
+  canvasBg: '#FFFFFF',
+  poolBg: '#F8FAFC',
+  laneBg: '#FFFFFF',
+  subProcessBg: '#F1F5F9',
+  blueFill: '#EBF5FB',
+  skyFill: '#F0F9FF',
+  greenFill: '#ECFDF5',
+  orangeFill: '#FFFBEB',
+  vermilionFill: '#FFF5F0',
+});
+
+function escapeXml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function unescapeXml(str) {
+  return String(str ?? '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function parseAttrs(raw) {
+  const attrs = Object.create(null);
+  const re = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    attrs[m[1]] = unescapeXml(m[2]);
+  }
+  return attrs;
+}
+
+function guardXmlInput(rawXml, label = 'XML') {
+  if (typeof rawXml !== 'string') {
+    throw new TypeError(`${label} must be a string`);
+  }
+  if (Buffer.byteLength(rawXml, 'utf8') > MAX_XML_BYTES) {
+    throw new Error(`${label} exceeds ${MAX_XML_BYTES} byte cap`);
+  }
+  if (/<!DOCTYPE\b/i.test(rawXml) || /<!ENTITY\b/i.test(rawXml) || /<!NOTATION\b/i.test(rawXml)) {
+    throw new Error(`Forbidden XXE declaration in ${label}`);
+  }
+}
+
+function wrapLines(text, maxCharsPerLine, maxLines = 4) {
+  const cleaned = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const words = cleaned.split(' ');
+  const lines = [];
+  let current = '';
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length <= maxCharsPerLine || !current) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  if (lines.length > maxLines) {
+    const trimmed = lines.slice(0, maxLines);
+    const last = trimmed[maxLines - 1];
+    trimmed[maxLines - 1] = last.length > 3 ? `${last.slice(0, Math.max(1, maxCharsPerLine - 1))}…` : last;
+    return trimmed;
+  }
+  return lines;
+}
+
+function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, fontWeight = '500') {
+  if (lines.length === 0) return '';
+  const lineHeight = fontSize * 1.25;
+  const startY = cy - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.35;
+  const tspans = lines
+    .map((line, idx) => `<tspan x="${cx}" y="${(startY + idx * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`)
+    .join('');
+  return `<text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${tspans}</text>`;
+}
+
+function parseBounds(block) {
+  const m = /<(?:[A-Za-z0-9_-]+:)?Bounds\b([^>]*?)\/?>/.exec(block);
+  if (!m) return null;
+  const a = parseAttrs(m[1]);
+  return {
+    x: Number(a.x ?? 0),
+    y: Number(a.y ?? 0),
+    width: Number(a.width ?? 0),
+    height: Number(a.height ?? 0),
+  };
+}
+
+function parseWaypoints(block) {
+  const pts = [];
+  const re = /<(?:[A-Za-z0-9_-]+:)?waypoint\b([^>]*?)\/?>/g;
+  let m;
+  while ((m = re.exec(block)) !== null) {
+    const a = parseAttrs(m[1]);
+    pts.push({ x: Number(a.x ?? 0), y: Number(a.y ?? 0) });
+  }
+  return pts;
+}
+
+function extractTagBlocks(xml, localName) {
+  const re = new RegExp(
+    `<(?:[A-Za-z0-9_-]+:)?${localName}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${localName}>)`,
+    'g',
+  );
+  const out = [];
+  let m;
+  while ((m = re.exec(xml)) !== null) {
+    out.push({ attrs: parseAttrs(m[1] ?? ''), body: m[2] ?? '' });
+  }
+  return out;
+}
+
+/**
+ * Render an OMG BPMN 2.0.2 XML model with <bpmndi:BPMNDiagram> to deterministic SVG.
+ */
+export function renderBpmnToSvg(rawXml) {
+  guardXmlInput(rawXml, 'BPMN XML');
+  const xml = rawXml.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Index semantic BPMN elements by id
+  const elements = new Map();
+  const semanticTags = [
+    'collaboration',
+    'participant',
+    'lane',
+    'subProcess',
+    'startEvent',
+    'endEvent',
+    'intermediateCatchEvent',
+    'intermediateThrowEvent',
+    'boundaryEvent',
+    'exclusiveGateway',
+    'eventBasedGateway',
+    'parallelGateway',
+    'inclusiveGateway',
+    'sendTask',
+    'serviceTask',
+    'userTask',
+    'businessRuleTask',
+    'callActivity',
+    'task',
+    'sequenceFlow',
+    'messageFlow',
+    'association',
+  ];
+
+  for (const tag of semanticTags) {
+    for (const item of extractTagBlocks(xml, tag)) {
+      if (item.attrs.id) {
+        elements.set(item.attrs.id, { tag, attrs: item.attrs, body: item.body });
+      }
+    }
+  }
+
+  const shapes = [];
+  for (const sh of extractTagBlocks(xml, 'BPMNShape')) {
+    const bounds = parseBounds(sh.body);
+    if (!bounds) continue;
+    const labelMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(sh.body);
+    const labelBounds = labelMatch ? parseBounds(labelMatch[1]) : null;
+    shapes.push({
+      id: sh.attrs.id ?? '',
+      ref: sh.attrs.bpmnElement ?? '',
+      isHorizontal: sh.attrs.isHorizontal === 'true',
+      bounds,
+      labelBounds,
+    });
+  }
+
+  const edges = [];
+  for (const ed of extractTagBlocks(xml, 'BPMNEdge')) {
+    const waypoints = parseWaypoints(ed.body);
+    if (waypoints.length < 2) continue;
+    const labelMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(ed.body);
+    const labelBounds = labelMatch ? parseBounds(labelMatch[1]) : null;
+    edges.push({
+      id: ed.attrs.id ?? '',
+      ref: ed.attrs.bpmnElement ?? '',
+      waypoints,
+      labelBounds,
+    });
+  }
+
+  if (shapes.length === 0) {
+    throw new Error('BPMN XML contains no <bpmndi:BPMNShape> elements');
+  }
+
+  // Compute tight viewBox with margin
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const expand = (x, y, w = 0, h = 0) => {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x + w > maxX) maxX = x + w;
+    if (y + h > maxY) maxY = y + h;
+  };
+  for (const s of shapes) {
+    expand(s.bounds.x, s.bounds.y, s.bounds.width, s.bounds.height);
+    if (s.labelBounds) expand(s.labelBounds.x, s.labelBounds.y, s.labelBounds.width, s.labelBounds.height);
+  }
+  for (const e of edges) {
+    for (const p of e.waypoints) expand(p.x, p.y);
+    if (e.labelBounds) expand(e.labelBounds.x, e.labelBounds.y, e.labelBounds.width, e.labelBounds.height);
+  }
+
+  const pad = 28;
+  const vx = Math.floor(minX - pad);
+  const vy = Math.floor(minY - pad);
+  const vw = Math.ceil(maxX - minX + pad * 2);
+  const vh = Math.ceil(maxY - minY + pad * 2);
+
+  const titleEl = [...elements.values()].find((e) => e.tag === 'collaboration');
+  const titleText = titleEl?.attrs.name ?? 'OMG BPMN 2.0.2 Diagram';
+
+  const parts = [];
+  parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${escapeXml(titleText)}">`,
+  );
+  parts.push(`  <title>${escapeXml(titleText)}</title>`);
+  parts.push(`  <defs>`);
+  parts.push(`    <marker id="arrow-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
+  parts.push(`      <path d="M 0 1 L 10 5 L 0 9 z" fill="${OKABE_ITO.ink}"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`    <marker id="arrow-msg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
+  parts.push(`      <path d="M 0 1 L 10 5 L 0 9 z" fill="${OKABE_ITO.canvasBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.5"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`    <marker id="arrow-assoc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
+  parts.push(`      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${OKABE_ITO.vermilion}" stroke-width="1.5"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`  </defs>`);
+  parts.push(`  <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${OKABE_ITO.canvasBg}"/>`);
+
+  // Render shapes in document z-order (pools -> lanes -> subprocesses -> tasks/gateways/events)
+  for (const s of shapes) {
+    const el = elements.get(s.ref) ?? { tag: 'task', attrs: { name: s.ref }, body: '' };
+    const { x, y, width: w, height: h } = s.bounds;
+    const name = el.attrs.name ?? '';
+
+    if (el.tag === 'participant') {
+      const isBlackBox = !el.attrs.processRef;
+      const fill = isBlackBox ? OKABE_ITO.skyFill : OKABE_ITO.poolBg;
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="participant">`);
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="${fill}" stroke="${OKABE_ITO.blue}" stroke-width="2"/>`);
+      if (isBlackBox) {
+        parts.push(`    ${renderCenteredText(wrapLines(name, 54, 2), x + w / 2, y + h / 2, 13, OKABE_ITO.ink, '600')}`);
+      } else {
+        parts.push(`    <rect x="${x}" y="${y}" width="30" height="${h}" fill="${OKABE_ITO.blue}" opacity="0.14"/>`);
+        parts.push(`    <line x1="${x + 30}" y1="${y}" x2="${x + 30}" y2="${y + h}" stroke="${OKABE_ITO.blue}" stroke-width="1.5"/>`);
+        const cx = x + 15;
+        const cy = y + h / 2;
+        parts.push(
+          `    <text x="${cx}" y="${cy}" transform="rotate(-90 ${cx} ${cy})" text-anchor="middle" dominant-baseline="central" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="${OKABE_ITO.ink}">${escapeXml(name)}</text>`,
+        );
+      }
+      parts.push(`  </g>`);
+    } else if (el.tag === 'lane') {
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="lane">`);
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${OKABE_ITO.laneBg}" fill-opacity="0.7" stroke="${OKABE_ITO.border}" stroke-width="1" stroke-dasharray="4 2"/>`);
+      parts.push(`    <text x="${x + 12}" y="${y + 18}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="${OKABE_ITO.mutedInk}">${escapeXml(name)}</text>`);
+      parts.push(`  </g>`);
+    } else if (el.tag === 'subProcess') {
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="subProcess">`);
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${OKABE_ITO.subProcessBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.8" stroke-dasharray="6 3"/>`);
+      parts.push(`    <text x="${x + 14}" y="${y + 20}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700" fill="${OKABE_ITO.blue}">${escapeXml(name)}</text>`);
+      parts.push(`  </g>`);
+    } else if (el.tag.endsWith('Gateway')) {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      const pts = `${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}`;
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="${escapeXml(el.tag)}">`);
+      parts.push(`    <polygon points="${pts}" fill="${OKABE_ITO.orangeFill}" stroke="${OKABE_ITO.orange}" stroke-width="2"/>`);
+      if (el.tag === 'exclusiveGateway') {
+        parts.push(`    <path d="M ${cx - 8} ${cy - 8} L ${cx + 8} ${cy + 8} M ${cx + 8} ${cy - 8} L ${cx - 8} ${cy + 8}" stroke="${OKABE_ITO.ink}" stroke-width="2.2" stroke-linecap="round"/>`);
+      } else if (el.tag === 'eventBasedGateway') {
+        parts.push(`    <circle cx="${cx}" cy="${cy}" r="11" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.5"/>`);
+        parts.push(`    <circle cx="${cx}" cy="${cy}" r="8" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.2"/>`);
+      }
+      if (name) {
+        const lx = s.labelBounds ? s.labelBounds.x + s.labelBounds.width / 2 : cx;
+        const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 16;
+        parts.push(`    ${renderCenteredText(wrapLines(name, 20, 3), lx, ly, 10, OKABE_ITO.ink, '500')}`);
+      }
+      parts.push(`  </g>`);
+    } else if (el.tag.endsWith('Event')) {
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+      const r = Math.min(w, h) / 2;
+      let stroke = OKABE_ITO.bluishGreen;
+      let fill = OKABE_ITO.greenFill;
+      let strokeWidth = 2;
+      let dash = '';
+      let doubleRing = false;
+
+      if (el.tag === 'endEvent') {
+        stroke = OKABE_ITO.vermilion;
+        fill = OKABE_ITO.vermilionFill;
+        strokeWidth = 3.2;
+      } else if (el.tag === 'intermediateCatchEvent' || el.tag === 'intermediateThrowEvent') {
+        stroke = OKABE_ITO.orange;
+        fill = OKABE_ITO.orangeFill;
+        doubleRing = true;
+      } else if (el.tag === 'boundaryEvent') {
+        const isNonInterrupting = el.attrs.cancelActivity === 'false';
+        stroke = isNonInterrupting ? OKABE_ITO.orange : OKABE_ITO.vermilion;
+        fill = isNonInterrupting ? OKABE_ITO.orangeFill : OKABE_ITO.vermilionFill;
+        dash = isNonInterrupting ? ' stroke-dasharray="4 2"' : '';
+        doubleRing = true;
+      }
+
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="${escapeXml(el.tag)}">`);
+      parts.push(`    <circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"${dash}/>`);
+      if (doubleRing) {
+        parts.push(`    <circle cx="${cx}" cy="${cy}" r="${Math.max(4, r - 3.5)}" fill="none" stroke="${stroke}" stroke-width="1.3"${dash}/>`);
+      }
+      if (name) {
+        const lx = s.labelBounds ? s.labelBounds.x + s.labelBounds.width / 2 : cx;
+        const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 15;
+        parts.push(`    ${renderCenteredText(wrapLines(name, 18, 3), lx, ly, 9.5, OKABE_ITO.ink, '500')}`);
+      }
+      parts.push(`  </g>`);
+    } else {
+      // Tasks & Call Activities
+      let stroke = OKABE_ITO.blue;
+      let fill = OKABE_ITO.blueFill;
+      let strokeWidth = 1.8;
+      let badge = '';
+
+      if (el.tag === 'businessRuleTask') {
+        stroke = OKABE_ITO.blue;
+        fill = OKABE_ITO.skyFill;
+        badge = 'DMN';
+      } else if (el.tag === 'sendTask') {
+        stroke = OKABE_ITO.blue;
+        fill = OKABE_ITO.blueFill;
+        badge = 'MSG';
+      } else if (el.tag === 'serviceTask') {
+        stroke = el.attrs.isForCompensation === 'true' ? OKABE_ITO.vermilion : OKABE_ITO.bluishGreen;
+        fill = el.attrs.isForCompensation === 'true' ? OKABE_ITO.vermilionFill : OKABE_ITO.greenFill;
+        badge = el.attrs.isForCompensation === 'true' ? 'COMP' : 'SVC';
+      } else if (el.tag === 'userTask') {
+        stroke = OKABE_ITO.bluishGreen;
+        fill = OKABE_ITO.greenFill;
+        badge = 'USR';
+      } else if (el.tag === 'callActivity') {
+        stroke = OKABE_ITO.vermilion;
+        fill = OKABE_ITO.vermilionFill;
+        strokeWidth = 3.2;
+        badge = 'CALL';
+      }
+
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="${escapeXml(el.tag)}">`);
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}"/>`);
+      if (badge) {
+        parts.push(`    <text x="${x + 8}" y="${y + 14}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="${stroke}">${badge}</text>`);
+      }
+      const maxChars = Math.max(12, Math.floor((w - 16) / 6.2));
+      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 4), x + w / 2, y + h / 2 + 4, 10.5, OKABE_ITO.ink, '500')}`);
+      parts.push(`  </g>`);
+    }
+  }
+
+  // Render edges
+  for (const e of edges) {
+    const el = elements.get(e.ref) ?? { tag: 'sequenceFlow', attrs: {} };
+    const ptsAttr = e.waypoints.map((p) => `${p.x},${p.y}`).join(' ');
+    let stroke = OKABE_ITO.ink;
+    let dash = '';
+    let marker = 'url(#arrow-seq)';
+
+    if (el.tag === 'messageFlow') {
+      stroke = OKABE_ITO.blue;
+      dash = ' stroke-dasharray="6 4"';
+      marker = 'url(#arrow-msg)';
+    } else if (el.tag === 'association') {
+      stroke = OKABE_ITO.vermilion;
+      dash = ' stroke-dasharray="3 3"';
+      marker = 'url(#arrow-assoc)';
+    }
+
+    parts.push(`  <g data-element-id="${escapeXml(e.ref)}" data-type="${escapeXml(el.tag)}">`);
+    parts.push(`    <polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash} marker-end="${marker}"/>`);
+    if (el.attrs.name && e.labelBounds) {
+      const lx = e.labelBounds.x + e.labelBounds.width / 2;
+      const ly = e.labelBounds.y + e.labelBounds.height / 2;
+      parts.push(`    ${renderCenteredText(wrapLines(el.attrs.name, 26, 2), lx, ly, 9.5, OKABE_ITO.mutedInk, '500')}`);
+    }
+    parts.push(`  </g>`);
+  }
+
+  parts.push(`</svg>`);
+  return `${parts.join('\n')}\n`;
+}
+
+/**
+ * Render an OMG DMN 1.5 XML model with <dmndi:DMNDI> to deterministic SVG.
+ */
+export function renderDmnToSvg(rawXml) {
+  guardXmlInput(rawXml, 'DMN XML');
+  const xml = rawXml.replace(/<!--[\s\S]*?-->/g, '');
+
+  const elements = new Map();
+  for (const tag of ['decision', 'inputData', 'knowledgeSource', 'businessKnowledgeModel', 'informationRequirement', 'authorityRequirement']) {
+    for (const item of extractTagBlocks(xml, tag)) {
+      if (item.attrs.id) {
+        elements.set(item.attrs.id, { tag, attrs: item.attrs });
+      }
+    }
+  }
+
+  const shapes = [];
+  for (const sh of extractTagBlocks(xml, 'DMNShape')) {
+    const bounds = parseBounds(sh.body);
+    if (!bounds) continue;
+    shapes.push({
+      id: sh.attrs.id ?? '',
+      ref: sh.attrs.dmnElementRef ?? '',
+      bounds,
+    });
+  }
+
+  const edges = [];
+  for (const ed of extractTagBlocks(xml, 'DMNEdge')) {
+    const waypoints = parseWaypoints(ed.body);
+    if (waypoints.length < 2) continue;
+    edges.push({
+      id: ed.attrs.id ?? '',
+      ref: ed.attrs.dmnElementRef ?? '',
+      waypoints,
+    });
+  }
+
+  if (shapes.length === 0) {
+    throw new Error('DMN XML contains no <dmndi:DMNShape> elements');
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const s of shapes) {
+    minX = Math.min(minX, s.bounds.x);
+    minY = Math.min(minY, s.bounds.y);
+    maxX = Math.max(maxX, s.bounds.x + s.bounds.width);
+    maxY = Math.max(maxY, s.bounds.y + s.bounds.height);
+  }
+  for (const e of edges) {
+    for (const p of e.waypoints) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
+  }
+
+  const pad = 36;
+  const vx = Math.floor(minX - pad);
+  const vy = Math.floor(minY - pad);
+  const vw = Math.ceil(maxX - minX + pad * 2);
+  const vh = Math.ceil(maxY - minY + pad * 2);
+
+  const diagMatch = /<(?:[A-Za-z0-9_-]+:)?DMNDiagram\b([^>]*?)>/.exec(xml);
+  const diagAttrs = diagMatch ? parseAttrs(diagMatch[1]) : {};
+  const titleText = diagAttrs.name ?? 'OMG DMN 1.5 DRD Diagram';
+
+  const parts = [];
+  parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${escapeXml(titleText)}">`,
+  );
+  parts.push(`  <title>${escapeXml(titleText)}</title>`);
+  parts.push(`  <defs>`);
+  parts.push(`    <marker id="dmn-info-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
+  parts.push(`      <path d="M 0 1 L 10 5 L 0 9 z" fill="${OKABE_ITO.ink}"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`    <marker id="dmn-auth-dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">`);
+  parts.push(`      <circle cx="5" cy="5" r="3.5" fill="${OKABE_ITO.orange}"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`  </defs>`);
+  parts.push(`  <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${OKABE_ITO.canvasBg}"/>`);
+
+  // Render DRD edges first so shapes sit cleanly on top
+  for (const e of edges) {
+    const el = elements.get(e.ref) ?? { tag: 'informationRequirement' };
+    const ptsAttr = e.waypoints.map((p) => `${p.x},${p.y}`).join(' ');
+    const isAuth = el.tag === 'authorityRequirement';
+    const stroke = isAuth ? OKABE_ITO.orange : OKABE_ITO.ink;
+    const dash = isAuth ? ' stroke-dasharray="5 4"' : '';
+    const marker = isAuth ? 'url(#dmn-auth-dot)' : 'url(#dmn-info-arrow)';
+    parts.push(`  <g data-element-id="${escapeXml(e.ref)}" data-type="${escapeXml(el.tag)}">`);
+    parts.push(`    <polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="1.8"${dash} marker-end="${marker}"/>`);
+    parts.push(`  </g>`);
+  }
+
+  // Render DRD shapes
+  for (const s of shapes) {
+    const el = elements.get(s.ref) ?? { tag: 'decision', attrs: { name: s.ref } };
+    const { x, y, width: w, height: h } = s.bounds;
+    const name = el.attrs.name ?? s.ref;
+    const maxChars = Math.max(14, Math.floor((w - 20) / 6.5));
+
+    parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="${escapeXml(el.tag)}">`);
+    if (el.tag === 'decision') {
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" fill="${OKABE_ITO.blueFill}" stroke="${OKABE_ITO.blue}" stroke-width="2.2"/>`);
+      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 3), x + w / 2, y + h / 2, 12, OKABE_ITO.ink, '700')}`);
+    } else if (el.tag === 'inputData') {
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.round(h / 2)}" fill="${OKABE_ITO.greenFill}" stroke="${OKABE_ITO.bluishGreen}" stroke-width="2"/>`);
+      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 2), x + w / 2, y + h / 2, 11, OKABE_ITO.ink, '600')}`);
+    } else if (el.tag === 'knowledgeSource') {
+      const waveY = y + h - 8;
+      const d = `M ${x} ${y} H ${x + w} V ${waveY} Q ${x + (w * 3) / 4} ${y + h + 6} ${x + w / 2} ${waveY} T ${x} ${waveY} Z`;
+      parts.push(`    <path d="${d}" fill="${OKABE_ITO.orangeFill}" stroke="${OKABE_ITO.orange}" stroke-width="2"/>`);
+      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 3), x + w / 2, y + (h - 6) / 2, 10.5, OKABE_ITO.ink, '600')}`);
+    } else {
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${OKABE_ITO.skyFill}" stroke="${OKABE_ITO.skyBlue}" stroke-width="2"/>`);
+      parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 3), x + w / 2, y + h / 2, 11, OKABE_ITO.ink, '600')}`);
+    }
+    parts.push(`  </g>`);
+  }
+
+  parts.push(`</svg>`);
+  return `${parts.join('\n')}\n`;
+}
+
+/**
+ * Load and render a single .bpmn or .dmn file with anti-symlink (lstatSync) guard.
+ */
+export function renderModelFileToSvg(filePath) {
+  const stat = fs.lstatSync(filePath);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Symlink rejected for model file: ${filePath}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Model path is not a regular file: ${filePath}`);
+  }
+  if (stat.size > MAX_XML_BYTES) {
+    throw new Error(`Model file exceeds ${MAX_XML_BYTES} byte cap: ${filePath}`);
+  }
+  const rawXml = fs.readFileSync(filePath, 'utf8');
+  if (filePath.endsWith('.bpmn')) {
+    return renderBpmnToSvg(rawXml);
+  }
+  if (filePath.endsWith('.dmn')) {
+    return renderDmnToSvg(rawXml);
+  }
+  throw new Error(`Unsupported model extension: ${filePath}`);
+}
+
+/**
+ * Render all canonical BPMN and DMN models into outDir (default: docs/diagrams).
+ */
+export function renderAllModels({
+  bpmnDir = path.join(REPO_ROOT, 'models', 'bpmn'),
+  dmnDir = path.join(REPO_ROOT, 'models', 'dmn'),
+  outDir = path.join(REPO_ROOT, 'docs', 'diagrams'),
+} = {}) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const generated = [];
+
+  const inputs = [
+    ...fs.readdirSync(bpmnDir).filter((f) => f.endsWith('.bpmn')).sort().map((f) => path.join(bpmnDir, f)),
+    ...fs.readdirSync(dmnDir).filter((f) => f.endsWith('.dmn')).sort().map((f) => path.join(dmnDir, f)),
+  ];
+
+  for (const srcPath of inputs) {
+    const svg = renderModelFileToSvg(srcPath);
+    const baseName = path.basename(srcPath).replace(/\.(bpmn|dmn)$/, '.svg');
+    const outPath = path.join(outDir, baseName);
+    fs.writeFileSync(outPath, svg, 'utf8');
+    generated.push({ source: srcPath, output: outPath, bytes: Buffer.byteLength(svg, 'utf8') });
+  }
+
+  return generated;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  try {
+    const generated = renderAllModels();
+    for (const item of generated) {
+      console.log(`[OK] Rendered ${path.relative(REPO_ROOT, item.output)} (${item.bytes} bytes)`);
+    }
+    process.exit(0);
+  } catch (err) {
+    console.error(JSON.stringify({ status: 'ERROR', error: err.message }));
+    process.exit(2);
+  }
+}

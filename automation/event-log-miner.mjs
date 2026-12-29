@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Offline Process Mining CLI & Library (Zero-Dep Node.js ESM)
-// Derives CHG-01 conformance dynamically from the canonical BPMN 2.0.2 XML graph.
+// Derives CHG-01 and INC-01 conformance dynamically from canonical BPMN 2.0.2 XML graphs,
+// computes Waiting vs. Service vs. Lead Time decomposition, DFG bottlenecks, SLA breaches,
+// and CHG <-> INC correlation via linked_change_id.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +11,13 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CHG01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn');
+const DEFAULT_INC01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'INC-01-incident-triage-escalation.bpmn');
 const MAX_XML_BYTES = 1_048_576;
+
+export const SLA_THRESHOLDS_MS = Object.freeze({
+  'CHG-01': 24 * 60 * 60 * 1000, // 24h lead time SLA
+  'INC-01': 30 * 60 * 1000,      // 30m response/containment SLA
+});
 
 export const CHG01_MILESTONE_NODE_MAP = Object.freeze({
   REQUEST_SUBMITTED: ['Task_SubmitRFC_01'],
@@ -20,6 +28,27 @@ export const CHG01_MILESTONE_NODE_MAP = Object.freeze({
   COMPENSATED_AND_ESCALATED: ['Throw_CompRollback_01', 'Call_OpenIncident_01'],
   CLOSED: ['End_ChangeReleased_01', 'End_IncidentOpened_01', 'End_ChangeRejected_01', 'End_SlaEscalated_01'],
 });
+
+export const INC01_MILESTONE_NODE_MAP = Object.freeze({
+  ALERT_RECEIVED: ['Start_Alert_02', 'Start_EscalatedCall_02'],
+  SEVERITY_CLASSIFIED: ['Task_EvalDMN02_02'],
+  CONTAINED: ['Task_Sev1Containment_02'],
+  REMEDIATED: ['Sub_RootCauseFix_02'],
+  SLA_UPDATE_SENT: ['Task_SendSlaUpdate_02'],
+  MINOR_LOGGED: ['Task_LogMinorSev3_02'],
+  PIR_PUBLISHED: ['Task_PublishPIR_02'],
+  CLOSED: ['End_IncidentResolved_02', 'End_Sev3Closed_02', 'End_SlaUpdateSent_02'],
+});
+
+const INC01_RESPONSE_MILESTONES = new Set(['CONTAINED', 'REMEDIATED', 'MINOR_LOGGED']);
+
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function round4(n) {
+  return Math.round(n * 10000) / 10000;
+}
 
 function parseAttrs(raw) {
   const attrs = Object.create(null);
@@ -56,7 +85,8 @@ function extractTags(xml, tagName) {
 
 /**
  * Extract a directed milestone transition graph directly from a BPMN 2.0.2 XML collaboration.
- * Respects message-catch synchronization barriers (messageCatch events require their incoming messageFlow).
+ * Respects message-catch synchronization barriers (messageCatch events require their incoming messageFlow)
+ * and recognizes black-box participant triggers while excluding embedded subProcess internal startEvents.
  */
 export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILESTONE_NODE_MAP) {
   if (typeof rawXml !== 'string') {
@@ -77,11 +107,23 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     adjacency.get(src).add(tgt);
   };
 
-  // Identify message-catching intermediate events that act as collaboration barriers
+  // Identify black-box pools (participants without processRef)
+  const blackBoxPools = new Set();
+  for (const p of extractOpenTags(xml, 'participant')) {
+    if (p.attrs.id && !p.attrs.processRef) {
+      blackBoxPools.add(p.attrs.id);
+    }
+  }
+
+  // Identify message-catching events; messages from black-box pools are external entry triggers
   const messageCatchTargets = new Set();
+  const blackBoxTriggeredStarts = new Set();
   for (const mf of extractOpenTags(xml, 'messageFlow')) {
     if (mf.attrs.targetRef) {
       messageCatchTargets.add(mf.attrs.targetRef);
+      if (blackBoxPools.has(mf.attrs.sourceRef)) {
+        blackBoxTriggeredStarts.add(mf.attrs.targetRef);
+      }
     }
     addEdge(mf.attrs.sourceRef, mf.attrs.targetRef);
   }
@@ -106,14 +148,20 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     }
   }
 
-  // Identify process startEvents (non-message-start root triggers) and endEvents
+  // Strip embedded subProcesses when discovering top-level process startEvents
+  const xmlWithoutSubProcesses = xml.replace(
+    /<(?:[A-Za-z0-9_-]+:)?subProcess\b[^>]*>[\s\S]*?<\/(?:[A-Za-z0-9_-]+:)?subProcess>/g,
+    '',
+  );
+
   const startNodeIds = [];
-  for (const se of extractTags(xml, 'startEvent')) {
-    if (se.attrs.id && !messageCatchTargets.has(se.attrs.id)) {
+  for (const se of extractTags(xmlWithoutSubProcesses, 'startEvent')) {
+    if (!se.attrs.id) continue;
+    if (!messageCatchTargets.has(se.attrs.id) || blackBoxTriggeredStarts.has(se.attrs.id)) {
       startNodeIds.push(se.attrs.id);
     }
   }
-  const endNodeIds = new Set(extractOpenTags(xml, 'endEvent').map((e) => e.attrs.id).filter(Boolean));
+  const endNodeIds = new Set(extractOpenTags(xmlWithoutSubProcesses, 'endEvent').map((e) => e.attrs.id).filter(Boolean));
 
   // Reverse map: nodeId -> milestone name
   const nodeToMilestone = new Map();
@@ -145,7 +193,20 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     return found;
   };
 
-  const startMilestones = reachableNextMilestones(startNodeIds);
+  const startMilestones = new Set();
+  const startBfsSeeds = [];
+  for (const sid of startNodeIds) {
+    const directMs = nodeToMilestone.get(sid);
+    if (directMs) {
+      startMilestones.add(directMs);
+    } else {
+      startBfsSeeds.push(sid);
+    }
+  }
+  for (const ms of reachableNextMilestones(startBfsSeeds)) {
+    startMilestones.add(ms);
+  }
+
   const endMilestones = new Set();
   for (const [milestone, nodeIds] of Object.entries(milestoneNodeMap)) {
     if (nodeIds.some((id) => endNodeIds.has(id))) {
@@ -185,10 +246,11 @@ export function loadBpmnTransitionGraph(bpmnPath = DEFAULT_CHG01_BPMN, milestone
 
 /**
  * Check a single activity trace against a BPMN-derived milestone transition graph.
+ * Returns conformant flag, exact violations, and token/edge fitness in [0, 1].
  */
 export function checkTraceConformanceAgainstBpmn(trace, graph) {
   if (!Array.isArray(trace) || trace.length === 0) {
-    return { conformant: false, violations: ['empty_trace'] };
+    return { conformant: false, violations: ['empty_trace'], fitness: 0 };
   }
   const violations = [];
   if (!graph.startMilestones.has(trace[0])) {
@@ -206,9 +268,12 @@ export function checkTraceConformanceAgainstBpmn(trace, graph) {
   if (!graph.endMilestones.has(last)) {
     violations.push(`invalid_end:${last}`);
   }
+  const totalChecks = trace.length + 1;
+  const fitness = round4(Math.max(0, 1 - violations.length / totalChecks));
   return {
     conformant: violations.length === 0,
     violations,
+    fitness,
   };
 }
 
@@ -216,19 +281,77 @@ function percentile(sortedValues, p) {
   if (sortedValues.length === 0) return null;
   const idx = Math.ceil((p / 100) * sortedValues.length) - 1;
   const clamped = Math.max(0, Math.min(sortedValues.length - 1, idx));
-  return Math.round(sortedValues[clamped] * 100) / 100;
+  return round2(sortedValues[clamped]);
+}
+
+function computeStats(values) {
+  if (values.length === 0) {
+    return { count: 0, avg: null, p50: null, p95: null };
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  return {
+    count: sorted.length,
+    avg: round2(sum / sorted.length),
+    p50: percentile(sorted, 50),
+    p95: percentile(sorted, 95),
+  };
 }
 
 /**
- * Compute process mining KPIs from an array of event objects, deriving CHG-01 conformance
- * dynamically from the canonical BPMN 2.0.2 XML graph.
+ * Parse and validate event timestamps fail-closed.
+ * Supports dual-timestamp { start_ts, complete_ts } and legacy single { timestamp }.
+ * Rejects missing, malformed, or inverted (complete_ts < start_ts) timestamps.
+ */
+function parseEventTimestamps(ev) {
+  const hasStart = ev.start_ts !== undefined && ev.start_ts !== null;
+  const hasComplete = ev.complete_ts !== undefined && ev.complete_ts !== null;
+
+  if (hasStart || hasComplete) {
+    if (typeof ev.start_ts !== 'string' || typeof ev.complete_ts !== 'string') {
+      throw new Error(`Invalid dual timestamp: both start_ts and complete_ts strings are required (case=${ev.case_id}, activity=${ev.activity})`);
+    }
+    const startMs = Date.parse(ev.start_ts);
+    const completeMs = Date.parse(ev.complete_ts);
+    if (!Number.isFinite(startMs) || !Number.isFinite(completeMs)) {
+      throw new Error(`Unparseable dual timestamp (case=${ev.case_id}, activity=${ev.activity})`);
+    }
+    if (completeMs < startMs) {
+      throw new Error(`Inverted timestamp: complete_ts < start_ts (case=${ev.case_id}, activity=${ev.activity})`);
+    }
+    return { startMs, completeMs };
+  }
+
+  if (typeof ev.timestamp === 'string') {
+    const tsMs = Date.parse(ev.timestamp);
+    if (!Number.isFinite(tsMs)) {
+      throw new Error(`Unparseable legacy timestamp (case=${ev.case_id}, activity=${ev.activity})`);
+    }
+    return { startMs: tsMs, completeMs: tsMs };
+  }
+
+  throw new Error(`Missing event timestamps: expected start_ts/complete_ts (case=${ev.case_id}, activity=${ev.activity})`);
+}
+
+/**
+ * Compute full process mining KPIs from an array of event objects:
+ * - Dual-timestamp Waiting Time, Service Time, Lead Time decomposition (per case, per activity, per process)
+ * - Directly-Follows Graph (DFG) with frequency, avg_wait_ms, p95_wait_ms, and top bottlenecks
+ * - SLA breach detection (CHG-01 > 24h lead time; INC-01 > 30m response/containment)
+ * - Dynamic BPMN XML conformance checking (fitness + exact deviations) for both CHG-01 and INC-01
+ * - CHG <-> INC correlation via linked_change_id
  */
 export function mineEventLog(events, options = {}) {
   const processFilter = options.processId ?? null;
   const minCases = Number.isInteger(options.minCases) && options.minCases >= 1 ? options.minCases : 5;
+
   const chg01Graph = options.bpmnXml
-    ? extractBpmnTransitionGraph(options.bpmnXml)
-    : loadBpmnTransitionGraph(options.bpmnPath ?? DEFAULT_CHG01_BPMN);
+    ? extractBpmnTransitionGraph(options.bpmnXml, CHG01_MILESTONE_NODE_MAP)
+    : loadBpmnTransitionGraph(options.bpmnPath ?? DEFAULT_CHG01_BPMN, CHG01_MILESTONE_NODE_MAP);
+
+  const inc01Graph = options.incBpmnXml
+    ? extractBpmnTransitionGraph(options.incBpmnXml, INC01_MILESTONE_NODE_MAP)
+    : loadBpmnTransitionGraph(options.incBpmnPath ?? DEFAULT_INC01_BPMN, INC01_MILESTONE_NODE_MAP);
 
   if (!Array.isArray(events)) {
     throw new TypeError('events must be an array');
@@ -244,15 +367,27 @@ export function mineEventLog(events, options = {}) {
 
   for (const ev of filtered) {
     if (!ev.case_id || !ev.activity) continue;
+    const { startMs, completeMs } = parseEventTimestamps(ev);
     validEventsCount += 1;
+
     if (!casesMap.has(ev.case_id)) {
       casesMap.set(ev.case_id, {
         case_id: ev.case_id,
         process_id: ev.process_id ?? 'UNKNOWN',
+        linked_change_id: null,
         events: [],
       });
     }
-    casesMap.get(ev.case_id).events.push(ev);
+    const c = casesMap.get(ev.case_id);
+    if (typeof ev.linked_change_id === 'string' && ev.linked_change_id.length > 0) {
+      c.linked_change_id = ev.linked_change_id;
+    }
+    c.events.push({
+      ...ev,
+      resource: ev.resource ?? ev.actor_role ?? 'unknown',
+      _startMs: startMs,
+      _completeMs: completeMs,
+    });
     if (typeof ev.dmn_rule === 'string' && ev.dmn_rule.length > 0) {
       dmnCounts[ev.dmn_rule] = (dmnCounts[ev.dmn_rule] ?? 0) + 1;
     }
@@ -262,7 +397,7 @@ export function mineEventLog(events, options = {}) {
   if (casesCount < minCases) {
     return {
       tool: 'event-log-miner',
-      version: '2.0.0',
+      version: '3.0.0',
       status: 'SKIP',
       reason: 'insufficient_sample_size',
       conformance_source: 'bpmn_graph',
@@ -272,7 +407,36 @@ export function mineEventLog(events, options = {}) {
       events_count: validEventsCount,
       variants_count: 0,
       top_variants: [],
-      cycle_time_minutes: { p50: null, p90: null, valid_samples: 0 },
+      cycle_time_minutes: { avg: null, p50: null, p90: null, p95: null, valid_samples: 0 },
+      temporal_decomposition: {
+        overall: {
+          lead_time_ms: computeStats([]),
+          service_time_ms: computeStats([]),
+          waiting_time_ms: computeStats([]),
+        },
+        by_process: {},
+        by_activity: {},
+      },
+      dfg: { edges: [], top_bottlenecks: [] },
+      sla_breaches: {
+        thresholds_ms: SLA_THRESHOLDS_MS,
+        total_breaches: 0,
+        by_process: {},
+        breached_cases: [],
+      },
+      conformance: {
+        overall: { total_cases: 0, conformant_cases: 0, conformance_pct: null, avg_fitness: null },
+        by_process: {},
+        non_conformant_cases: [],
+      },
+      chg_inc_correlation: {
+        linked_incidents_count: 0,
+        distinct_changes_causing_incidents: 0,
+        change_failure_correlation_pct: null,
+        orphan_links: [],
+        pairs: [],
+      },
+      case_metrics: [],
       chg01_conformance_pct: null,
       chg01_first_pass_pct: null,
       chg01_non_conformant_cases: [],
@@ -282,44 +446,287 @@ export function mineEventLog(events, options = {}) {
 
   const variantCounts = new Map();
   const durationsMin = [];
-  const nonConformantCases = [];
+  const overallLeadMs = [];
+  const overallServiceMs = [];
+  const overallWaitMs = [];
+
+  const processTemporalBuckets = new Map();
+  const activityBuckets = new Map();
+  const dfgBuckets = new Map();
+
+  const slaBreachedCases = [];
+  const slaProcessTotals = new Map();
+  const slaProcessBreaches = new Map();
+
+  const conformanceByProcess = new Map();
+  const allNonConformantCases = [];
+  const chg01NonConformantCases = [];
+  const caseMetrics = [];
+  const chgCaseIndex = new Map();
+
   let chg01Total = 0;
   let chg01Conformant = 0;
   let chg01FirstPass = 0;
 
   for (const c of casesMap.values()) {
-    c.events.sort((a, b) => {
-      const ta = Date.parse(a.timestamp);
-      const tb = Date.parse(b.timestamp);
-      if (Number.isFinite(ta) && Number.isFinite(tb)) return ta - tb;
-      if (Number.isFinite(ta)) return -1;
-      if (Number.isFinite(tb)) return 1;
-      return 0;
-    });
+    c.events.sort((a, b) => a._startMs - b._startMs || a._completeMs - b._completeMs);
+
     const trace = c.events.map((e) => e.activity);
     const variantKey = `${c.process_id}: ${trace.join(' -> ')}`;
     variantCounts.set(variantKey, (variantCounts.get(variantKey) ?? 0) + 1);
 
-    const startMs = Date.parse(c.events[0].timestamp);
-    const endMs = Date.parse(c.events[c.events.length - 1].timestamp);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
-      durationsMin.push((endMs - startMs) / 60000);
+    let caseServiceMs = 0;
+    let caseWaitMs = 0;
+    let minStartMs = c.events[0]._startMs;
+    let maxCompleteMs = c.events[0]._completeMs;
+
+    for (let i = 0; i < c.events.length; i += 1) {
+      const ev = c.events[i];
+      const serviceMs = ev._completeMs - ev._startMs;
+      const waitMs = i === 0 ? 0 : Math.max(0, ev._startMs - c.events[i - 1]._completeMs);
+
+      caseServiceMs += serviceMs;
+      caseWaitMs += waitMs;
+      if (ev._startMs < minStartMs) minStartMs = ev._startMs;
+      if (ev._completeMs > maxCompleteMs) maxCompleteMs = ev._completeMs;
+
+      if (!activityBuckets.has(ev.activity)) {
+        activityBuckets.set(ev.activity, { service: [], waiting: [] });
+      }
+      activityBuckets.get(ev.activity).service.push(serviceMs);
+      activityBuckets.get(ev.activity).waiting.push(waitMs);
+
+      if (i > 0) {
+        const prev = c.events[i - 1];
+        const edgeKey = `${c.process_id}|${prev.activity}|${ev.activity}`;
+        if (!dfgBuckets.has(edgeKey)) {
+          dfgBuckets.set(edgeKey, {
+            process_id: c.process_id,
+            from: prev.activity,
+            to: ev.activity,
+            waits: [],
+          });
+        }
+        dfgBuckets.get(edgeKey).waits.push(waitMs);
+      }
     }
 
+    const caseLeadMs = maxCompleteMs - minStartMs;
+    durationsMin.push(caseLeadMs / 60000);
+    overallLeadMs.push(caseLeadMs);
+    overallServiceMs.push(caseServiceMs);
+    overallWaitMs.push(caseWaitMs);
+
+    if (!processTemporalBuckets.has(c.process_id)) {
+      processTemporalBuckets.set(c.process_id, { lead: [], service: [], waiting: [] });
+    }
+    const pBucket = processTemporalBuckets.get(c.process_id);
+    pBucket.lead.push(caseLeadMs);
+    pBucket.service.push(caseServiceMs);
+    pBucket.waiting.push(caseWaitMs);
+
+    // Conformance checking against real BPMN XML graph (CHG-01 & INC-01)
+    let conformanceCheck = null;
     if (c.process_id === 'CHG-01') {
       chg01Total += 1;
-      const check = checkTraceConformanceAgainstBpmn(trace, chg01Graph);
-      if (check.conformant) {
+      conformanceCheck = checkTraceConformanceAgainstBpmn(trace, chg01Graph);
+      if (conformanceCheck.conformant) {
         chg01Conformant += 1;
       } else {
-        nonConformantCases.push({ case_id: c.case_id, violations: check.violations });
+        const entry = {
+          case_id: c.case_id,
+          process_id: 'CHG-01',
+          fitness: conformanceCheck.fitness,
+          violations: conformanceCheck.violations,
+        };
+        chg01NonConformantCases.push(entry);
+        allNonConformantCases.push(entry);
       }
       const hasCompensation = trace.includes('COMPENSATED_AND_ESCALATED');
       const lastOutcome = c.events[c.events.length - 1]?.outcome;
-      if (check.conformant && !hasCompensation && lastOutcome === 'success') {
+      if (conformanceCheck.conformant && !hasCompensation && lastOutcome === 'success') {
         chg01FirstPass += 1;
       }
+    } else if (c.process_id === 'INC-01') {
+      conformanceCheck = checkTraceConformanceAgainstBpmn(trace, inc01Graph);
+      if (!conformanceCheck.conformant) {
+        allNonConformantCases.push({
+          case_id: c.case_id,
+          process_id: 'INC-01',
+          fitness: conformanceCheck.fitness,
+          violations: conformanceCheck.violations,
+        });
+      }
     }
+
+    if (conformanceCheck) {
+      if (!conformanceByProcess.has(c.process_id)) {
+        conformanceByProcess.set(c.process_id, { total: 0, conformant: 0, fitnessSum: 0 });
+      }
+      const cb = conformanceByProcess.get(c.process_id);
+      cb.total += 1;
+      if (conformanceCheck.conformant) cb.conformant += 1;
+      cb.fitnessSum += conformanceCheck.fitness;
+    }
+
+    // SLA breach detection
+    let slaBreached = false;
+    let slaMeasuredMs = null;
+    let slaThresholdMs = null;
+    let slaMetric = null;
+
+    if (c.process_id === 'CHG-01') {
+      slaProcessTotals.set('CHG-01', (slaProcessTotals.get('CHG-01') ?? 0) + 1);
+      slaMetric = 'lead_time_ms';
+      slaMeasuredMs = caseLeadMs;
+      slaThresholdMs = SLA_THRESHOLDS_MS['CHG-01'];
+      if (slaMeasuredMs > slaThresholdMs) {
+        slaBreached = true;
+        slaProcessBreaches.set('CHG-01', (slaProcessBreaches.get('CHG-01') ?? 0) + 1);
+        slaBreachedCases.push({
+          case_id: c.case_id,
+          process_id: 'CHG-01',
+          metric: slaMetric,
+          measured_ms: slaMeasuredMs,
+          threshold_ms: slaThresholdMs,
+          excess_ms: slaMeasuredMs - slaThresholdMs,
+        });
+      }
+    } else if (c.process_id === 'INC-01') {
+      slaProcessTotals.set('INC-01', (slaProcessTotals.get('INC-01') ?? 0) + 1);
+      slaMetric = 'response_containment_ms';
+      const responseEvent = c.events.find((e) => INC01_RESPONSE_MILESTONES.has(e.activity));
+      slaMeasuredMs = responseEvent ? responseEvent._completeMs - minStartMs : caseLeadMs;
+      slaThresholdMs = SLA_THRESHOLDS_MS['INC-01'];
+      if (slaMeasuredMs > slaThresholdMs) {
+        slaBreached = true;
+        slaProcessBreaches.set('INC-01', (slaProcessBreaches.get('INC-01') ?? 0) + 1);
+        slaBreachedCases.push({
+          case_id: c.case_id,
+          process_id: 'INC-01',
+          metric: slaMetric,
+          measured_ms: slaMeasuredMs,
+          threshold_ms: slaThresholdMs,
+          excess_ms: slaMeasuredMs - slaThresholdMs,
+        });
+      }
+    }
+
+    const metricRecord = {
+      case_id: c.case_id,
+      process_id: c.process_id,
+      lead_time_ms: caseLeadMs,
+      service_time_ms: caseServiceMs,
+      waiting_time_ms: caseWaitMs,
+      flow_efficiency_pct: caseLeadMs > 0 ? round2((caseServiceMs / caseLeadMs) * 100) : 100,
+      conformant: conformanceCheck ? conformanceCheck.conformant : null,
+      fitness: conformanceCheck ? conformanceCheck.fitness : null,
+      sla_breached: slaBreached,
+      sla_measured_ms: slaMeasuredMs,
+      linked_change_id: c.linked_change_id,
+      _startMs: minStartMs,
+      _completeMs: maxCompleteMs,
+      _hadRollback: trace.includes('COMPENSATED_AND_ESCALATED'),
+    };
+    caseMetrics.push(metricRecord);
+
+    if (c.process_id === 'CHG-01') {
+      chgCaseIndex.set(c.case_id, metricRecord);
+    }
+  }
+
+  // CHG <-> INC correlation via linked_change_id
+  const linkedPairs = [];
+  const linkedChangeIds = new Set();
+  const orphanLinks = [];
+
+  for (const m of caseMetrics) {
+    if (m.process_id !== 'INC-01' || !m.linked_change_id) continue;
+    const chg = chgCaseIndex.get(m.linked_change_id);
+    if (!chg) {
+      orphanLinks.push({ incident_case_id: m.case_id, linked_change_id: m.linked_change_id });
+    } else {
+      linkedChangeIds.add(chg.case_id);
+    }
+    linkedPairs.push({
+      incident_case_id: m.case_id,
+      linked_change_id: m.linked_change_id,
+      change_found: Boolean(chg),
+      change_conformant: chg ? chg.conformant : null,
+      change_had_rollback: chg ? chg._hadRollback : null,
+      incident_sla_breached: m.sla_breached,
+      time_to_incident_ms: chg ? Math.max(0, m._startMs - chg._startMs) : null,
+    });
+  }
+
+  // Build temporal decomposition aggregates
+  const byProcessTemporal = Object.create(null);
+  for (const [pid, b] of [...processTemporalBuckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    byProcessTemporal[pid] = {
+      lead_time_ms: computeStats(b.lead),
+      service_time_ms: computeStats(b.service),
+      waiting_time_ms: computeStats(b.waiting),
+    };
+  }
+
+  const byActivityTemporal = Object.create(null);
+  for (const [act, b] of [...activityBuckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    byActivityTemporal[act] = {
+      count: b.service.length,
+      service_time_ms: computeStats(b.service),
+      waiting_time_ms: computeStats(b.waiting),
+    };
+  }
+
+  // Build DFG & bottlenecks
+  const dfgEdges = [...dfgBuckets.values()]
+    .map((e) => {
+      const stats = computeStats(e.waits);
+      const totalWait = e.waits.reduce((acc, v) => acc + v, 0);
+      return {
+        process_id: e.process_id,
+        from: e.from,
+        to: e.to,
+        frequency: e.waits.length,
+        avg_wait_ms: stats.avg,
+        p50_wait_ms: stats.p50,
+        p95_wait_ms: stats.p95,
+        total_wait_ms: totalWait,
+      };
+    })
+    .sort((a, b) => b.frequency - a.frequency || a.process_id.localeCompare(b.process_id) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+
+  const topBottlenecks = [...dfgEdges]
+    .sort((a, b) => (b.avg_wait_ms ?? 0) - (a.avg_wait_ms ?? 0) || (b.p95_wait_ms ?? 0) - (a.p95_wait_ms ?? 0) || b.frequency - a.frequency)
+    .slice(0, 5);
+
+  // Build SLA summary
+  const slaByProcess = Object.create(null);
+  for (const [pid, total] of [...slaProcessTotals.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const breached = slaProcessBreaches.get(pid) ?? 0;
+    slaByProcess[pid] = {
+      threshold_ms: SLA_THRESHOLDS_MS[pid],
+      total_cases: total,
+      breached_cases: breached,
+      breach_rate_pct: total > 0 ? round2((breached / total) * 100) : null,
+    };
+  }
+
+  // Build conformance summary
+  const conformanceProcessSummary = Object.create(null);
+  let overallChecked = 0;
+  let overallConformant = 0;
+  let overallFitnessSum = 0;
+  for (const [pid, cb] of [...conformanceByProcess.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    overallChecked += cb.total;
+    overallConformant += cb.conformant;
+    overallFitnessSum += cb.fitnessSum;
+    conformanceProcessSummary[pid] = {
+      total_cases: cb.total,
+      conformant_cases: cb.conformant,
+      conformance_pct: cb.total > 0 ? round2((cb.conformant / cb.total) * 100) : null,
+      avg_fitness: cb.total > 0 ? round4(cb.fitnessSum / cb.total) : null,
+    };
   }
 
   durationsMin.sort((a, b) => a - b);
@@ -327,9 +734,11 @@ export function mineEventLog(events, options = {}) {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([variant, count]) => ({ variant, count }));
 
+  const publicCaseMetrics = caseMetrics.map(({ _startMs, _completeMs, _hadRollback, ...rest }) => rest);
+
   return {
     tool: 'event-log-miner',
-    version: '2.0.0',
+    version: '3.0.0',
     status: 'PASS',
     reason: null,
     conformance_source: 'bpmn_graph',
@@ -340,25 +749,66 @@ export function mineEventLog(events, options = {}) {
     variants_count: variantCounts.size,
     top_variants: topVariants,
     cycle_time_minutes: {
+      avg: durationsMin.length > 0 ? round2(durationsMin.reduce((a, b) => a + b, 0) / durationsMin.length) : null,
       p50: percentile(durationsMin, 50),
       p90: percentile(durationsMin, 90),
+      p95: percentile(durationsMin, 95),
       valid_samples: durationsMin.length,
     },
-    chg01_conformance_pct: chg01Total > 0 ? Math.round((chg01Conformant / chg01Total) * 10000) / 100 : null,
-    chg01_first_pass_pct: chg01Total > 0 ? Math.round((chg01FirstPass / chg01Total) * 10000) / 100 : null,
-    chg01_non_conformant_cases: nonConformantCases,
+    temporal_decomposition: {
+      overall: {
+        lead_time_ms: computeStats(overallLeadMs),
+        service_time_ms: computeStats(overallServiceMs),
+        waiting_time_ms: computeStats(overallWaitMs),
+      },
+      by_process: byProcessTemporal,
+      by_activity: byActivityTemporal,
+    },
+    dfg: {
+      edges: dfgEdges,
+      top_bottlenecks: topBottlenecks,
+    },
+    sla_breaches: {
+      thresholds_ms: SLA_THRESHOLDS_MS,
+      total_breaches: slaBreachedCases.length,
+      by_process: slaByProcess,
+      breached_cases: slaBreachedCases,
+    },
+    conformance: {
+      overall: {
+        total_cases: overallChecked,
+        conformant_cases: overallConformant,
+        conformance_pct: overallChecked > 0 ? round2((overallConformant / overallChecked) * 100) : null,
+        avg_fitness: overallChecked > 0 ? round4(overallFitnessSum / overallChecked) : null,
+      },
+      by_process: conformanceProcessSummary,
+      non_conformant_cases: allNonConformantCases,
+    },
+    chg_inc_correlation: {
+      linked_incidents_count: linkedPairs.length,
+      distinct_changes_causing_incidents: linkedChangeIds.size,
+      change_failure_correlation_pct: chg01Total > 0 ? round2((linkedChangeIds.size / chg01Total) * 100) : null,
+      orphan_links: orphanLinks,
+      pairs: linkedPairs,
+    },
+    case_metrics: publicCaseMetrics,
+    chg01_conformance_pct: chg01Total > 0 ? round2((chg01Conformant / chg01Total) * 100) : null,
+    chg01_first_pass_pct: chg01Total > 0 ? round2((chg01FirstPass / chg01Total) * 100) : null,
+    chg01_non_conformant_cases: chg01NonConformantCases,
     dmn_rule_distribution: dmnCounts,
   };
 }
 
 function parseCliArgs(argv) {
-  const args = { inFile: null, bpmnFile: null, processId: null, minCases: 5, json: false, help: false };
+  const args = { inFile: null, bpmnFile: null, incBpmnFile: null, processId: null, minCases: 5, json: false, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === '--in' && argv[i + 1]) {
       args.inFile = argv[++i];
     } else if (token === '--bpmn' && argv[i + 1]) {
       args.bpmnFile = argv[++i];
+    } else if (token === '--inc-bpmn' && argv[i + 1]) {
+      args.incBpmnFile = argv[++i];
     } else if (token === '--process-id' && argv[i + 1]) {
       args.processId = argv[++i];
     } else if (token === '--min-cases' && argv[i + 1]) {
@@ -383,7 +833,9 @@ if (isMain) {
   try {
     const cli = parseCliArgs(process.argv.slice(2));
     if (cli.help) {
-      console.log('Usage: node automation/event-log-miner.mjs --in <file.json> [--bpmn <CHG-01.bpmn>] [--process-id CHG-01] [--min-cases 5] [--json]');
+      console.log(
+        'Usage: node automation/event-log-miner.mjs --in <file.json> [--bpmn <CHG-01.bpmn>] [--inc-bpmn <INC-01.bpmn>] [--process-id CHG-01|INC-01] [--min-cases 5] [--json]',
+      );
       process.exit(0);
     }
     const defaultInput = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'sample-event-log.json');
@@ -399,11 +851,15 @@ if (isMain) {
       processId: cli.processId,
       minCases: cli.minCases,
       bpmnPath: cli.bpmnFile ? path.resolve(cli.bpmnFile) : DEFAULT_CHG01_BPMN,
+      incBpmnPath: cli.incBpmnFile ? path.resolve(cli.incBpmnFile) : DEFAULT_INC01_BPMN,
     });
     if (cli.json) {
-      console.log(JSON.stringify(report, null, 2));
+      const { case_metrics: _omitted, ...summary } = report;
+      console.log(JSON.stringify({ ...summary, case_metrics_count: report.case_metrics.length }, null, 2));
     } else {
-      console.log(`[${report.status}] cases=${report.cases_count} variants=${report.variants_count} chg01_conformance=${report.chg01_conformance_pct}% p50=${report.cycle_time_minutes.p50}m p90=${report.cycle_time_minutes.p90}m`);
+      console.log(
+        `[${report.status}] cases=${report.cases_count} variants=${report.variants_count} fitness=${report.conformance.overall.avg_fitness} sla_breaches=${report.sla_breaches.total_breaches} chg_inc_links=${report.chg_inc_correlation.linked_incidents_count}`,
+      );
     }
     process.exit(0);
   } catch (err) {

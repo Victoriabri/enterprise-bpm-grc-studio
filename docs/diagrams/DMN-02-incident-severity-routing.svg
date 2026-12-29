@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="34 54 812 322" width="812" height="322" role="img" aria-label="DMN-02 Incident Severity DRD">
+  <title>DMN-02 Incident Severity DRD</title>
+  <defs>
+    <marker id="dmn-info-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F172A"/>
+    </marker>
+    <marker id="dmn-auth-dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <circle cx="5" cy="5" r="3.5" fill="#E69F00"/>
+    </marker>
+  </defs>
+  <rect x="34" y="54" width="812" height="322" fill="#FFFFFF"/>
+  <g data-element-id="IR_IS_1" data-type="informationRequirement">
+    <polyline points="175,290 380,170" fill="none" stroke="#0F172A" stroke-width="1.8" marker-end="url(#dmn-info-arrow)"/>
+  </g>
+  <g data-element-id="IR_IS_2" data-type="informationRequirement">
+    <polyline points="425,290 430,170" fill="none" stroke="#0F172A" stroke-width="1.8" marker-end="url(#dmn-info-arrow)"/>
+  </g>
+  <g data-element-id="IR_IS_3" data-type="informationRequirement">
+    <polyline points="655,290 480,170" fill="none" stroke="#0F172A" stroke-width="1.8" marker-end="url(#dmn-info-arrow)"/>
+  </g>
+  <g data-element-id="AR_IS_1" data-type="authorityRequirement">
+    <polyline points="620,130 540,130" fill="none" stroke="#E69F00" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#dmn-auth-dot)"/>
+  </g>
+  <g data-element-id="Decision_IncidentSeverity" data-type="decision">
+    <rect x="320" y="90" width="220" height="80" rx="4" fill="#EBF5FB" stroke="#0072B2" stroke-width="2.2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#0F172A"><tspan x="430" y="126.7">Incident Severity and SLA</tspan><tspan x="430" y="141.7">Routing</tspan></text>
+  </g>
+  <g data-element-id="KS_IncidentPolicy" data-type="knowledgeSource">
+    <path d="M 620 95 H 810 V 157 Q 762.5 171 715 157 T 620 157 Z" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="600" fill="#0F172A"><tspan x="715" y="124.1">Enterprise ITSM Incident &amp;</tspan><tspan x="715" y="137.2">SLA Policy</tspan></text>
+  </g>
+  <g data-element-id="Input_SecExposure" data-type="inputData">
+    <rect x="70" y="290" width="210" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="175" y="318.9">security_or_data_exposure</tspan></text>
+  </g>
+  <g data-element-id="Input_Tier1Outage" data-type="inputData">
+    <rect x="330" y="290" width="190" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="425" y="318.9">service_outage_tier1</tspan></text>
+  </g>
+  <g data-element-id="Input_Recurrence7d" data-type="inputData">
+    <rect x="570" y="290" width="170" height="50" rx="25" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="#0F172A"><tspan x="655" y="318.9">recurrence_7d</tspan></text>
+  </g>
+</svg>

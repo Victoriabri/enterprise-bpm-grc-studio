@@ -32,11 +32,26 @@ import {
   verifyHmacSignature,
 } from '../automation/webhook-handler.mjs';
 import {
+  CHG01_MILESTONE_NODE_MAP,
+  INC01_MILESTONE_NODE_MAP,
+  SLA_THRESHOLDS_MS,
   checkTraceConformanceAgainstBpmn,
   extractBpmnTransitionGraph,
   loadBpmnTransitionGraph,
   mineEventLog,
 } from '../automation/event-log-miner.mjs';
+import {
+  DEFAULT_CHG_COUNT,
+  DEFAULT_INC_COUNT,
+  DEFAULT_SEED,
+  generateSyntheticLog,
+} from '../automation/generate-synthetic-log.mjs';
+import {
+  OKABE_ITO,
+  renderBpmnToSvg,
+  renderDmnToSvg,
+  renderModelFileToSvg,
+} from '../automation/render-di-svg.mjs';
 import {
   validateBpmnXml,
   validateDmnXml,
@@ -190,14 +205,27 @@ test('RCM-05: BPMN boundary rules, CHG-01 -> INC-01 CallActivity contract, and s
   assert.match(chgXml, /id="Task_VerifyReleaseHealth_01"/);
   assert.match(chgXml, /id="Throw_CompRollback_01"/);
 
-  // Sanitized n8n blueprint guarantees (including Jira ticket creation for both AUTO_STANDARD and CAB paths)
-  const n8nYaml = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.yaml'), 'utf8');
-  assert.match(n8nYaml, /^active:\s*false$/m);
-  assert.match(n8nYaml, /errorWorkflow:\s*REPLACE_ME_/);
-  assert.match(n8nYaml, /throw new Error\('REPLACE_ME_IMPLEMENT_HMAC_SOD_DMN_BEFORE_ACTIVATION'\)/);
-  assert.equal((n8nYaml.match(/type:\s*n8n-nodes-base\.httpRequest/g) ?? []).length, 2);
-  assert.equal((n8nYaml.match(/disabled:\s*true/g) ?? []).length, 2);
-  assert.match(n8nYaml, /Notify CAB Review Channel \(Disabled in Template\):\n\s+main:\n\s+- - node: Create Auditable Jira Change Ticket/);
+  // Sanitized D7 n8n JSON blueprint guarantees (active=false, outbound disabled=true, meta.pudu_error_router_required=true, zero REPLACE_ME)
+  const n8nRaw = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8');
+  const n8nJson = JSON.parse(n8nRaw);
+  assert.equal(n8nJson.active, false);
+  assert.equal(n8nJson.meta?.pudu_error_router_required, true);
+  assert.doesNotMatch(n8nRaw, /REPLACE_ME/i);
+  assert.match(n8nRaw, /\$env\.JIRA_WEBHOOK_SECRET/);
+  assert.doesNotMatch(n8nRaw, /https?:\/\/[a-z0-9.-]+\.[a-z]{2,}/i, 'Blueprint must not contain hardcoded FQDNs');
+  const httpNodes = n8nJson.nodes.filter((n) => n.type === 'n8n-nodes-base.httpRequest');
+  assert.equal(httpNodes.length, 2);
+  assert.ok(httpNodes.every((n) => n.disabled === true), 'All outbound HTTP nodes must be disabled=true');
+  assert.equal(
+    n8nJson.connections['Notify CAB Review Channel (Disabled in Template)']?.main?.[0]?.[0]?.node,
+    'Create Auditable Jira Change Ticket (Disabled in Template)',
+  );
+
+  // Deprecated YAML stub has zero REPLACE_ME and active: false
+  const deprecatedYaml = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.yaml'), 'utf8');
+  assert.match(deprecatedYaml, /^deprecated:\s*true$/m);
+  assert.match(deprecatedYaml, /^active:\s*false$/m);
+  assert.doesNotMatch(deprecatedYaml, /REPLACE_ME/i);
 });
 
 test('RCM-03: DMN strict validator rejects missing DMNDI, missing defaultOutputEntry, PRIORITY without outputValues, bad defaultOutputEntry, UNIQUE overlaps, and allows legal PRIORITY overlaps', () => {
@@ -725,38 +753,229 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   assert.equal(incomplete.conformant, false);
   assert.ok(incomplete.violations.includes('invalid_end:RISK_EVALUATED'));
 
-  // Full sample-event-log.json verification
+  // Full 320-case deterministic sample-event-log.json verification
   const samplePath = path.join(REPO_ROOT, 'automation', 'sample-event-log.json');
-  const { events } = JSON.parse(fs.readFileSync(samplePath, 'utf8'));
+  const sampleDataset = JSON.parse(fs.readFileSync(samplePath, 'utf8'));
+  const { events } = sampleDataset;
 
   const full = mineEventLog(events);
   assert.equal(full.status, 'PASS');
   assert.equal(full.conformance_source, 'bpmn_graph');
-  assert.equal(full.cases_count, 8);
-  assert.equal(full.variants_count, 6);
-  // 5 of 6 CHG-01 cases conform (CHG-2026-1006 bypassed risk & approval!)
-  assert.equal(full.chg01_conformance_pct, 83.33);
-  assert.equal(full.chg01_non_conformant_cases.length, 1);
-  assert.equal(full.chg01_non_conformant_cases[0].case_id, 'CHG-2026-1006');
-  // 3 of 6 CHG-01 cases succeeded first-pass (1001, 1002, 1005)
-  assert.equal(full.chg01_first_pass_pct, 50);
-  assert.equal(full.cycle_time_minutes.p50, 60);
-  assert.equal(full.cycle_time_minutes.p90, 140);
-  assert.equal(full.dmn_rule_distribution['DMN-01 R8'], 2);
+  assert.equal(full.cases_count, 320);
+  assert.ok(full.variants_count >= 8);
+  assert.equal(full.conformance.by_process['CHG-01'].total_cases, 220);
+  assert.equal(full.conformance.by_process['INC-01'].total_cases, 100);
+  assert.ok(full.chg01_conformance_pct > 90 && full.chg01_conformance_pct < 100);
+  assert.ok(full.chg01_non_conformant_cases.length >= 1);
+  assert.ok(full.conformance.by_process['INC-01'].conformance_pct < 100);
+  assert.ok(full.sla_breaches.total_breaches > 0);
+  assert.ok(full.sla_breaches.by_process['CHG-01'].breached_cases > 0);
+  assert.ok(full.sla_breaches.by_process['INC-01'].breached_cases > 0);
+  assert.ok(full.dfg.edges.length > 0);
+  assert.ok(full.dfg.top_bottlenecks.length > 0);
+  assert.ok(full.chg_inc_correlation.linked_incidents_count > 0);
+  assert.equal(full.chg_inc_correlation.orphan_links.length, 0);
 
-  // Process filter for INC-01 (only 2 cases) triggers statistical SKIP guard with explicit NULLs
-  const incOnly = mineEventLog(events, { processId: 'INC-01', minCases: 5 });
-  assert.equal(incOnly.status, 'SKIP');
-  assert.equal(incOnly.reason, 'insufficient_sample_size');
-  assert.equal(incOnly.cases_count, 2);
-  assert.equal(incOnly.chg01_conformance_pct, null);
-  assert.equal(incOnly.chg01_first_pass_pct, null);
-  assert.equal(incOnly.cycle_time_minutes.p50, null);
-  assert.equal(incOnly.cycle_time_minutes.p90, null);
+  // Statistical SKIP guard with explicit NULLs when cases < minCases
+  const tinyEvents = events.filter((e) => e.case_id === 'INC-2026-0001' || e.case_id === 'INC-2026-0002');
+  const incSkip = mineEventLog(tinyEvents, { processId: 'INC-01', minCases: 5 });
+  assert.equal(incSkip.status, 'SKIP');
+  assert.equal(incSkip.reason, 'insufficient_sample_size');
+  assert.equal(incSkip.cases_count, 2);
+  assert.equal(incSkip.chg01_conformance_pct, null);
+  assert.equal(incSkip.chg01_first_pass_pct, null);
+  assert.equal(incSkip.cycle_time_minutes.p50, null);
+  assert.equal(incSkip.cycle_time_minutes.p90, null);
+  assert.equal(incSkip.conformance.overall.avg_fitness, null);
 
-  // Non-CHG-01 log with minCases=1 yields PASS with explicit NULL for CHG-01 conformance metrics
-  const incPass = mineEventLog(events, { processId: 'INC-01', minCases: 1 });
+  // INC-01 only log yields PASS with explicit NULL for CHG-01 metrics and valid INC-01 conformance
+  const incPass = mineEventLog(events, { processId: 'INC-01', minCases: 5 });
   assert.equal(incPass.status, 'PASS');
+  assert.equal(incPass.cases_count, 100);
   assert.equal(incPass.chg01_conformance_pct, null);
   assert.equal(incPass.chg01_first_pass_pct, null);
+  assert.equal(incPass.conformance.by_process['INC-01'].total_cases, 100);
+});
+
+test('Ola 3a: deterministic synthetic generator reproduces 320 cases bit-for-bit without Math.random()', () => {
+  const genSrc = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'generate-synthetic-log.mjs'), 'utf8');
+  assert.doesNotMatch(genSrc, /Math\.random\s*\(/, 'Generator must not use Math.random()');
+
+  const run1 = generateSyntheticLog({ seed: DEFAULT_SEED, chgCount: DEFAULT_CHG_COUNT, incCount: DEFAULT_INC_COUNT });
+  const run2 = generateSyntheticLog({ seed: DEFAULT_SEED, chgCount: DEFAULT_CHG_COUNT, incCount: DEFAULT_INC_COUNT });
+  assert.equal(JSON.stringify(run1), JSON.stringify(run2), 'Generator output must be bit-for-bit deterministic');
+
+  const onDisk = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.json'), 'utf8');
+  assert.equal(onDisk, `${JSON.stringify(run1, null, 2)}\n`, 'Committed sample-event-log.json must match generator output');
+
+  const chgCases = new Set(run1.events.filter((e) => e.process_id === 'CHG-01').map((e) => e.case_id));
+  const incCases = new Set(run1.events.filter((e) => e.process_id === 'INC-01').map((e) => e.case_id));
+  assert.equal(chgCases.size, 220);
+  assert.equal(incCases.size, 100);
+});
+
+test('Ola 3a: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresholds (24h/30m), INC-01 conformance, and CHG<->INC correlation', () => {
+  // Hand-crafted fixture with exact known millisecond timings:
+  // Case 1 (CHG-01): conformant, exact 24h lead time (NOT breached)
+  //   REQUEST_SUBMITTED: 00:00 -> 00:10 (service=10m, wait=0)
+  //   RISK_EVALUATED:    00:20 -> 00:25 (service=5m, wait=10m)
+  //   APPROVAL_GRANTED:  23:25 -> 23:40 (service=15m, wait=23h=1380m)
+  //   CHANGE_DEPLOYED:   23:45 -> 23:55 (service=10m, wait=5m)
+  //   CLOSED:            23:55 -> 24:00 (service=5m, wait=0)
+  //   Total: service=45m (2,700,000ms), wait=1395m (83,700,000ms), lead=24h (86,400,000ms)
+  const t0 = Date.parse('2026-11-01T00:00:00.000Z');
+  const min = (m) => new Date(t0 + m * 60_000).toISOString();
+
+  const fixture = [
+    // CHG-EXACT-24H (not breached: exactly 86,400,000ms)
+    { case_id: 'CHG-EXACT-24H', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: min(0), complete_ts: min(10), resource: 'eng-1', outcome: 'ok' },
+    { case_id: 'CHG-EXACT-24H', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: min(20), complete_ts: min(25), resource: 'dmn', outcome: 'HIGH' },
+    { case_id: 'CHG-EXACT-24H', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: min(1405), complete_ts: min(1420), resource: 'cab-1', outcome: 'APPROVED' },
+    { case_id: 'CHG-EXACT-24H', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: min(1425), complete_ts: min(1435), resource: 'pipe', outcome: 'ok' },
+    { case_id: 'CHG-EXACT-24H', process_id: 'CHG-01', activity: 'CLOSED', start_ts: min(1435), complete_ts: min(1440), resource: 'auto', outcome: 'success' },
+
+    // CHG-BREACH-24H (breached: 24h + 1ms, rolled back)
+    { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: min(0), complete_ts: min(5), resource: 'eng-2', outcome: 'ok' },
+    { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: min(5), complete_ts: min(10), resource: 'dmn', outcome: 'HIGH' },
+    { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: min(1410), complete_ts: min(1420), resource: 'cab-2', outcome: 'APPROVED' },
+    { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: min(1420), complete_ts: min(1430), resource: 'pipe', outcome: 'error' },
+    { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'COMPENSATED_AND_ESCALATED', start_ts: min(1430), complete_ts: min(1435), resource: 'sre-1', outcome: 'rolled_back' },
+    { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'CLOSED', start_ts: min(1435), complete_ts: new Date(t0 + SLA_THRESHOLDS_MS['CHG-01'] + 1).toISOString(), resource: 'sre-1', outcome: 'rolled_back' },
+
+    // INC-EXACT-30M (conformant SEV-1, response/containment exactly 30m -> NOT breached, linked to CHG-BREACH-24H)
+    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(1432), complete_ts: min(1433), resource: 'alert', linked_change_id: 'CHG-BREACH-24H' },
+    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(1435), complete_ts: min(1437), resource: 'dmn' },
+    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(1450), complete_ts: min(1462), resource: 'sec-1' },
+    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'PIR_PUBLISHED', start_ts: min(1500), complete_ts: min(1520), resource: 'sec-1' },
+    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(1520), complete_ts: min(1525), resource: 'sec-1' },
+
+    // INC-BREACH-30M (non-conformant: skips PIR_PUBLISHED; response/containment = 31m -> breached; orphan linked_change_id)
+    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(100), complete_ts: min(101), resource: 'alert', linked_change_id: 'CHG-ORPHAN-9999' },
+    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(102), complete_ts: min(104), resource: 'dmn' },
+    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(120), complete_ts: min(131), resource: 'sec-1' },
+    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(132), complete_ts: min(135), resource: 'sec-1' },
+  ];
+
+  const report = mineEventLog(fixture, { minCases: 1 });
+  assert.equal(report.status, 'PASS');
+
+  // Exact Waiting vs Service vs Lead Time for CHG-EXACT-24H
+  const chgExact = report.case_metrics.find((c) => c.case_id === 'CHG-EXACT-24H');
+  assert.equal(chgExact.service_time_ms, 45 * 60_000);
+  assert.equal(chgExact.waiting_time_ms, 1395 * 60_000);
+  assert.equal(chgExact.lead_time_ms, 1440 * 60_000);
+  assert.equal(chgExact.sla_breached, false);
+  assert.equal(chgExact.conformant, true);
+  assert.equal(chgExact.fitness, 1);
+
+  // Exact SLA breaches: only CHG-BREACH-24H and INC-BREACH-30M
+  assert.equal(report.sla_breaches.total_breaches, 2);
+  const breachedIds = new Set(report.sla_breaches.breached_cases.map((b) => b.case_id));
+  assert.deepEqual(breachedIds, new Set(['CHG-BREACH-24H', 'INC-BREACH-30M']));
+
+  // DFG top bottleneck must be RISK_EVALUATED -> APPROVAL_GRANTED (~23h avg wait)
+  assert.equal(report.dfg.top_bottlenecks[0].from, 'RISK_EVALUATED');
+  assert.equal(report.dfg.top_bottlenecks[0].to, 'APPROVAL_GRANTED');
+  assert.equal(report.dfg.top_bottlenecks[0].frequency, 2);
+  assert.equal(report.dfg.top_bottlenecks[0].avg_wait_ms, ((1380 + 1400) / 2) * 60_000);
+
+  // INC-01 conformance: INC-EXACT-30M conforms, INC-BREACH-30M fails with illegal_transition:CONTAINED->CLOSED
+  assert.equal(report.conformance.by_process['INC-01'].conformant_cases, 1);
+  assert.equal(report.conformance.by_process['INC-01'].conformance_pct, 50);
+  const incViol = report.conformance.non_conformant_cases.find((n) => n.case_id === 'INC-BREACH-30M');
+  assert.ok(incViol.violations.includes('illegal_transition:CONTAINED->CLOSED'));
+  assert.equal(incViol.fitness, 0.8); // 4 events => 5 checks, 1 violation => 1 - 1/5 = 0.8
+
+  // CHG <-> INC correlation
+  assert.equal(report.chg_inc_correlation.linked_incidents_count, 2);
+  assert.equal(report.chg_inc_correlation.distinct_changes_causing_incidents, 1);
+  assert.equal(report.chg_inc_correlation.change_failure_correlation_pct, 50);
+  assert.equal(report.chg_inc_correlation.orphan_links.length, 1);
+  assert.equal(report.chg_inc_correlation.orphan_links[0].linked_change_id, 'CHG-ORPHAN-9999');
+
+  // Fail-closed on inverted or invalid timestamps
+  assert.throws(
+    () =>
+      mineEventLog(
+        [
+          {
+            case_id: 'CHG-BAD-TS',
+            process_id: 'CHG-01',
+            activity: 'REQUEST_SUBMITTED',
+            start_ts: '2026-11-01T10:00:00.000Z',
+            complete_ts: '2026-11-01T09:59:59.000Z',
+            resource: 'eng',
+          },
+        ],
+        { minCases: 1 },
+      ),
+    /Inverted timestamp/i,
+  );
+  assert.throws(
+    () =>
+      mineEventLog(
+        [
+          {
+            case_id: 'CHG-BAD-STR',
+            process_id: 'CHG-01',
+            activity: 'REQUEST_SUBMITTED',
+            start_ts: 'not-a-date',
+            complete_ts: '2026-11-01T10:00:00.000Z',
+            resource: 'eng',
+          },
+        ],
+        { minCases: 1 },
+      ),
+    /Unparseable dual timestamp/i,
+  );
+});
+
+test('Ola 3a: INC-01 BPMN transition graph derived directly from XML allows valid paths and blocks bypasses', () => {
+  const incGraph = loadBpmnTransitionGraph(
+    path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'),
+    INC01_MILESTONE_NODE_MAP,
+  );
+  assert.ok(incGraph.startMilestones.has('ALERT_RECEIVED'));
+  assert.ok(incGraph.endMilestones.has('CLOSED'));
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'CONTAINED', 'PIR_PUBLISHED', 'CLOSED'], incGraph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'REMEDIATED', 'PIR_PUBLISHED', 'CLOSED'], incGraph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'REMEDIATED', 'CONTAINED', 'PIR_PUBLISHED', 'CLOSED'], incGraph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'MINOR_LOGGED', 'CLOSED'], incGraph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'CONTAINED', 'CLOSED'], incGraph).conformant, false);
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'CONTAINED', 'CLOSED'], incGraph).conformant, false);
+});
+
+test('Ola 3a: deterministic 0-deps SVG renderer matches committed docs/diagrams/*.svg with Okabe-Ito palette and anti-XXE guard', () => {
+  const models = [
+    { src: path.join(BPMN_DIR, 'CHG-01-change-approval-collaboration.bpmn'), svg: 'CHG-01-change-approval-collaboration.svg' },
+    { src: path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'), svg: 'INC-01-incident-triage-escalation.svg' },
+    { src: path.join(DMN_DIR, 'DMN-01-change-risk-matrix.dmn'), svg: 'DMN-01-change-risk-matrix.svg' },
+    { src: path.join(DMN_DIR, 'DMN-02-incident-severity-routing.dmn'), svg: 'DMN-02-incident-severity-routing.svg' },
+  ];
+
+  const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+  for (const m of models) {
+    const rendered = renderModelFileToSvg(m.src);
+    const svgPath = path.join(REPO_ROOT, 'docs', 'diagrams', m.svg);
+    const committed = fs.readFileSync(svgPath, 'utf8');
+    assert.equal(rendered, committed, `SVG ${m.svg} must match deterministic re-render byte-for-byte`);
+    assert.match(rendered, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.match(rendered, /<\/svg>\n$/);
+    assert.ok(rendered.includes(OKABE_ITO.blue), `SVG ${m.svg} should use Okabe-Ito blue palette`);
+    assert.ok(readme.includes(`docs/diagrams/${m.svg}`), `README.md must embed docs/diagrams/${m.svg}`);
+  }
+
+  // Anti-XXE guard on SVG renderers
+  assert.throws(() => renderBpmnToSvg('<!DOCTYPE x><definitions/>'), /Forbidden XXE/i);
+  assert.throws(() => renderDmnToSvg('<!ENTITY x "y"><definitions/>'), /Forbidden XXE/i);
+
+  // Anti-symlink guard on SVG file loader
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-svg-symlink-'));
+  try {
+    const linkPath = path.join(tmpDir, 'link.bpmn');
+    fs.symlinkSync(path.join(BPMN_DIR, 'CHG-01-change-approval-collaboration.bpmn'), linkPath);
+    assert.throws(() => renderModelFileToSvg(linkPath), /Symlink rejected/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
