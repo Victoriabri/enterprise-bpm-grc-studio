@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Standalone Zero-Dependency OMG BPMN 2.0.2 & DMN 1.5 XML Validator (RCM-03 / RCM-04)
+// Standalone Zero-Dependency Strict OMG BPMN 2.0.2 & DMN 1.5 XML Validator (RCM-03 / RCM-04 · ORIGINAL_SYNTHESIS)
+// Enforces anti-XXE, anti-symlink (lstatSync), XSD tProcess order, BPMN DI geometry (Liang-Barsky, anchoring,
+// Pool/Lane containment, z-order, BPMNLabel), DMNDI, FEEL 1.5 syntax, unreachable defaults, and numeric range overlap.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const BPMN_NS = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
 const DMN15_NS = 'https://www.omg.org/spec/DMN/20230324/MODEL/';
 const MAX_XML_BYTES = 1_048_576; // 1 MiB XML size cap
+
 const VALID_DMN_HIT_POLICIES = new Set([
   'UNIQUE',
   'FIRST',
@@ -42,6 +45,30 @@ const FLOW_NODE_TAGS = new Set([
   'complexGateway',
 ]);
 
+const LABEL_REQUIRED_NODE_TAGS = new Set([
+  'startEvent',
+  'endEvent',
+  'intermediateCatchEvent',
+  'intermediateThrowEvent',
+  'boundaryEvent',
+  'exclusiveGateway',
+  'parallelGateway',
+  'inclusiveGateway',
+  'eventBasedGateway',
+  'complexGateway',
+]);
+
+const ARTIFACT_TAGS = new Set(['association', 'textAnnotation', 'group']);
+
+function unescapeXml(str) {
+  return str
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
 function stripComments(xml) {
   return xml.replace(/<!--[\s\S]*?-->/g, '');
 }
@@ -51,7 +78,7 @@ function parseAttrs(raw) {
   const re = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
   let m;
   while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = m[2];
+    attrs[m[1]] = unescapeXml(m[2]);
   }
   return attrs;
 }
@@ -73,7 +100,7 @@ function extractTags(xml, tagName) {
   const results = [];
   let m;
   while ((m = re.exec(xml)) !== null) {
-    results.push({ attrs: parseAttrs(m[1] ?? ''), body: m[2] ?? '', rawAttrs: m[1] ?? '' });
+    results.push({ attrs: parseAttrs(m[1] ?? ''), body: m[2] ?? '', rawAttrs: m[1] ?? '', index: m.index });
   }
   return results;
 }
@@ -83,13 +110,200 @@ function extractOpenTags(xml, tagName) {
   const results = [];
   let m;
   while ((m = re.exec(xml)) !== null) {
-    results.push({ attrs: parseAttrs(m[1] ?? '') });
+    results.push({ attrs: parseAttrs(m[1] ?? ''), index: m.index });
   }
   return results;
 }
 
 /**
- * Validate a single BPMN 2.0.2 XML string.
+ * Extract direct child element tag names in document order inside an XML element body.
+ */
+function extractDirectChildTags(body) {
+  const children = [];
+  const tokenRe = /<(\/)?(?:[A-Za-z0-9_-]+:)?([A-Za-z_][\w.-]*)\b[^>]*?(\/)?>/g;
+  let depth = 0;
+  let m;
+  while ((m = tokenRe.exec(body)) !== null) {
+    const isClose = Boolean(m[1]);
+    const tag = m[2];
+    const isSelfClose = Boolean(m[3]);
+    if (isClose) {
+      depth = Math.max(0, depth - 1);
+    } else if (isSelfClose) {
+      if (depth === 0) children.push({ tag, index: m.index });
+    } else {
+      if (depth === 0) children.push({ tag, index: m.index });
+      depth += 1;
+    }
+  }
+  return children;
+}
+
+/**
+ * Liang-Barsky parametric clipping test: returns true if open segment (p1->p2) strictly
+ * intersects the interior of axis-aligned box `box` (shrunk by `pad` px to ignore boundary grazing).
+ */
+function segmentIntersectsBoxInterior(p1, p2, box, pad = 2) {
+  const xMin = box.x + pad;
+  const xMax = box.x + box.w - pad;
+  const yMin = box.y + pad;
+  const yMax = box.y + box.h - pad;
+  if (xMin >= xMax || yMin >= yMax) return false;
+
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const p = [-dx, dx, -dy, dy];
+  const q = [p1.x - xMin, xMax - p1.x, p1.y - yMin, yMax - p1.y];
+
+  let u1 = 0;
+  let u2 = 1;
+  for (let i = 0; i < 4; i += 1) {
+    if (p[i] === 0) {
+      if (q[i] <= 0) return false;
+    } else {
+      const t = q[i] / p[i];
+      if (p[i] < 0) {
+        if (t > u2) return false;
+        if (t > u1) u1 = t;
+      } else {
+        if (t < u1) return false;
+        if (t < u2) u2 = t;
+      }
+    }
+  }
+  return u1 < u2;
+}
+
+function pointOnBoxBorder(pt, box, tol = 4) {
+  const withinX = pt.x >= box.x - tol && pt.x <= box.x + box.w + tol;
+  const withinY = pt.y >= box.y - tol && pt.y <= box.y + box.h + tol;
+  if (!withinX || !withinY) return false;
+  const nearLeft = Math.abs(pt.x - box.x) <= tol;
+  const nearRight = Math.abs(pt.x - (box.x + box.w)) <= tol;
+  const nearTop = Math.abs(pt.y - box.y) <= tol;
+  const nearBottom = Math.abs(pt.y - (box.y + box.h)) <= tol;
+  return nearLeft || nearRight || nearTop || nearBottom;
+}
+
+function boxContainedIn(inner, outer, tol = 2) {
+  return (
+    inner.x >= outer.x - tol &&
+    inner.y >= outer.y - tol &&
+    inner.x + inner.w <= outer.x + outer.w + tol &&
+    inner.y + inner.h <= outer.y + outer.h + tol
+  );
+}
+
+function splitFeelList(expr) {
+  const items = [];
+  let current = '';
+  let inString = false;
+  let depth = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === '"' && expr[i - 1] !== '\\') {
+      inString = !inString;
+      current += ch;
+    } else if (!inString && (ch === '(' || ch === '[')) {
+      depth += 1;
+      current += ch;
+    } else if (!inString && (ch === ')' || ch === ']')) {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+    } else if (!inString && depth === 0 && ch === ',') {
+      items.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim().length > 0) items.push(current.trim());
+  return items;
+}
+
+function isValidFeelUnaryAtom(atom) {
+  const t = atom.trim();
+  if (t === '-' || t === 'true' || t === 'false' || t === 'null') return true;
+  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return true;
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return true;
+  if (/^(<=|>=|<|>|!=)\s*-?\d+(?:\.\d+)?$/.test(t)) return true;
+  if (/^[\[\(\]]\s*-?\d+(?:\.\d+)?\s*\.\.\s*-?\d+(?:\.\d+)?\s*[\]\)\[]$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * Validate FEEL 1.5 unary test syntax for DMN <inputEntry>.
+ */
+export function isValidFeelUnaryTest(raw) {
+  const t = (raw ?? '').trim();
+  if (t === '' || t === '-') return true;
+  if (/==|\bin\s*\(/.test(t)) return false;
+  const notMatch = /^not\s*\(([\s\S]+)\)$/.exec(t);
+  if (notMatch) return isValidFeelUnaryTest(notMatch[1]);
+  const parts = splitFeelList(t);
+  if (parts.length === 0) return false;
+  return parts.every(isValidFeelUnaryAtom);
+}
+
+function isValidFeelOutputExpr(raw) {
+  const t = (raw ?? '').trim();
+  if (t === '') return false;
+  if (/==/.test(t)) return false;
+  if (t === 'true' || t === 'false' || t === 'null') return true;
+  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return true;
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return true;
+  if (/^\[[\s\S]*\]$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * Parse a numeric FEEL unary test into an interval { lo, loInc, hi, hiInc } or null if not numeric.
+ */
+function parseNumericInterval(expr) {
+  const t = (expr ?? '').trim();
+  const rangeMatch = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/.exec(t);
+  if (rangeMatch) {
+    return {
+      lo: Number(rangeMatch[2]),
+      loInc: rangeMatch[1] === '[',
+      hi: Number(rangeMatch[3]),
+      hiInc: rangeMatch[4] === ']',
+    };
+  }
+  const cmpMatch = /^(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)$/.exec(t);
+  if (cmpMatch) {
+    const [, op, numRaw] = cmpMatch;
+    const n = Number(numRaw);
+    if (op === '<=') return { lo: -Infinity, loInc: false, hi: n, hiInc: true };
+    if (op === '<') return { lo: -Infinity, loInc: false, hi: n, hiInc: false };
+    if (op === '>=') return { lo: n, loInc: true, hi: Infinity, hiInc: false };
+    if (op === '>') return { lo: n, loInc: false, hi: Infinity, hiInc: false };
+  }
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) {
+    const n = Number(t);
+    return { lo: n, loInc: true, hi: n, hiInc: true };
+  }
+  return null;
+}
+
+function intervalsOverlap(a, b) {
+  if (a.hi < b.lo || b.hi < a.lo) return false;
+  if (a.hi === b.lo && !(a.hiInc && b.loInc)) return false;
+  if (b.hi === a.lo && !(b.hiInc && a.loInc)) return false;
+  return true;
+}
+
+function nonNumericCellsCanOverlap(exprA, exprB) {
+  const a = (exprA ?? '').trim();
+  const b = (exprB ?? '').trim();
+  if (a === '-' || b === '-' || a === '' || b === '') return true;
+  const setA = new Set(splitFeelList(a));
+  const setB = splitFeelList(b);
+  return setB.some((item) => setA.has(item));
+}
+
+/**
+ * Validate a single BPMN 2.0.2 XML string (OMG XSD order, Analytic typing, FEEL 1.5, Soundness, strict DI).
  */
 export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   const errors = [];
@@ -113,7 +327,6 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     }
   }
 
-  // Extract processes
   const processes = extractTags(xml, 'process');
   if (processes.length === 0) {
     errors.push({ code: 'BPMN_NO_PROCESS', file: fileLabel, detail: 'No <bpmn:process> element found' });
@@ -121,17 +334,43 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   }
 
   const nodeToPool = new Map();
+  const nodeToLane = new Map();
+  const nodeToSubProcess = new Map();
+  const allFlowNodes = new Map();
+  const allBoundaries = new Set();
+  const allNamedFlows = new Map();
   const requiredShapeIds = new Set([...poolIds]);
   const requiredEdgeIds = new Set();
+  const edgeEndpoints = new Map();
 
   for (const proc of processes) {
     const procId = proc.attrs.id ?? '<unnamed>';
     const poolId = processToPool.get(procId) ?? procId;
     const body = proc.body;
 
-    // Lanes
-    for (const lane of extractOpenTags(body, 'lane')) {
-      if (lane.attrs.id) requiredShapeIds.add(lane.attrs.id);
+    // OMG XSD tProcess element order: documentation/laneSet -> flowElement* -> artifact*
+    let seenArtifact = false;
+    for (const child of extractDirectChildTags(body)) {
+      if (ARTIFACT_TAGS.has(child.tag)) {
+        seenArtifact = true;
+      } else if (seenArtifact && (child.tag === 'sequenceFlow' || FLOW_NODE_TAGS.has(child.tag) || child.tag === 'laneSet')) {
+        errors.push({
+          code: 'BPMN_XSD_ELEMENT_ORDER',
+          file: fileLabel,
+          detail: `<${child.tag}> violates OMG XSD tProcess element order (laneSet -> flowElement* -> artifact*) in '${procId}'`,
+        });
+      }
+    }
+
+    // Lanes & flowNodeRef mapping
+    for (const lane of extractTags(body, 'lane')) {
+      const laneId = lane.attrs.id;
+      if (!laneId) continue;
+      requiredShapeIds.add(laneId);
+      for (const ref of extractTags(lane.body, 'flowNodeRef')) {
+        const refId = ref.body.trim();
+        if (refId) nodeToLane.set(refId, laneId);
+      }
     }
 
     // Collect top-level and nested flow nodes
@@ -148,7 +387,15 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       for (const el of extractOpenTags(body, tag)) {
         const id = el.attrs.id;
         if (!id) continue;
+        if (tag === 'task') {
+          errors.push({
+            code: 'BPMN_GENERIC_TASK_ANALYTIC',
+            file: fileLabel,
+            detail: `Generic <bpmn:task> '${id}' is forbidden in Analytic strict mode (use typed task)`,
+          });
+        }
         flowNodes.set(id, { tag, attrs: el.attrs });
+        allFlowNodes.set(id, { tag, attrs: el.attrs, poolId });
         nodeToPool.set(id, poolId);
         requiredShapeIds.add(id);
         if (el.attrs.isForCompensation === 'true') {
@@ -157,10 +404,19 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Check boundary events (Error must be interrupting; Compensation must be non-interrupting & associated)
+    for (const [spId, spBody] of subProcessBodies.entries()) {
+      for (const tag of FLOW_NODE_TAGS) {
+        for (const el of extractOpenTags(spBody, tag)) {
+          if (el.attrs.id) nodeToSubProcess.set(el.attrs.id, spId);
+        }
+      }
+    }
+
+    // Boundary events
     for (const be of extractTags(body, 'boundaryEvent')) {
       const id = be.attrs.id;
       if (!id) continue;
+      allBoundaries.add(id);
       const cancelAct = be.attrs.cancelActivity !== 'false';
       const isError = /<(?:[A-Za-z0-9_-]+:)?errorEventDefinition\b/.test(be.body);
       const isComp = /<(?:[A-Za-z0-9_-]+:)?compensateEventDefinition\b/.test(be.body);
@@ -177,8 +433,8 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Sequence flows
-    const seqFlows = extractOpenTags(body, 'sequenceFlow');
+    // Sequence flows + FEEL conditionExpression syntax check
+    const seqFlows = extractTags(body, 'sequenceFlow');
     const outMap = new Map();
     const inMap = new Map();
     for (const id of flowNodes.keys()) {
@@ -187,8 +443,25 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     }
 
     for (const sf of seqFlows) {
-      const { id, sourceRef, targetRef } = sf.attrs;
-      if (id) requiredEdgeIds.add(id);
+      const { id, sourceRef, targetRef, name } = sf.attrs;
+      if (id) {
+        requiredEdgeIds.add(id);
+        edgeEndpoints.set(id, { sourceRef, targetRef, kind: 'sequenceFlow' });
+        if (name && name.trim().length > 0) {
+          allNamedFlows.set(id, { tag: 'sequenceFlow', name });
+        }
+      }
+      const conds = extractTags(sf.body, 'conditionExpression');
+      for (const cond of conds) {
+        const expr = unescapeXml(cond.body).trim();
+        if (/==|\bin\s*\(/.test(expr)) {
+          errors.push({
+            code: 'BPMN_CONDITION_SYNTAX_NON_FEEL',
+            file: fileLabel,
+            detail: `conditionExpression on '${id ?? '?'}' uses Python-style '==' or 'in (...)' instead of OMG FEEL 1.5`,
+          });
+        }
+      }
       if (!sourceRef || !targetRef || !flowNodes.has(sourceRef) || !flowNodes.has(targetRef)) {
         errors.push({ code: 'BPMN_SEQFLOW_BROKEN_REF', file: fileLabel, detail: `SequenceFlow ${id ?? '?'} references node outside process ${procId} (cross-pool or missing)` });
         continue;
@@ -201,7 +474,10 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     const compAssociatedSources = new Set();
     for (const assoc of extractOpenTags(body, 'association')) {
       const { id, sourceRef, targetRef } = assoc.attrs;
-      if (id) requiredEdgeIds.add(id);
+      if (id) {
+        requiredEdgeIds.add(id);
+        edgeEndpoints.set(id, { sourceRef, targetRef, kind: 'association' });
+      }
       if (!sourceRef || !targetRef || !flowNodes.has(sourceRef) || !flowNodes.has(targetRef)) {
         errors.push({ code: 'BPMN_ASSOC_BROKEN_REF', file: fileLabel, detail: `Association ${id ?? '?'} has invalid endpoint` });
       } else if (boundaryInfo.get(sourceRef)?.isComp) {
@@ -217,7 +493,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Check XOR gateways with >= 2 outgoing flows have default
+    // XOR gateways with >= 2 outgoing flows must declare a valid default
     for (const [id, info] of flowNodes.entries()) {
       if (info.tag === 'exclusiveGateway') {
         const outs = outMap.get(id) ?? [];
@@ -230,16 +506,8 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Soundness BFS: identify start & end nodes in process scope (excluding nested subProcess internals handled separately)
-    const nestedIds = new Set();
-    for (const spBody of subProcessBodies.values()) {
-      for (const tag of FLOW_NODE_TAGS) {
-        for (const el of extractOpenTags(spBody, tag)) {
-          if (el.attrs.id) nestedIds.add(el.attrs.id);
-        }
-      }
-    }
-
+    // Soundness BFS (process scope)
+    const nestedIds = new Set(nodeToSubProcess.keys());
     const topNodes = [...flowNodes.entries()].filter(([id]) => !nestedIds.has(id));
     const starts = topNodes.filter(([, info]) => info.tag === 'startEvent').map(([id]) => id);
     const ends = topNodes.filter(([, info]) => info.tag === 'endEvent').map(([id]) => id);
@@ -251,7 +519,6 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       errors.push({ code: 'BPMN_NO_END_EVENT', file: fileLabel, detail: `Process ${procId} has no EndEvent` });
     }
 
-    // Forward reachability (include boundary events attached to reachable activities + compensation targets)
     const reachable = new Set(starts);
     const q = [...starts];
     while (q.length > 0) {
@@ -276,7 +543,6 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Reverse reachability to EndEvent (no sink traps, except compensation boundary/targets)
     const canEnd = new Set(ends);
     const rq = [...ends];
     while (rq.length > 0) {
@@ -297,7 +563,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Internal SubProcess soundness BFS
+    // SubProcess internal soundness BFS
     for (const [spId, spBody] of subProcessBodies.entries()) {
       const spNodes = new Map();
       for (const tag of FLOW_NODE_TAGS) {
@@ -332,11 +598,16 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     }
   }
 
-  // Message flows: must cross pools (never intra-pool)
-  const msgFlows = extractOpenTags(xml, 'messageFlow');
-  for (const mf of msgFlows) {
-    const { id, sourceRef, targetRef } = mf.attrs;
-    if (id) requiredEdgeIds.add(id);
+  // Message flows: must cross pools
+  for (const mf of extractOpenTags(xml, 'messageFlow')) {
+    const { id, sourceRef, targetRef, name } = mf.attrs;
+    if (id) {
+      requiredEdgeIds.add(id);
+      edgeEndpoints.set(id, { sourceRef, targetRef, kind: 'messageFlow' });
+      if (name && name.trim().length > 0) {
+        allNamedFlows.set(id, { tag: 'messageFlow', name });
+      }
+    }
     const srcPool = poolIds.has(sourceRef) ? sourceRef : nodeToPool.get(sourceRef);
     const tgtPool = poolIds.has(targetRef) ? targetRef : nodeToPool.get(targetRef);
     if (!srcPool || !tgtPool) {
@@ -346,26 +617,146 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     }
   }
 
-  // BPMN DI coverage: 100% shapes & 100% edges with >= 2 waypoints
-  const shapes = new Set(extractOpenTags(xml, 'BPMNShape').map((s) => s.attrs.bpmnElement).filter(Boolean));
+  // BPMN DI coverage, geometry, z-order, containment, anchoring, Liang-Barsky crossings & BPMNLabel
+  const shapeInfo = new Map();
+  let shapeOrder = 0;
+  for (const sh of extractTags(xml, 'BPMNShape')) {
+    const elId = sh.attrs.bpmnElement;
+    if (!elId) continue;
+    const boundsTags = extractOpenTags(sh.body, 'Bounds');
+    const b = boundsTags[0]?.attrs;
+    const bounds = b
+      ? { x: Number(b.x), y: Number(b.y), w: Number(b.width), h: Number(b.height) }
+      : null;
+    const hasLabel = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_-]+:)?Bounds\b/.test(sh.body);
+    shapeInfo.set(elId, { bounds, hasLabel, order: shapeOrder });
+    shapeOrder += 1;
+  }
+
   for (const id of requiredShapeIds) {
-    if (!shapes.has(id)) {
+    if (!shapeInfo.has(id)) {
       errors.push({ code: 'BPMN_DI_MISSING_SHAPE', file: fileLabel, detail: `Missing <bpmndi:BPMNShape> for element ${id}` });
     }
   }
 
+  // Z-order, Pool/Lane/SubProcess containment, and BPMNLabel on named events/gateways
+  for (const [nodeId, info] of allFlowNodes.entries()) {
+    const sh = shapeInfo.get(nodeId);
+    if (!sh) continue;
+
+    if (LABEL_REQUIRED_NODE_TAGS.has(info.tag) && info.attrs.name && info.attrs.name.trim().length > 0 && !sh.hasLabel) {
+      errors.push({
+        code: 'BPMN_DI_MISSING_LABEL',
+        file: fileLabel,
+        detail: `Named <${info.tag}> '${nodeId}' missing <bpmndi:BPMNLabel><dc:Bounds .../></bpmndi:BPMNLabel>`,
+      });
+    }
+
+    if (!sh.bounds) continue;
+    const laneId = nodeToLane.get(nodeId);
+    if (laneId && shapeInfo.has(laneId)) {
+      const laneSh = shapeInfo.get(laneId);
+      if (laneSh.order > sh.order) {
+        errors.push({
+          code: 'BPMN_DI_ZORDER_LANE',
+          file: fileLabel,
+          detail: `Lane '${laneId}' appears after child node '${nodeId}' in BPMNPlane (inverted z-order)`,
+        });
+      }
+      if (laneSh.bounds && !allBoundaries.has(nodeId) && !boxContainedIn(sh.bounds, laneSh.bounds, 4)) {
+        errors.push({
+          code: 'BPMN_DI_CONTAINMENT',
+          file: fileLabel,
+          detail: `Node '${nodeId}' bounds fall outside its Lane '${laneId}'`,
+        });
+      }
+    }
+
+    const spId = nodeToSubProcess.get(nodeId);
+    if (spId && shapeInfo.has(spId)) {
+      const spSh = shapeInfo.get(spId);
+      if (spSh.bounds && !boxContainedIn(sh.bounds, spSh.bounds, 4)) {
+        errors.push({
+          code: 'BPMN_DI_CONTAINMENT',
+          file: fileLabel,
+          detail: `Node '${nodeId}' bounds fall outside its SubProcess '${spId}'`,
+        });
+      }
+    }
+  }
+
+  // BPMNEdge checks: waypoints >= 2, border anchoring, Liang-Barsky crossings, and BPMNLabel on named flows
   const edgesMap = new Map();
   for (const edge of extractTags(xml, 'BPMNEdge')) {
     const elId = edge.attrs.bpmnElement;
     if (!elId) continue;
-    const waypoints = extractOpenTags(edge.body, 'waypoint');
-    edgesMap.set(elId, waypoints.length);
+    const waypoints = extractOpenTags(edge.body, 'waypoint').map((wp) => ({
+      x: Number(wp.attrs.x),
+      y: Number(wp.attrs.y),
+    }));
+    const hasLabel = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_-]+:)?Bounds\b/.test(edge.body);
+    edgesMap.set(elId, { waypoints, hasLabel });
   }
+
   for (const id of requiredEdgeIds) {
     if (!edgesMap.has(id)) {
       errors.push({ code: 'BPMN_DI_MISSING_EDGE', file: fileLabel, detail: `Missing <bpmndi:BPMNEdge> for flow ${id}` });
-    } else if (edgesMap.get(id) < 2) {
-      errors.push({ code: 'BPMN_DI_INSUFFICIENT_WAYPOINTS', file: fileLabel, detail: `BPMNEdge for ${id} requires >= 2 waypoints` });
+      continue;
+    }
+    const { waypoints, hasLabel } = edgesMap.get(id);
+    if (waypoints.length < 2 || waypoints.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y))) {
+      errors.push({ code: 'BPMN_DI_INSUFFICIENT_WAYPOINTS', file: fileLabel, detail: `BPMNEdge for ${id} requires >= 2 numeric waypoints` });
+      continue;
+    }
+
+    if (allNamedFlows.has(id) && !hasLabel) {
+      const { tag } = allNamedFlows.get(id);
+      errors.push({
+        code: 'BPMN_DI_MISSING_LABEL',
+        file: fileLabel,
+        detail: `Named <${tag}> '${id}' missing <bpmndi:BPMNLabel><dc:Bounds .../></bpmndi:BPMNLabel>`,
+      });
+    }
+
+    const ep = edgeEndpoints.get(id);
+    if (!ep) continue;
+    const srcSh = shapeInfo.get(ep.sourceRef);
+    const tgtSh = shapeInfo.get(ep.targetRef);
+
+    if (srcSh?.bounds && !pointOnBoxBorder(waypoints[0], srcSh.bounds, 4)) {
+      errors.push({
+        code: 'BPMN_DI_WAYPOINT_ANCHOR',
+        file: fileLabel,
+        detail: `BPMNEdge '${id}' start waypoint (${waypoints[0].x},${waypoints[0].y}) is not anchored to source '${ep.sourceRef}' border`,
+      });
+    }
+    const lastWp = waypoints[waypoints.length - 1];
+    if (tgtSh?.bounds && !pointOnBoxBorder(lastWp, tgtSh.bounds, 4)) {
+      errors.push({
+        code: 'BPMN_DI_WAYPOINT_ANCHOR',
+        file: fileLabel,
+        detail: `BPMNEdge '${id}' end waypoint (${lastWp.x},${lastWp.y}) is not anchored to target '${ep.targetRef}' border`,
+      });
+    }
+
+    // Liang-Barsky intersection check against non-endpoint, non-subProcess flow nodes
+    for (let i = 0; i < waypoints.length - 1; i += 1) {
+      const p1 = waypoints[i];
+      const p2 = waypoints[i + 1];
+      for (const [nodeId, nodeMeta] of allFlowNodes.entries()) {
+        if (nodeId === ep.sourceRef || nodeId === ep.targetRef) continue;
+        if (nodeMeta.tag === 'subProcess') continue;
+        if (allBoundaries.has(nodeId)) continue;
+        const nSh = shapeInfo.get(nodeId);
+        if (!nSh?.bounds) continue;
+        if (segmentIntersectsBoxInterior(p1, p2, nSh.bounds, 2)) {
+          errors.push({
+            code: 'BPMN_DI_EDGE_CROSSING',
+            file: fileLabel,
+            detail: `BPMNEdge '${id}' segment (${p1.x},${p1.y})->(${p2.x},${p2.y}) crosses through node '${nodeId}'`,
+          });
+        }
+      }
     }
   }
 
@@ -373,7 +764,8 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
 }
 
 /**
- * Validate a single DMN 1.5 XML string.
+ * Validate a single DMN 1.5 XML string (DMNDI, FEEL 1.5 syntax, fail-closed defaults,
+ * unreachable defaults, and DMN 1.5 §8.2.11 numeric range overlap).
  */
 export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
   const errors = [];
@@ -386,11 +778,17 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     errors.push({ code: 'DMN_MISSING_15_NS', file: fileLabel, detail: `Missing OMG DMN 1.5 namespace (${DMN15_NS})` });
   }
 
-  // Collect DRD IDs for href integrity
+  // Collect DRD IDs & requirements for href and DMNDI integrity
   const definedIds = new Set();
   for (const tag of ['inputData', 'decision', 'knowledgeSource', 'businessKnowledgeModel']) {
     for (const el of extractOpenTags(xml, tag)) {
       if (el.attrs.id) definedIds.add(el.attrs.id);
+    }
+  }
+  const requiredReqIds = new Set();
+  for (const reqTag of ['informationRequirement', 'authorityRequirement', 'knowledgeRequirement']) {
+    for (const el of extractOpenTags(xml, reqTag)) {
+      if (el.attrs.id) requiredReqIds.add(el.attrs.id);
     }
   }
   for (const reqTag of ['requiredInput', 'requiredDecision', 'requiredAuthority', 'requiredKnowledge']) {
@@ -399,6 +797,26 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       const targetId = href.startsWith('#') ? href.slice(1) : href;
       if (!targetId || !definedIds.has(targetId)) {
         errors.push({ code: 'DMN_DRD_BROKEN_HREF', file: fileLabel, detail: `${reqTag} href="${href}" target not found in DRD` });
+      }
+    }
+  }
+
+  // DMNDI visual interchange check
+  const dmndiBlocks = extractTags(xml, 'DMNDI');
+  if (dmndiBlocks.length === 0) {
+    errors.push({ code: 'DMN_MISSING_DMNDI', file: fileLabel, detail: 'Missing <dmndi:DMNDI> DRD visual interchange block' });
+  } else {
+    const dmndiBody = dmndiBlocks[0].body;
+    const dmnShapes = new Set(extractOpenTags(dmndiBody, 'DMNShape').map((s) => s.attrs.dmnElementRef).filter(Boolean));
+    for (const id of definedIds) {
+      if (!dmnShapes.has(id)) {
+        errors.push({ code: 'DMN_DMNDI_MISSING_SHAPE', file: fileLabel, detail: `Missing <dmndi:DMNShape> for DRD element '${id}'` });
+      }
+    }
+    const dmnEdges = new Set(extractOpenTags(dmndiBody, 'DMNEdge').map((e) => e.attrs.dmnElementRef).filter(Boolean));
+    for (const reqId of requiredReqIds) {
+      if (!dmnEdges.has(reqId)) {
+        errors.push({ code: 'DMN_DMNDI_MISSING_EDGE', file: fileLabel, detail: `Missing <dmndi:DMNEdge> for requirement '${reqId}'` });
       }
     }
   }
@@ -427,25 +845,123 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       errors.push({ code: 'DMN_NO_RULES', file: fileLabel, detail: `Table ${tblId} has no <rule> rows` });
     }
 
+    const parsedRules = rules.map((rule) => {
+      const ruleId = rule.attrs.id ?? '<unnamed>';
+      const inEntries = extractTags(rule.body, 'inputEntry').map((ie) => {
+        const t = extractTags(ie.body, 'text');
+        return t.length > 0 ? unescapeXml(t[0].body).trim() : '';
+      });
+      const outEntries = extractTags(rule.body, 'outputEntry').map((oe) => {
+        const t = extractTags(oe.body, 'text');
+        return t.length > 0 ? unescapeXml(t[0].body).trim() : '';
+      });
+      const isCatchAll = inEntries.length > 0 && inEntries.every((e) => e === '-' || e === '');
+      return { id: ruleId, inEntries, outEntries, isCatchAll };
+    });
+
+    const hasCatchAllRule = parsedRules.some((r) => r.isCatchAll);
+    const hasAnyDefaultOutput = outputs.some((o) => /<(?:[A-Za-z0-9_-]+:)?defaultOutputEntry\b/.test(o.body));
+
+    if ((hp === 'FIRST' || hp === 'UNIQUE') && hasCatchAllRule && hasAnyDefaultOutput) {
+      errors.push({
+        code: 'DMN_UNREACHABLE_DEFAULT_OUTPUT',
+        file: fileLabel,
+        detail: `${hp} decisionTable '${tblId}' declares <defaultOutputEntry> alongside an all-'-' catch-all rule (unreachable dead default)`,
+      });
+    }
+
+    const outputAllowedSets = [];
     for (const out of outputs) {
       const outId = out.attrs.id ?? '<unnamed>';
-      if (!/<(?:[A-Za-z0-9_-]+:)?defaultOutputEntry\b/.test(out.body)) {
-        errors.push({ code: 'DMN_MISSING_DEFAULT_OUTPUT', file: fileLabel, detail: `Output ${outId} in ${tblId} lacks fail-closed <defaultOutputEntry>` });
+      const hasDef = /<(?:[A-Za-z0-9_-]+:)?defaultOutputEntry\b/.test(out.body);
+      if (!hasDef && !hasCatchAllRule) {
+        errors.push({ code: 'DMN_MISSING_DEFAULT_OUTPUT', file: fileLabel, detail: `Output ${outId} in ${tblId} lacks fail-closed <defaultOutputEntry> or catch-all rule` });
       }
-      if ((hp === 'PRIORITY' || hp === 'OUTPUT ORDER') && !/<(?:[A-Za-z0-9_-]+:)?outputValues\b/.test(out.body)) {
+      const ovTags = extractTags(out.body, 'outputValues');
+      if ((hp === 'PRIORITY' || hp === 'OUTPUT ORDER') && ovTags.length === 0) {
         errors.push({ code: 'DMN_PRIORITY_MISSING_OUTPUT_VALUES', file: fileLabel, detail: `Output ${outId} in ${hp} table ${tblId} requires <outputValues>` });
+      }
+      if (ovTags.length > 0) {
+        const ovText = extractTags(ovTags[0].body, 'text')[0]?.body ?? '';
+        outputAllowedSets.push(new Set(splitFeelList(unescapeXml(ovText))));
+      } else {
+        outputAllowedSets.push(null);
       }
     }
 
-    for (const rule of rules) {
-      const ruleId = rule.attrs.id ?? '<unnamed>';
-      const inEntries = extractTags(rule.body, 'inputEntry');
-      const outEntries = extractTags(rule.body, 'outputEntry');
-      if (inEntries.length !== inputs.length) {
-        errors.push({ code: 'DMN_RULE_INPUT_ARITY', file: fileLabel, detail: `Rule ${ruleId} has ${inEntries.length} inputEntries, expected ${inputs.length}` });
+    // Rule arity, FEEL 1.5 syntax, and outputValues membership
+    for (const rule of parsedRules) {
+      if (rule.inEntries.length !== inputs.length) {
+        errors.push({ code: 'DMN_RULE_INPUT_ARITY', file: fileLabel, detail: `Rule ${rule.id} has ${rule.inEntries.length} inputEntries, expected ${inputs.length}` });
       }
-      if (outEntries.length !== outputs.length) {
-        errors.push({ code: 'DMN_RULE_OUTPUT_ARITY', file: fileLabel, detail: `Rule ${ruleId} has ${outEntries.length} outputEntries, expected ${outputs.length}` });
+      if (rule.outEntries.length !== outputs.length) {
+        errors.push({ code: 'DMN_RULE_OUTPUT_ARITY', file: fileLabel, detail: `Rule ${rule.id} has ${rule.outEntries.length} outputEntries, expected ${outputs.length}` });
+      }
+      for (let i = 0; i < rule.inEntries.length; i += 1) {
+        if (!isValidFeelUnaryTest(rule.inEntries[i])) {
+          errors.push({
+            code: 'DMN_FEEL_SYNTAX_ERROR',
+            file: fileLabel,
+            detail: `Rule ${rule.id} inputEntry[${i}] '${rule.inEntries[i]}' is not valid FEEL 1.5 unary test syntax`,
+          });
+        }
+      }
+      for (let j = 0; j < rule.outEntries.length; j += 1) {
+        if (!isValidFeelOutputExpr(rule.outEntries[j])) {
+          errors.push({
+            code: 'DMN_FEEL_SYNTAX_ERROR',
+            file: fileLabel,
+            detail: `Rule ${rule.id} outputEntry[${j}] '${rule.outEntries[j]}' is not valid FEEL 1.5 output expression`,
+          });
+        }
+        const allowed = outputAllowedSets[j];
+        if (allowed && !allowed.has(rule.outEntries[j])) {
+          errors.push({
+            code: 'DMN_OUTPUT_VALUE_NOT_ALLOWED',
+            file: fileLabel,
+            detail: `Rule ${rule.id} outputEntry[${j}] '${rule.outEntries[j]}' is not listed in <outputValues>`,
+          });
+        }
+      }
+    }
+
+    // DMN 1.5 §8.2.11 numeric range overlap check for UNIQUE / PRIORITY tables
+    if (hp === 'UNIQUE' || hp === 'PRIORITY') {
+      const numericCols = inputs
+        .map((inp, idx) => {
+          const expr = extractOpenTags(inp.body, 'inputExpression')[0];
+          return expr?.attrs?.typeRef === 'number' ? idx : -1;
+        })
+        .filter((idx) => idx >= 0);
+
+      for (const colIdx of numericCols) {
+        for (let a = 0; a < parsedRules.length; a += 1) {
+          for (let b = a + 1; b < parsedRules.length; b += 1) {
+            const rA = parsedRules[a];
+            const rB = parsedRules[b];
+            const intA = parseNumericInterval(rA.inEntries[colIdx]);
+            const intB = parseNumericInterval(rB.inEntries[colIdx]);
+            if (!intA || !intB) continue;
+            if (!intervalsOverlap(intA, intB)) continue;
+
+            // Check whether all other columns can simultaneously match
+            let otherColsOverlap = true;
+            for (let k = 0; k < inputs.length; k += 1) {
+              if (k === colIdx) continue;
+              if (!nonNumericCellsCanOverlap(rA.inEntries[k], rB.inEntries[k])) {
+                otherColsOverlap = false;
+                break;
+              }
+            }
+            if (otherColsOverlap) {
+              errors.push({
+                code: 'DMN_NUMERIC_RANGE_OVERLAP',
+                file: fileLabel,
+                detail: `${hp} table '${tblId}' rules '${rA.id}' (${rA.inEntries[colIdx]}) and '${rB.id}' (${rB.inEntries[colIdx]}) overlap on numeric input column ${colIdx}`,
+              });
+            }
+          }
+        }
       }
     }
   }
@@ -479,6 +995,7 @@ export function validateModelDirectories({ bpmnDir, dmnDir }) {
   const bpmnFiles = listFilesSafe(bpmnDir, '.bpmn');
   const dmnFiles = listFilesSafe(dmnDir, '.dmn');
   const errors = [];
+  const warnings = [];
 
   for (const file of bpmnFiles) {
     const raw = fs.readFileSync(file, 'utf8');
@@ -491,12 +1008,14 @@ export function validateModelDirectories({ bpmnDir, dmnDir }) {
 
   return {
     tool: 'validate-models',
-    version: '1.0.0',
+    version: '2.0.0',
     bpmn_scanned: bpmnFiles.length,
     dmn_scanned: dmnFiles.length,
     errors_count: errors.length,
+    warnings_count: warnings.length,
     errors,
-    status: errors.length === 0 && bpmnFiles.length > 0 && dmnFiles.length > 0 ? 'PASS' : 'FAIL',
+    warnings,
+    status: errors.length === 0 && warnings.length === 0 && bpmnFiles.length > 0 && dmnFiles.length > 0 ? 'PASS' : 'FAIL',
   };
 }
 
@@ -537,7 +1056,7 @@ if (isMain) {
     if (cli.json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
-      console.log(`[${report.status}] bpmn=${report.bpmn_scanned} dmn=${report.dmn_scanned} errors=${report.errors_count}`);
+      console.log(`[${report.status}] bpmn=${report.bpmn_scanned} dmn=${report.dmn_scanned} errors=${report.errors_count} warnings=${report.warnings_count}`);
     }
     process.exit(report.status === 'PASS' ? 0 : 1);
   } catch (err) {
