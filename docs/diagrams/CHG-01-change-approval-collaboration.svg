@@ -39,7 +39,7 @@
   </g>
   <g data-element-id="Start_ChangeNeed_01" data-type="startEvent">
     <circle cx="138" cy="240" r="18" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="138" y="273.4">Production change</tspan><tspan x="138" y="285.3">requested</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="138" y="267.4">Production</tspan><tspan x="138" y="279.3">change</tspan><tspan x="138" y="291.2">requested</tspan></text>
   </g>
   <g data-element-id="Task_SubmitRFC_01" data-type="sendTask">
     <rect x="200" y="200" width="150" height="80" rx="8" fill="#EBF5FB" stroke="#0072B2" stroke-width="1.8"/>
@@ -48,14 +48,18 @@
   </g>
   <g data-element-id="GW_WaitCAB_01" data-type="eventBasedGateway">
     <polygon points="420,215 445,240 420,265 395,240" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
-    <circle cx="420" cy="240" r="11" fill="none" stroke="#0F172A" stroke-width="1.5"/>
-    <circle cx="420" cy="240" r="8" fill="none" stroke="#0F172A" stroke-width="1.2"/>
+    <g data-icon="eventBased">
+      <circle cx="420" cy="240" r="11" fill="none" stroke="#0F172A" stroke-width="1.5"/>
+      <circle cx="420" cy="240" r="8.5" fill="none" stroke="#0F172A" stroke-width="1.2"/>
+      <polygon points="420.0,234.0 425.7,238.1 423.5,244.9 416.5,244.9 414.3,238.1" fill="none" stroke="#0F172A" stroke-width="1.2"/>
+    </g>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="420" y="281.3">Await governance</tspan><tspan x="420" y="293.8">verdict or 24h SLA</tspan></text>
   </g>
   <g data-element-id="Catch_Approved_01" data-type="intermediateCatchEvent">
     <circle cx="518" cy="110" r="18" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
     <circle cx="518" cy="110" r="14.5" fill="none" stroke="#E69F00" stroke-width="1.3"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="518" y="147.3">Approval received</tspan></text>
+    <g data-icon="message"><rect x="511" y="105" width="14" height="10" rx="1" fill="none" stroke="#E69F00" stroke-width="1.3"/><path d="M 511 105 L 518 111 L 525 105" fill="none" stroke="#E69F00" stroke-width="1.3"/></g>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="518" y="141.4">Approval</tspan><tspan x="518" y="153.3">received</tspan></text>
   </g>
   <g data-element-id="Task_ExecuteRelease_01" data-type="serviceTask">
     <rect x="600" y="70" width="170" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
@@ -65,7 +69,8 @@
   <g data-element-id="Boundary_CompRollback_01" data-type="boundaryEvent">
     <circle cx="685" cy="150" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="2"/>
     <circle cx="685" cy="150" r="14.5" fill="none" stroke="#D55E00" stroke-width="1.3"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="623" y="183.3">Rollback triggered</tspan></text>
+    <path data-icon="compensate" d="M 678 150 L 684 145 L 684 155 Z M 685 150 L 691 145 L 691 155 Z" fill="none" stroke="#D55E00" stroke-width="1.2" stroke-linejoin="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="623" y="177.4">Rollback</tspan><tspan x="623" y="189.3">triggered</tspan></text>
   </g>
   <g data-element-id="Task_AutoRollback_01" data-type="serviceTask">
     <rect x="605" y="200" width="160" height="80" rx="8" fill="#FFF5F0" stroke="#D55E00" stroke-width="1.8"/>
@@ -80,12 +85,14 @@
   <g data-element-id="Boundary_DeployError_01" data-type="boundaryEvent">
     <circle cx="915" cy="150" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="2"/>
     <circle cx="915" cy="150" r="14.5" fill="none" stroke="#D55E00" stroke-width="1.3"/>
+    <path data-icon="error" d="M 909 155 L 913 145 L 917 151 L 921 145 L 917 155 L 913 149 Z" fill="none" stroke="#D55E00" stroke-width="1.2" stroke-linejoin="round"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="981" y="171.4">Smoke test /</tspan><tspan x="981" y="183.3">health failure</tspan></text>
   </g>
   <g data-element-id="Throw_CompRollback_01" data-type="intermediateThrowEvent">
     <circle cx="978" cy="240" r="18" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
     <circle cx="978" cy="240" r="14.5" fill="none" stroke="#E69F00" stroke-width="1.3"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="978" y="273.4">Trigger automated</tspan><tspan x="978" y="285.3">rollback</tspan></text>
+    <path data-icon="compensate" d="M 971 240 L 977 235 L 977 245 Z M 978 240 L 984 235 L 984 245 Z" fill="#E69F00" stroke="#E69F00" stroke-width="1.2" stroke-linejoin="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="978" y="267.4">Trigger</tspan><tspan x="978" y="279.3">automated</tspan><tspan x="978" y="291.2">rollback</tspan></text>
   </g>
   <g data-element-id="Call_OpenIncident_01" data-type="callActivity">
     <rect x="1060" y="200" width="180" height="80" rx="8" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
@@ -98,12 +105,13 @@
   </g>
   <g data-element-id="End_ChangeReleased_01" data-type="endEvent">
     <circle cx="1458" cy="110" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1458" y="143.4">Change deployed &amp;</tspan><tspan x="1458" y="155.3">verified</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1458" y="143.4">Change deployed</tspan><tspan x="1458" y="155.3">&amp; verified</tspan></text>
   </g>
   <g data-element-id="Catch_Rejected_01" data-type="intermediateCatchEvent">
     <circle cx="518" cy="355" r="18" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
     <circle cx="518" cy="355" r="14.5" fill="none" stroke="#E69F00" stroke-width="1.3"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="518" y="392.3">Rejection received</tspan></text>
+    <g data-icon="message"><rect x="511" y="350" width="14" height="10" rx="1" fill="none" stroke="#E69F00" stroke-width="1.3"/><path d="M 511 350 L 518 356 L 525 350" fill="none" stroke="#E69F00" stroke-width="1.3"/></g>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="518" y="386.4">Rejection</tspan><tspan x="518" y="398.3">received</tspan></text>
   </g>
   <g data-element-id="Task_CloseRejected_01" data-type="userTask">
     <rect x="600" y="315" width="170" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
@@ -117,6 +125,7 @@
   <g data-element-id="Catch_SlaTimeout_01" data-type="intermediateCatchEvent">
     <circle cx="518" cy="455" r="18" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
     <circle cx="518" cy="455" r="14.5" fill="none" stroke="#E69F00" stroke-width="1.3"/>
+    <g data-icon="timer"><circle cx="518" cy="455" r="7.5" fill="none" stroke="#E69F00" stroke-width="1.3"/><path d="M 518 450 L 518 455 L 522 457" fill="none" stroke="#E69F00" stroke-width="1.4" stroke-linecap="round"/></g>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="518" y="486.4">24h CAB SLA</tspan><tspan x="518" y="498.3">elapsed</tspan></text>
   </g>
   <g data-element-id="Task_EscalateSla_01" data-type="userTask">
@@ -126,10 +135,12 @@
   </g>
   <g data-element-id="End_SlaEscalated_01" data-type="endEvent">
     <circle cx="848" cy="455" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="848" y="486.4">Escalated on SLA</tspan><tspan x="848" y="498.3">breach</tspan></text>
+    <path data-icon="escalation" d="M 848 448 L 854 460 L 848 456.5 L 842 460 Z" fill="#D55E00" stroke="#D55E00" stroke-width="1.3" stroke-linejoin="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="848" y="486.4">Escalated on</tspan><tspan x="848" y="498.3">SLA breach</tspan></text>
   </g>
   <g data-element-id="Start_MsgRFC_01" data-type="startEvent">
     <circle cx="275" cy="630" r="18" fill="#ECFDF5" stroke="#009E73" stroke-width="2"/>
+    <g data-icon="message"><rect x="268" y="625" width="14" height="10" rx="1" fill="none" stroke="#009E73" stroke-width="1.3"/><path d="M 268 625 L 275 631 L 282 625" fill="none" stroke="#009E73" stroke-width="1.3"/></g>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="275" y="661.4">Webhook RFC</tspan><tspan x="275" y="673.3">received</tspan></text>
   </g>
   <g data-element-id="Task_VerifyHmacSod_01" data-type="serviceTask">
@@ -139,8 +150,8 @@
   </g>
   <g data-element-id="GW_SodValid_01" data-type="exclusiveGateway">
     <polygon points="585,605 610,630 585,655 560,630" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
-    <path d="M 577 622 L 593 638 M 593 622 L 577 638" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="585" y="580.3">Signature, schema &amp;</tspan><tspan x="585" y="592.8">SoD valid?</tspan></text>
+    <path data-icon="exclusive" d="M 577 622 L 593 638 M 593 622 L 577 638" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="585" y="580.3">Signature, schema</tspan><tspan x="585" y="592.8">&amp; SoD valid?</tspan></text>
   </g>
   <g data-element-id="Task_EvalDMN01_01" data-type="businessRuleTask">
     <rect x="660" y="590" width="170" height="80" rx="8" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.8"/>
@@ -149,7 +160,7 @@
   </g>
   <g data-element-id="GW_RiskRoute_01" data-type="exclusiveGateway">
     <polygon points="905,605 930,630 905,655 880,630" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
-    <path d="M 897 622 L 913 638 M 913 622 L 897 638" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <path data-icon="exclusive" d="M 897 622 L 913 638 M 913 622 L 897 638" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="905" y="580.3">Pre-approved</tspan><tspan x="905" y="592.8">Standard change?</tspan></text>
   </g>
   <g data-element-id="Task_CabReview_01" data-type="userTask">
@@ -159,13 +170,13 @@
   </g>
   <g data-element-id="GW_CabOutcome_01" data-type="exclusiveGateway">
     <polygon points="905,735 930,760 905,785 880,760" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
-    <path d="M 897 752 L 913 768 M 913 752 L 897 768" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <path data-icon="exclusive" d="M 897 752 L 913 768 M 913 752 L 897 768" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="905" y="713.3">CAB approves</tspan><tspan x="905" y="725.8">release?</tspan></text>
   </g>
   <g data-element-id="GW_MergeApprove_01" data-type="exclusiveGateway">
     <polygon points="1035,735 1060,760 1035,785 1010,760" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
-    <path d="M 1027 752 L 1043 768 M 1043 752 L 1027 768" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="1035" y="805.5">Consolidate approval</tspan></text>
+    <path data-icon="exclusive" d="M 1027 752 L 1043 768 M 1043 752 L 1027 768" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="1035" y="799.3">Consolidate</tspan><tspan x="1035" y="811.8">approval</tspan></text>
   </g>
   <g data-element-id="Task_SendApproval_01" data-type="sendTask">
     <rect x="1120" y="720" width="170" height="80" rx="8" fill="#EBF5FB" stroke="#0072B2" stroke-width="1.8"/>
@@ -174,11 +185,11 @@
   </g>
   <g data-element-id="End_GovApproved_01" data-type="endEvent">
     <circle cx="1368" cy="760" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1368" y="797.3">Approval emitted</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1368" y="791.4">Approval</tspan><tspan x="1368" y="803.3">emitted</tspan></text>
   </g>
   <g data-element-id="GW_MergeReject_01" data-type="exclusiveGateway">
     <polygon points="1035,845 1060,870 1035,895 1010,870" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
-    <path d="M 1027 862 L 1043 878 M 1043 862 L 1027 878" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
+    <path data-icon="exclusive" d="M 1027 862 L 1043 878 M 1043 862 L 1027 878" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="1035" y="909.3">Consolidate</tspan><tspan x="1035" y="921.8">rejection</tspan></text>
   </g>
   <g data-element-id="Task_SendRejection_01" data-type="sendTask">
@@ -188,7 +199,7 @@
   </g>
   <g data-element-id="End_GovRejected_01" data-type="endEvent">
     <circle cx="1368" cy="870" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1368" y="907.3">Rejection emitted</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1368" y="901.4">Rejection</tspan><tspan x="1368" y="913.3">emitted</tspan></text>
   </g>
   <g data-element-id="MF_CHG_Submit" data-type="messageFlow">
     <polyline points="275,280 275,612" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrow-msg)"/>
@@ -200,7 +211,7 @@
   </g>
   <g data-element-id="MF_CHG_Rejected" data-type="messageFlow">
     <polyline points="1205,910 1205,928 1490,928 1490,545 472,545 472,355 500,355" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrow-msg)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="895" y="539.3">Rejection / Rework Notice</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="895" y="533.4">Rejection / Rework</tspan><tspan x="895" y="545.3">Notice</tspan></text>
   </g>
   <g data-element-id="SF_E01" data-type="sequenceFlow">
     <polyline points="156,240 200,240" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
@@ -258,33 +269,36 @@
   </g>
   <g data-element-id="SF_G_DefaultRejectSod" data-type="sequenceFlow">
     <polyline points="585,655 585,870 1010,870" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="680" y="863.3">default · invalid HMAC/SoD</tspan></text>
+    <line data-icon="default-flow" x1="589.5" y1="662.5" x2="580.5" y2="671.5" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="680" y="857.4">default · invalid</tspan><tspan x="680" y="869.3">HMAC/SoD</tspan></text>
   </g>
   <g data-element-id="SF_G_SodOk" data-type="sequenceFlow">
     <polyline points="610,630 660,630" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="636" y="623.3">valid &amp; SoD compliant</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="636" y="611.5">valid &amp;</tspan><tspan x="636" y="623.3">SoD</tspan><tspan x="636" y="635.2">compliant</tspan></text>
   </g>
   <g data-element-id="SF_G03" data-type="sequenceFlow">
     <polyline points="830,630 880,630" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_G_DefaultCab" data-type="sequenceFlow">
     <polyline points="905,655 905,695 745,695 745,720" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <line data-icon="default-flow" x1="909.5" y1="662.5" x2="900.5" y2="671.5" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="825" y="681.4">default · Normal / High /</tspan><tspan x="825" y="693.3">Critical -&gt; CAB</tspan></text>
   </g>
   <g data-element-id="SF_G_Standard" data-type="sequenceFlow">
     <polyline points="930,630 1035,630 1035,735" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="987" y="623.3">Standard low-risk</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="987" y="617.4">Standard</tspan><tspan x="987" y="629.3">low-risk</tspan></text>
   </g>
   <g data-element-id="SF_G04" data-type="sequenceFlow">
     <polyline points="830,760 880,760" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_G_DefaultCabReject" data-type="sequenceFlow">
     <polyline points="905,785 905,820 1035,820 1035,845" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="970" y="813.3">default · CAB rejected</tspan></text>
+    <line data-icon="default-flow" x1="909.5" y1="792.5" x2="900.5" y2="801.5" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="970" y="807.4">default · CAB</tspan><tspan x="970" y="819.3">rejected</tspan></text>
   </g>
   <g data-element-id="SF_G_CabApproved" data-type="sequenceFlow">
     <polyline points="930,760 1010,760" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="971" y="753.3">CAB approved</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="971" y="747.4">CAB</tspan><tspan x="971" y="759.3">approved</tspan></text>
   </g>
   <g data-element-id="SF_G05" data-type="sequenceFlow">
     <polyline points="1060,760 1120,760" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>

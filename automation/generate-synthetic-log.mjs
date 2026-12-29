@@ -4,6 +4,7 @@
 // Generates 320 dual-timestamp cases (220 CHG-01 + 100 INC-01) with deterministic seeded PRNG,
 // zero PII, and bit-for-bit reproducibility.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -213,12 +214,43 @@ export function generateSyntheticLog({
   };
 }
 
+/**
+ * Compute deterministic SHA-256 hex digest of an event log payload (string, Buffer, or dataset object).
+ */
+export function computeEventLogSha256(input) {
+  const payload =
+    typeof input === 'string' || Buffer.isBuffer(input)
+      ? input
+      : `${JSON.stringify(input, null, 2)}\n`;
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Build an IPE-01 integrity manifest with SHA-256 digest and completeness counts.
+ */
+export function buildEventLogManifest(dataset, fileName = 'sample-event-log.json') {
+  const serialized = `${JSON.stringify(dataset, null, 2)}\n`;
+  return {
+    schema_version: '1.0.0',
+    schema: 'automation/schemas/event-log.schema.json',
+    file: fileName,
+    algorithm: 'sha256',
+    sha256: computeEventLogSha256(serialized),
+    bytes: Buffer.byteLength(serialized, 'utf8'),
+    dataset_version: dataset.dataset_version,
+    seed: dataset.seed,
+    events_count: Array.isArray(dataset.events) ? dataset.events.length : 0,
+    cases_summary: dataset.cases_summary,
+  };
+}
+
 function parseCliArgs(argv) {
   const args = {
     seed: DEFAULT_SEED,
     chgCount: DEFAULT_CHG_COUNT,
     incCount: DEFAULT_INC_COUNT,
     outFile: path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'sample-event-log.json'),
+    manifestFile: null,
     stdout: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -231,6 +263,8 @@ function parseCliArgs(argv) {
       args.incCount = Number(argv[++i]);
     } else if (token === '--out' && argv[i + 1]) {
       args.outFile = path.resolve(argv[++i]);
+    } else if (token === '--manifest' && argv[i + 1]) {
+      args.manifestFile = path.resolve(argv[++i]);
     } else if (token === '--stdout') {
       args.stdout = true;
     } else {
@@ -254,8 +288,12 @@ if (isMain) {
       process.stdout.write(serialized);
     } else {
       fs.writeFileSync(cli.outFile, serialized, 'utf8');
+      const manifest = buildEventLogManifest(dataset, path.basename(cli.outFile));
+      if (cli.manifestFile) {
+        fs.writeFileSync(cli.manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+      }
       console.log(
-        `[OK] Generated ${dataset.cases_summary.total} cases (${dataset.cases_summary['CHG-01']} CHG-01 + ${dataset.cases_summary['INC-01']} INC-01, ${dataset.events.length} events, seed=${dataset.seed}) -> ${cli.outFile}`,
+        `[OK] Generated ${dataset.cases_summary.total} cases (${dataset.cases_summary['CHG-01']} CHG-01 + ${dataset.cases_summary['INC-01']} INC-01, ${dataset.events.length} events, seed=${dataset.seed}, sha256=${manifest.sha256.slice(0, 12)}...) -> ${cli.outFile}`,
       );
     }
     process.exit(0);

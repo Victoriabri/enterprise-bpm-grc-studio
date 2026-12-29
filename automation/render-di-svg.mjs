@@ -97,6 +97,64 @@ function wrapLines(text, maxCharsPerLine, maxLines = 4) {
   return lines;
 }
 
+function maxCharsForBounds(bounds, fontSize, fallbackChars) {
+  if (!bounds || !Number.isFinite(bounds.width) || bounds.width <= 0) return fallbackChars;
+  return Math.max(8, Math.floor((bounds.width - 4) / (fontSize * 0.58)));
+}
+
+function renderEventIcon(body, cx, cy, stroke, isThrowing) {
+  const fill = isThrowing ? stroke : 'none';
+  if (/<(?:[A-Za-z0-9_-]+:)?messageEventDefinition\b/.test(body)) {
+    const flapStroke = isThrowing ? OKABE_ITO.canvasBg : stroke;
+    return [
+      `<g data-icon="message">`,
+      `<rect x="${cx - 7}" y="${cy - 5}" width="14" height="10" rx="1" fill="${fill}" stroke="${stroke}" stroke-width="1.3"/>`,
+      `<path d="M ${cx - 7} ${cy - 5} L ${cx} ${cy + 1} L ${cx + 7} ${cy - 5}" fill="none" stroke="${flapStroke}" stroke-width="1.3"/>`,
+      `</g>`,
+    ].join('');
+  }
+  if (/<(?:[A-Za-z0-9_-]+:)?timerEventDefinition\b/.test(body)) {
+    return [
+      `<g data-icon="timer">`,
+      `<circle cx="${cx}" cy="${cy}" r="7.5" fill="none" stroke="${stroke}" stroke-width="1.3"/>`,
+      `<path d="M ${cx} ${cy - 5} L ${cx} ${cy} L ${cx + 4} ${cy + 2}" fill="none" stroke="${stroke}" stroke-width="1.4" stroke-linecap="round"/>`,
+      `</g>`,
+    ].join('');
+  }
+  if (/<(?:[A-Za-z0-9_-]+:)?errorEventDefinition\b/.test(body)) {
+    const d = `M ${cx - 6} ${cy + 5} L ${cx - 2} ${cy - 5} L ${cx + 2} ${cy + 1} L ${cx + 6} ${cy - 5} L ${cx + 2} ${cy + 5} L ${cx - 2} ${cy - 1} Z`;
+    return `<path data-icon="error" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-linejoin="round"/>`;
+  }
+  if (/<(?:[A-Za-z0-9_-]+:)?escalationEventDefinition\b/.test(body)) {
+    const d = `M ${cx} ${cy - 7} L ${cx + 6} ${cy + 5} L ${cx} ${cy + 1.5} L ${cx - 6} ${cy + 5} Z`;
+    return `<path data-icon="escalation" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="1.3" stroke-linejoin="round"/>`;
+  }
+  if (/<(?:[A-Za-z0-9_-]+:)?compensateEventDefinition\b/.test(body)) {
+    const d = `M ${cx - 7} ${cy} L ${cx - 1} ${cy - 5} L ${cx - 1} ${cy + 5} Z M ${cx} ${cy} L ${cx + 6} ${cy - 5} L ${cx + 6} ${cy + 5} Z`;
+    return `<path data-icon="compensate" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-linejoin="round"/>`;
+  }
+  return '';
+}
+
+function renderDefaultFlowSlash(waypoints, stroke) {
+  if (!waypoints || waypoints.length < 2) return '';
+  const p0 = waypoints[0];
+  const p1 = waypoints[1];
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 12) return '';
+  const ux = dx / len;
+  const uy = dy / len;
+  const dist = Math.min(12, len * 0.35);
+  const mx = p0.x + ux * dist;
+  const my = p0.y + uy * dist;
+  // Diagonal slash (~45 deg) across the flow direction
+  const sx = (-uy + ux) * 4.5;
+  const sy = (ux + uy) * 4.5;
+  return `<line data-icon="default-flow" x1="${(mx - sx).toFixed(1)}" y1="${(my - sy).toFixed(1)}" x2="${(mx + sx).toFixed(1)}" y2="${(my + sy).toFixed(1)}" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round"/>`;
+}
+
 function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, fontWeight = '500') {
   if (lines.length === 0) return '';
   const lineHeight = fontSize * 1.25;
@@ -177,10 +235,14 @@ export function renderBpmnToSvg(rawXml) {
     'association',
   ];
 
+  const defaultFlowIds = new Set();
   for (const tag of semanticTags) {
     for (const item of extractTagBlocks(xml, tag)) {
       if (item.attrs.id) {
         elements.set(item.attrs.id, { tag, attrs: item.attrs, body: item.body });
+      }
+      if (item.attrs.default) {
+        defaultFlowIds.add(item.attrs.default);
       }
     }
   }
@@ -295,8 +357,10 @@ export function renderBpmnToSvg(rawXml) {
       parts.push(`    <text x="${x + 12}" y="${y + 18}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11" font-weight="600" fill="${OKABE_ITO.mutedInk}">${escapeXml(name)}</text>`);
       parts.push(`  </g>`);
     } else if (el.tag === 'subProcess') {
+      const isEventSub = el.attrs.triggeredByEvent === 'true';
+      const subDash = isEventSub ? ' stroke-dasharray="6 3"' : '';
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="subProcess">`);
-      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${OKABE_ITO.subProcessBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.8" stroke-dasharray="6 3"/>`);
+      parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${OKABE_ITO.subProcessBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.8"${subDash}/>`);
       parts.push(`    <text x="${x + 14}" y="${y + 20}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700" fill="${OKABE_ITO.blue}">${escapeXml(name)}</text>`);
       parts.push(`  </g>`);
     } else if (el.tag.endsWith('Gateway')) {
@@ -306,15 +370,32 @@ export function renderBpmnToSvg(rawXml) {
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="${escapeXml(el.tag)}">`);
       parts.push(`    <polygon points="${pts}" fill="${OKABE_ITO.orangeFill}" stroke="${OKABE_ITO.orange}" stroke-width="2"/>`);
       if (el.tag === 'exclusiveGateway') {
-        parts.push(`    <path d="M ${cx - 8} ${cy - 8} L ${cx + 8} ${cy + 8} M ${cx + 8} ${cy - 8} L ${cx - 8} ${cy + 8}" stroke="${OKABE_ITO.ink}" stroke-width="2.2" stroke-linecap="round"/>`);
+        parts.push(`    <path data-icon="exclusive" d="M ${cx - 8} ${cy - 8} L ${cx + 8} ${cy + 8} M ${cx + 8} ${cy - 8} L ${cx - 8} ${cy + 8}" stroke="${OKABE_ITO.ink}" stroke-width="2.2" stroke-linecap="round"/>`);
+      } else if (el.tag === 'parallelGateway') {
+        parts.push(`    <path data-icon="parallel" d="M ${cx} ${cy - 9} L ${cx} ${cy + 9} M ${cx - 9} ${cy} L ${cx + 9} ${cy}" stroke="${OKABE_ITO.ink}" stroke-width="2.4" stroke-linecap="round"/>`);
+      } else if (el.tag === 'inclusiveGateway') {
+        parts.push(`    <circle data-icon="inclusive" cx="${cx}" cy="${cy}" r="9" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="2.4"/>`);
       } else if (el.tag === 'eventBasedGateway') {
-        parts.push(`    <circle cx="${cx}" cy="${cy}" r="11" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.5"/>`);
-        parts.push(`    <circle cx="${cx}" cy="${cy}" r="8" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.2"/>`);
+        const pent = [
+          [0, -6],
+          [5.7, -1.9],
+          [3.5, 4.9],
+          [-3.5, 4.9],
+          [-5.7, -1.9],
+        ]
+          .map(([px, py]) => `${(cx + px).toFixed(1)},${(cy + py).toFixed(1)}`)
+          .join(' ');
+        parts.push(`    <g data-icon="eventBased">`);
+        parts.push(`      <circle cx="${cx}" cy="${cy}" r="11" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.5"/>`);
+        parts.push(`      <circle cx="${cx}" cy="${cy}" r="8.5" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.2"/>`);
+        parts.push(`      <polygon points="${pent}" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="1.2"/>`);
+        parts.push(`    </g>`);
       }
       if (name) {
         const lx = s.labelBounds ? s.labelBounds.x + s.labelBounds.width / 2 : cx;
         const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 16;
-        parts.push(`    ${renderCenteredText(wrapLines(name, 20, 3), lx, ly, 10, OKABE_ITO.ink, '500')}`);
+        const maxChars = maxCharsForBounds(s.labelBounds, 10, 20);
+        parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 3), lx, ly, 10, OKABE_ITO.ink, '500')}`);
       }
       parts.push(`  </g>`);
     } else if (el.tag.endsWith('Event')) {
@@ -326,6 +407,7 @@ export function renderBpmnToSvg(rawXml) {
       let strokeWidth = 2;
       let dash = '';
       let doubleRing = false;
+      const isThrowing = el.tag === 'endEvent' || el.tag === 'intermediateThrowEvent';
 
       if (el.tag === 'endEvent') {
         stroke = OKABE_ITO.vermilion;
@@ -348,10 +430,15 @@ export function renderBpmnToSvg(rawXml) {
       if (doubleRing) {
         parts.push(`    <circle cx="${cx}" cy="${cy}" r="${Math.max(4, r - 3.5)}" fill="none" stroke="${stroke}" stroke-width="1.3"${dash}/>`);
       }
+      const iconSvg = renderEventIcon(el.body, cx, cy, stroke, isThrowing);
+      if (iconSvg) {
+        parts.push(`    ${iconSvg}`);
+      }
       if (name) {
         const lx = s.labelBounds ? s.labelBounds.x + s.labelBounds.width / 2 : cx;
         const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 15;
-        parts.push(`    ${renderCenteredText(wrapLines(name, 18, 3), lx, ly, 9.5, OKABE_ITO.ink, '500')}`);
+        const maxChars = maxCharsForBounds(s.labelBounds, 9.5, 18);
+        parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 3), lx, ly, 9.5, OKABE_ITO.ink, '500')}`);
       }
       parts.push(`  </g>`);
     } else {
@@ -415,10 +502,15 @@ export function renderBpmnToSvg(rawXml) {
 
     parts.push(`  <g data-element-id="${escapeXml(e.ref)}" data-type="${escapeXml(el.tag)}">`);
     parts.push(`    <polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash} marker-end="${marker}"/>`);
+    if (el.tag === 'sequenceFlow' && defaultFlowIds.has(e.ref)) {
+      const slash = renderDefaultFlowSlash(e.waypoints, stroke);
+      if (slash) parts.push(`    ${slash}`);
+    }
     if (el.attrs.name && e.labelBounds) {
       const lx = e.labelBounds.x + e.labelBounds.width / 2;
       const ly = e.labelBounds.y + e.labelBounds.height / 2;
-      parts.push(`    ${renderCenteredText(wrapLines(el.attrs.name, 26, 2), lx, ly, 9.5, OKABE_ITO.mutedInk, '500')}`);
+      const maxChars = maxCharsForBounds(e.labelBounds, 9.5, 24);
+      parts.push(`    ${renderCenteredText(wrapLines(el.attrs.name, maxChars, 3), lx, ly, 9.5, OKABE_ITO.mutedInk, '500')}`);
     }
     parts.push(`  </g>`);
   }
