@@ -676,7 +676,7 @@ export function renderDmnToSvg(rawXml) {
   parts.push(`    <marker id="dmn-info-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
   parts.push(`      <path d="M 0 1 L 10 5 L 0 9 z" fill="${OKABE_ITO.ink}"/>`);
   parts.push(`    </marker>`);
-    parts.push(`    <marker id="dmn-auth-dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">`);
+  parts.push(`    <marker id="dmn-auth-dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">`);
   parts.push(`      <circle cx="5" cy="5" r="3.5" fill="${OKABE_ITO.orange}"/>`);
   parts.push(`    </marker>`);
   parts.push(`    <marker id="dmn-know-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);

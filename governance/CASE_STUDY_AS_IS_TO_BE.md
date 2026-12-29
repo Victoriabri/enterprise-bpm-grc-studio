@@ -38,29 +38,29 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 | 1 | Manual RFC email/chat triage & copy-paste into Jira | `NVA` | `20 min` | `180 min` | **Eliminate & Automate:** HMAC-verified webhook + strict JSON schema + idempotent Jira store (`RCM-01`) | Automated intake (`REQUEST_SUBMITTED`) | `CHG-01#Start_MsgRFC_01` |
 | 2 | Manual SoD & completeness check by Change Coordinator | `BVA` | `15 min` | `240 min` | **Automate (Poka-Yoke):** Deterministic `validateChangeRequest` with mandatory `approver_id` (`403 SOD_VIOLATION` / `400`, `RCM-02`) | Automated pre-gate (`RISK_EVALUATED`) | `CHG-01#Task_VerifyHmacSod_01` |
 | 3 | Subjective risk assessment & CAB scheduling debate | `NVA` | `25 min` | `720 min` | **Eliminate via DMN 1.5:** Deterministic 72-state `DMN-01` table (`CHG_R1..R8` + fail-closed `<defaultOutputEntry>`, `RCM-03`) | Automated (`DMN-01` evaluation) | `DMN-01#Table_DMN_01_ChangeRisk` |
-| 4 | Approval gate (`LOW` standard vs. `MED`/`HIGH`/`CRIT` CAB) | `BVA` | `20 min` | `1,440 min` | **Simplify & Split:** Auto-standard deploy for `LOW (R8)`; bounded 24h Event-Based Gateway timer for Peer/CAB | `9.57 min` svc / `261.45 min` wait *(granted, `n=182`)* | `CHG-01#Lane_CAB_01` |
-| 5 | Production deployment execution | `VA` | `15 min` | `60 min` | **Standardize:** Controlled deployment task with pre-validated rollback artifact | `13.57 min` svc / `19.93 min` wait *(`CHANGE_DEPLOYED`, `n=193`)* | `CHG-01#Task_ExecuteRelease_01` |
+| 4 | Approval gate (`LOW` standard vs. `MED`/`HIGH`/`CRIT` CAB) | `BVA` | `20 min` | `1,440 min` | **Simplify & Split:** Auto-standard deploy for `LOW (R8)`; bounded 24h Event-Based Gateway timer for Peer/CAB | `9.26 min` svc / `271.80 min` wait *(granted, `n=169`)* | `CHG-01#Lane_CAB_01` |
+| 5 | Production deployment execution | `VA` | `15 min` | `60 min` | **Standardize:** Controlled deployment task with pre-validated rollback artifact | `13.60 min` svc / `18.82 min` wait *(`CHANGE_DEPLOYED`, `n=182`)* | `CHG-01#Task_ExecuteRelease_01` |
 | 6 | Post-deploy health verification | `BVA` | `20 min` | `30 min` | **Automate:** Automated health check with interrupting `Boundary Error` event | Included in release verification window | `CHG-01#Task_VerifyReleaseHealth_01` |
 | 7 | Manual rollback coordination & ad-hoc incident escalation *(conditional on failure)* | `NVA` / `VA` | `45 min` *(if fail)* | `90 min` *(if fail)* | **Automate Compensation:** OMG §13.3.1 `Throw_CompRollback_01` + `Call_OpenIncident_01` (`INC-01`) + `DMN-02` (`UNIQUE`) + 30m SLA timer (`RCM-05`) | `3–12 min` `time_to_incident` (`n=23` linked rollbacks) | `CHG-01#Throw_CompRollback_01`, `INC-01` |
-| 8 | Manual audit evidence collection & spreadsheet tracking | `NVA` | `30 min` | `480 min` | **Eliminate via Telemetry:** Immutable `IPE-01` event log (`event-log.schema.json` + SHA-256 + Ed25519) + `event-log-miner.mjs` (`RCM-06`) | `2.98 min` avg `CLOSED` audit wrap-up (`n=320`) | `CHG-01#End_ChangeReleased_01` |
+| 8 | Manual audit evidence collection & spreadsheet tracking | `NVA` | `30 min` | `480 min` | **Eliminate via Telemetry:** Immutable `IPE-01` event log (`event-log.schema.json` + SHA-256 + Ed25519) + `event-log-miner.mjs` (`RCM-06`) | `3.07 min` avg `CLOSED` audit wrap-up (`n=320`) | `CHG-01#End_ChangeReleased_01` |
 
 > **Arithmetic Scope Note (Row 7):** The `As-Is` baseline sum (`145.0 min` service / `3,150.0 min` waiting) sums unconditional steps 1–6 and 8, **excluding** conditional Row 7 (`45 min` / `90 min` if fail), whereas the `To-Be` averages below include all `23` rollback/failure cases across the `n=220` `CHG-01` synthetic population.
 
-### Quantitative Summary — Synthetic PRNG `event-log-miner.mjs` Calibration (`320` Synthetic Cases, `1,553` Events, `11` Variants)
+### Quantitative Summary — Synthetic PRNG `event-log-miner.mjs` Calibration (`320` Synthetic Cases, `1,527` Events, `11` Variants)
 
 All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production operational evidence) and reproduced **verbatim** from `npm run mine` (`node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):
 
 | Metric | As-Is Baseline (`CHG-01`) | To-Be Measured (`CHG-01`, `n=220`) | Delta (`CHG-01`) | To-Be Measured (`INC-01`, `n=100`) | To-Be Overall (`n=320`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Avg Service / Touch Time** | `145.0 min` (`2.42 h`) | **`33.25 min`** (`0.55 h`; `p50: 25.0m`, `p95: 60.0m`) | **`-77.1%`** | **`42.58 min`** (`0.71 h`; `p50: 46.0m`, `p95: 71.0m`) | **`36.17 min`** (`p50: 36.0m`, `p95: 65.0m`) |
-| **Avg Waiting Time** | `3,150.0 min` (`52.50 h`) | **`304.02 min`** (`5.07 h`; `p50: 112.0m`, `p95: 1,769.0m`) | **`-90.3%`** | **`65.81 min`** (`1.10 h`; `p50: 73.0m`, `p95: 124.0m`) | **`229.58 min`** (`p50: 75.0m`, `p95: 1,666.0m`) |
-| **Avg End-to-End Lead Time** | `3,295.0 min` (`54.92 h`) | **`337.27 min`** (`5.62 h`; `p50: 157.0m`, `p95: 1,827.0m`) | **`-89.8%`** | **`108.39 min`** (`1.81 h`; `p50: 124.0m`, `p95: 183.0m`) | **`265.75 min`** (`p50: 127.0m`, `p95: 1,689.0m`) |
-| **Aggregate Flow Efficiency (`Avg Service / Avg Lead`)** | `4.40%` (`145 / 3,295`) | **`9.86%`** (`33.25 / 337.27`) | **`2.24×` improvement** | **`39.28%`** (`42.58 / 108.39`) | **`13.61%`** (`36.17 / 265.75`) |
-| **SLA Breaches** | Unmeasured | **`23 / 220` (`10.45%`)** *(> 24h CAB SLA)* | Detectable via `IPE-01` | **`31 / 100` (`31.0%`)** *(`DMN-02`: `15m`/`2h`/`1BD`)* | **`54 / 320` (`16.88%`)** |
-| **BPMN Conformance / Fitness** | Unmeasured | **`95.0%`** (`209 / 220`, `avg_fitness: 0.989`) | `11` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9867`) | **`95.31%`** (`305 / 320`, `avg_fitness: 0.9883`) |
-| **First-Pass Yield / `CHG↔INC` Correlation** | Unmeasured | **`72.27%` FPY** (`159 / 220`); **`23` rollbacks (`10.45%`)** | `100%` linked (`0` orphans) | `4` missing-`PIR` violations caught (`RCM-05`) | `time_to_incident`: `3–12 min` from `CHANGE_DEPLOYED` |
+| **Avg Service / Touch Time** | `145.0 min` (`2.42 h`) | **`32.29 min`** (`0.54 h`; `p50: 24.0m`, `p95: 60.0m`) | **`-77.7%`** | **`41.90 min`** (`0.70 h`; `p50: 46.0m`, `p95: 75.0m`) | **`35.29 min`** (`p50: 31.0m`, `p95: 66.0m`) |
+| **Avg Waiting Time** | `3,150.0 min` (`52.50 h`) | **`341.02 min`** (`5.68 h`; `p50: 128.0m`, `p95: 1,670.0m`) | **`-89.2%`** | **`61.64 min`** (`1.03 h`; `p50: 66.0m`, `p95: 124.0m`) | **`253.72 min`** (`p50: 73.0m`, `p95: 1,621.0m`) |
+| **Avg End-to-End Lead Time** | `3,295.0 min` (`54.92 h`) | **`373.31 min`** (`6.22 h`; `p50: 170.0m`, `p95: 1,720.0m`) | **`-88.7%`** | **`103.54 min`** (`1.73 h`; `p50: 118.0m`, `p95: 183.0m`) | **`289.01 min`** (`p50: 127.0m`, `p95: 1,651.0m`) |
+| **Aggregate Flow Efficiency (`Avg Service / Avg Lead`)** | `4.40%` (`145 / 3,295`) | **`8.65%`** (`32.29 / 373.31`) | **`1.97×` improvement** | **`40.47%`** (`41.90 / 103.54`) | **`12.21%`** (`35.29 / 289.01`) |
+| **SLA Breaches** | Unmeasured | **`29 / 220` (`13.18%`)** *(> 24h CAB SLA)* | Detectable via `IPE-01` | **`30 / 100` (`30.0%`)** *(`DMN-02`: `15m`/`2h`/`1BD`)* | **`59 / 320` (`18.44%`)** |
+| **BPMN Conformance / Fitness** | Unmeasured | **`94.09%`** (`207 / 220`, `avg_fitness: 0.9867`) | `13` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9867`) | **`94.69%`** (`303 / 320`, `avg_fitness: 0.9867`) |
+| **First-Pass Yield / `CHG↔INC` Correlation** | Unmeasured | **`66.36%` FPY** (`146 / 220`); **`23` rollbacks (`10.45%`)** | `100%` linked (`0` orphans) | `4` missing-`PIR` violations caught (`RCM-05`) | `time_to_incident`: `3–12 min` from `CHANGE_DEPLOYED` |
 
-> **Honest Operational Reading:** Even after automating intake and `DMN-01 R8` standard changes (`97` cases), the `CHG-01` `p95` waiting time (`1,769 min` / `29.48 h`) and `23` CAB SLA breaches (`10.45%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 261.45 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `31.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).
+> **Honest Operational Reading:** Even after automating intake and `DMN-01 R8` standard changes (`93` cases), the `CHG-01` `p95` waiting time (`1,670 min` / `27.83 h`) and `29` CAB SLA breaches (`13.18%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 271.80 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `30.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).
 
 ---
 
@@ -75,7 +75,7 @@ flowchart TB
     classDef tension fill:#E69F00,stroke:#8C5E00,color:#000000
 
     Q["Quality and Compliance: STRONG GAIN (SoD pre-check + audit, fail-closed DMN)"]:::gain
-    T["Time / Lead Time: STRONG GAIN (-89.8% CHG-01 E2E synthetic benchmark, auto LOW path)"]:::gain
+    T["Time / Lead Time: STRONG GAIN (-88.7% CHG-01 E2E synthetic benchmark, auto LOW path)"]:::gain
     C["Cost: CONTROLLED (0 EUR runtime deps, upfront modeling effort)"]:::neutral
     F["Flexibility: DELIBERATE TENSION (strict schema, no ad-hoc hotfix bypass)"]:::tension
 
@@ -87,7 +87,7 @@ flowchart TB
 
 | Dimension | Direction | Concrete Impact in `To-Be` | Honest Trade-Off & Mitigation |
 | :--- | :---: | :--- | :--- |
-| **Time** | **Strong Gain (`↑↑`)** | End-to-end `CHG-01` Lead Time (synthetic benchmark) drops from `54.92 h` (`3,295 min`) to `5.62 h` (`337.27 min` avg, `p50: 157.0 min`); failed releases correlate to `INC-01` within `3–12 min` from `CHANGE_DEPLOYED`. | `HIGH` and `CRITICAL` changes still incur bounded CAB waiting time (`<= 24 h` timer; `23` SLA breaches / `10.45%` in synthetic log) by design to preserve governance integrity. |
+| **Time** | **Strong Gain (`↑↑`)** | End-to-end `CHG-01` Lead Time (synthetic benchmark) drops from `54.92 h` (`3,295 min`) to `6.22 h` (`373.31 min` avg, `p50: 170.0 min`); failed releases correlate to `INC-01` within `3–12 min` from `CHANGE_DEPLOYED`. | `HIGH` and `CRITICAL` changes still incur bounded CAB waiting time (`<= 24 h` timer; `29` SLA breaches / `13.18%` in synthetic log) by design to preserve governance integrity. |
 | **Quality & Compliance** | **Strong Gain (`↑↑`)** | `100%` deterministic risk/severity classification (`DMN-01`/`DMN-02`), fail-closed defaults on missing/null data, deterministic self-approval pre-check (`403 SOD_VIOLATION`) + `sod_audit`, anti-XXE XML validation, and continuous `NON_CONFORMANT` bypass detection (`RCM-01..06`). | Automated checks catch structural and policy violations early, but production SOX SoD still requires IdP/OIDC identity binding and periodic operational ToE sampling (`RCM §2.2`). |
 | **Cost** | **Controlled (`→`)** | Zero commercial BPMN/DMN engine licenses or third-party runtime dependencies (`Node.js >= 22` ESM, `MIT`, `0` external SaaS fees). | Shifts cost from recurring manual coordination/audit-chasing to **upfront engineering discipline** (maintaining `.bpmn`/`.dmn` XML, DI layouts, and golden test vectors in CI). |
 | **Flexibility** | **Deliberate Tension (`↓`)** | Strict JSON schema (`400`), mandatory HMAC (`401`), SoD enforcement (`403`), and canonical BPMN paths **intentionally prevent** informal "shoulder-tap" deployments or undocumented hotfixes. | **Mitigation:** High-severity production outages follow the explicit `INC-01` emergency lane (`SEV-1` `15m` SLA) with mandatory post-hoc `PIR` and `RCM` review, preserving agility under crisis without breaking auditability. |

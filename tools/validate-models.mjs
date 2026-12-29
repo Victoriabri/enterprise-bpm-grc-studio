@@ -738,22 +738,22 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         if (declaredIn.length > 0) {
           const actualIn = new Set(ins.map((e) => e.id).filter(Boolean));
           const declInSet = new Set(declaredIn);
-          if (declInSet.size !== actualIn.size || [...declInSet].some((fid) => !actualIn.has(fid))) {
+          if (declaredIn.length !== declInSet.size || declInSet.size !== actualIn.size || [...declInSet].some((fid) => !actualIn.has(fid))) {
             errors.push({
               code: 'BPMN_INCOMING_OUTGOING_MISMATCH',
               file: fileLabel,
-              detail: `FlowNode '${id}' <incoming> declarations [${[...declInSet].join(', ')}] do not match sequenceFlow targets [${[...actualIn].join(', ')}]`,
+              detail: `FlowNode '${id}' <incoming> declarations [${declaredIn.join(', ')}] do not match sequenceFlow targets [${[...actualIn].join(', ')}]`,
             });
           }
         }
         if (declaredOut.length > 0) {
           const actualOut = new Set(outs.map((e) => e.id).filter(Boolean));
           const declOutSet = new Set(declaredOut);
-          if (declOutSet.size !== actualOut.size || [...declOutSet].some((fid) => !actualOut.has(fid))) {
+          if (declaredOut.length !== declOutSet.size || declOutSet.size !== actualOut.size || [...declOutSet].some((fid) => !actualOut.has(fid))) {
             errors.push({
               code: 'BPMN_INCOMING_OUTGOING_MISMATCH',
               file: fileLabel,
-              detail: `FlowNode '${id}' <outgoing> declarations [${[...declOutSet].join(', ')}] do not match sequenceFlow sources [${[...actualOut].join(', ')}]`,
+              detail: `FlowNode '${id}' <outgoing> declarations [${declaredOut.join(', ')}] do not match sequenceFlow sources [${[...actualOut].join(', ')}]`,
             });
           }
         }
