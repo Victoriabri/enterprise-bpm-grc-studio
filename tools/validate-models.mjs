@@ -13,9 +13,13 @@ import {
   extractTopLevelNot,
   parseFeelLiteral,
   parseXmlStrict,
+  resolveXmlQName,
   SIMPLE_INPUT_EXPR_RE,
   splitFeelList,
 } from '../automation/dmn-evaluator.mjs';
+
+const SUBPROCESS_CONTAINER_TAGS = new Set(['subProcess', 'transaction']);
+const FEEL_RESERVED_KEYWORD_RE = /\b(?:and|or|not|if|then|else|in|between|for|some|every|return|instance)\b/;
 
 const BPMN_NS = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
 const BPMNDI_NS = 'http://www.omg.org/spec/BPMN/20100524/DI';
@@ -615,9 +619,12 @@ export function isValidBpmnFeelCondition(raw, depth = 0) {
     if (inM) {
       if (!isValidFeelIdent(inM[1])) return false;
       let rhs = inM[2].trim();
-      const innerParen = unwrapMatchingOuterParens(rhs);
-      if (innerParen !== null) {
-        rhs = innerParen.trim();
+      const isIntervalLiteral = /^[\[\(\]]\s*[^,]+\s*\.\.\s*[^,]+\s*[\]\)\[]$/.test(rhs);
+      if (!isIntervalLiteral) {
+        const innerParen = unwrapMatchingOuterParens(rhs);
+        if (innerParen !== null) {
+          rhs = innerParen.trim();
+        }
       }
       if (!rhs || !isValidFeelUnaryTest(rhs)) return false;
       continue;
@@ -964,14 +971,15 @@ function parseFeelCellDomain(expr, typeRef = 'string', isCollection = false) {
     const isAnyLike = !typeRef || typeRef === 'Any';
     const hasNumInner = inner.numericIntervals.length > 0;
     const hasStrInner = inner.stringIntervals.length > 0;
-    const hasOnlyNullInner = inner.includesNull && !hasNumInner && !hasStrInner && inner.exactValues.size === 0;
-    // OMG DMN 1.5 §10.3.2.15 Table 68 (Kleene trivalent): not("a") on 5 is null, not true
+    const hasExactNonNull = inner.exactValues.size > 0;
+    const hasOnlyNullInner = inner.includesNull && !hasNumInner && !hasStrInner && !hasExactNonNull;
+    // OMG DMN 1.5 §10.3.2.15 Table 68 (Kleene trivalent): not(5, "a") on 10 is not(false or null) = null, not true
     const numericIntervals =
-      !isCollection && (typeRef === 'number' || hasNumInner || (isAnyLike && hasOnlyNullInner))
+      !isCollection && !hasStrInner && !hasExactNonNull && (typeRef === 'number' || hasNumInner || (isAnyLike && hasOnlyNullInner))
         ? complementNumericIntervals(inner.numericIntervals)
         : [];
     const stringIntervals =
-      !isCollection && (typeRef === 'string' || hasStrInner || (isAnyLike && hasOnlyNullInner))
+      !isCollection && !hasNumInner && !hasExactNonNull && (typeRef === 'string' || hasStrInner || (isAnyLike && hasOnlyNullInner))
         ? complementStringIntervals(inner.stringIntervals)
         : [];
     let exactValues = new Set();
@@ -980,7 +988,7 @@ function parseFeelCellDomain(expr, typeRef = 'string', isCollection = false) {
       for (const bv of ['true', 'false']) {
         if (!inner.exactValues.has(bv)) exactValues.add(bv);
       }
-    } else if (inner.exactValues.size > 0 || ((isAnyLike || isCollection) && inner.includesNull)) {
+    } else if (!hasNumInner && !hasStrInner && (hasExactNonNull || ((isAnyLike || isCollection) && inner.includesNull))) {
       exactValues = new Set(inner.exactValues);
       negatedExact = true;
     }
@@ -1249,23 +1257,32 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     const procId = proc.attrs?.id ?? '<unnamed>';
     const poolId = processToPool.get(procId) ?? (collaborations.length > 0 ? null : procId);
 
-    // OMG XSD tProcess element order: documentation -> extensionElements/auditing/monitoring -> ioSpecification/property/laneSet -> flowElement* (incl. dataObject*) -> artifact* -> resourceRole*
+    // OMG Semantic.xsd tProcess (extends tCallableElement) element order:
+    // documentation -> extensionElements -> supportedInterfaceRef -> ioSpecification -> ioBinding -> auditing -> monitoring -> property -> laneSet -> flowElement* -> artifact* -> resourceRole* -> correlationSubscription -> supports
     let procOrderStage = 0;
     for (const child of getDirectChildren(proc).filter((c) => c.namespaceUri === BPMN_NS)) {
       const tag = child.localName;
       let stage = -1;
       if (tag === 'documentation') stage = 0;
-      else if (tag === 'extensionElements' || tag === 'auditing' || tag === 'monitoring') stage = 1;
-      else if (tag === 'ioSpecification' || tag === 'property' || tag === 'laneSet') stage = 2;
-      else if (tag === 'sequenceFlow' || FLOW_NODE_TAGS.has(tag) || DATA_FLOW_ELEMENTS.has(tag)) stage = 3;
-      else if (ARTIFACT_TAGS.has(tag)) stage = 4;
-      else if (tag === 'resourceRole' || tag === 'performer' || tag === 'humanPerformer' || tag === 'potentialOwner') stage = 5;
+      else if (tag === 'extensionElements') stage = 1;
+      else if (tag === 'supportedInterfaceRef') stage = 2;
+      else if (tag === 'ioSpecification') stage = 3;
+      else if (tag === 'ioBinding') stage = 4;
+      else if (tag === 'auditing') stage = 5;
+      else if (tag === 'monitoring') stage = 6;
+      else if (tag === 'property') stage = 7;
+      else if (tag === 'laneSet') stage = 8;
+      else if (tag === 'sequenceFlow' || FLOW_NODE_TAGS.has(tag) || DATA_FLOW_ELEMENTS.has(tag)) stage = 9;
+      else if (ARTIFACT_TAGS.has(tag)) stage = 10;
+      else if (tag === 'resourceRole' || tag === 'performer' || tag === 'humanPerformer' || tag === 'potentialOwner') stage = 11;
+      else if (tag === 'correlationSubscription') stage = 12;
+      else if (tag === 'supports') stage = 13;
       if (stage !== -1) {
         if (stage < procOrderStage) {
           errors.push({
             code: 'BPMN_XSD_ELEMENT_ORDER',
             file: fileLabel,
-            detail: `<${tag}> violates OMG XSD tProcess element order (documentation -> extensionElements -> laneSet -> flowElement* -> artifact*) in '${procId}'`,
+            detail: `<${tag}> violates OMG Semantic.xsd tProcess element order in '${procId}'`,
           });
         } else {
           procOrderStage = stage;
@@ -1303,7 +1320,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     const flowNodes = new Map();
     const boundaryInfo = new Map();
     const compTargets = new Set();
-    const subProcessNodes = findNodesByLocalName(proc, 'subProcess', BPMN_NS);
+    const subProcessNodes = findNodesByLocalName(proc, SUBPROCESS_CONTAINER_TAGS, BPMN_NS);
 
     for (const el of findNodesByLocalName(proc, FLOW_NODE_TAGS, BPMN_NS)) {
       const tag = el.localName;
@@ -1904,36 +1921,45 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
           }
         }
       }
-      const canReachNodeFromActive = (targetEdgeSrc, activeEdgeMap, excludeNodeSet) => {
-        const vis = new Set();
-        const qR = [];
-        for (const [ek, cnt] of activeEdgeMap.entries()) {
+      const edgeTargetMap = new Map();
+      for (const [src, edges] of scopeOut.entries()) {
+        for (const e of edges) {
+          edgeTargetMap.set(edgeKey(src, e), e.targetRef);
+        }
+      }
+      // OMG BPMN 2.0.2 §13.2.2 (p. 436) / Völzer OR-Join activation check:
+      // A token on edge ek (targeting tNode != gwId) blocks gwId iff a path avoiding gwId
+      // reaches some missing incoming source AND does NOT reach any active incoming source.
+      const orJoinShouldWait = (gwId, activeInEdges, missingIns, curMap) => {
+        const missingSources = new Set(missingIns.map((e) => e.sourceRef));
+        const activeSources = new Set(activeInEdges.map((e) => e.sourceRef));
+        for (const [ek, cnt] of curMap.entries()) {
           if (cnt <= 0) continue;
-          for (const [src, edges] of scopeOut.entries()) {
-            for (const e of edges) {
-              if (edgeKey(src, e) === ek && !excludeNodeSet.has(e.targetRef) && !vis.has(e.targetRef)) {
+          const tNode = edgeTargetMap.get(ek);
+          if (!tNode || tNode === gwId) continue;
+          const vis = new Set([tNode]);
+          const qR = [tNode];
+          let reachesMissing = false;
+          let reachesActive = false;
+          while (qR.length > 0) {
+            const cur = qR.shift();
+            if (missingSources.has(cur)) reachesMissing = true;
+            if (activeSources.has(cur)) reachesActive = true;
+            if (reachesActive) break;
+            for (const e of scopeOut.get(cur) ?? []) {
+              if (e.targetRef !== gwId && !vis.has(e.targetRef)) {
                 vis.add(e.targetRef);
                 qR.push(e.targetRef);
               }
             }
-          }
-        }
-        while (qR.length > 0) {
-          const cur = qR.shift();
-          if (cur === targetEdgeSrc) return true;
-          if (excludeNodeSet.has(cur)) continue;
-          for (const e of scopeOut.get(cur) ?? []) {
-            if (!excludeNodeSet.has(e.targetRef) && !vis.has(e.targetRef)) {
-              vis.add(e.targetRef);
-              qR.push(e.targetRef);
+            for (const b of attachedBoundaries.get(cur) ?? []) {
+              if (b.id !== gwId && !vis.has(b.id)) {
+                vis.add(b.id);
+                qR.push(b.id);
+              }
             }
           }
-          for (const b of attachedBoundaries.get(cur) ?? []) {
-            if (!excludeNodeSet.has(b.id) && !vis.has(b.id)) {
-              vis.add(b.id);
-              qR.push(b.id);
-            }
-          }
+          if (reachesMissing && !reachesActive) return true;
         }
         return false;
       };
@@ -2033,25 +2059,9 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
                 enqueueNext(nm, overflow);
               }
             } else if (info.tag === 'inclusiveGateway') {
-              // OMG BPMN 2.0.2 §13.2.2 Völzer OR-Join semantics: exclude only mutually-waiting active OR-joins (vicious circles), preserving cascaded OR-joins
-              const activeOrJoins = new Set();
-              for (const candId of scopeSet) {
-                const cInfo = flowNodes.get(candId);
-                if (!cInfo || cInfo.tag !== 'inclusiveGateway') continue;
-                const cIns = scopeIn.get(candId) ?? [];
-                if (cIns.length < 2) continue;
-                const hasAct = cIns.some((e) => (curMap.get(edgeKey(e.sourceRef, e)) ?? 0) > 0);
-                const hasMiss = cIns.some((e) => (curMap.get(edgeKey(e.sourceRef, e)) ?? 0) === 0);
-                if (hasAct && hasMiss) activeOrJoins.add(candId);
-              }
-              const excludedOrJoins = new Set([nodeId]);
-              for (const candId of activeOrJoins) {
-                if (candId !== nodeId && canReachNodeStatic(nodeId, candId)) {
-                  excludedOrJoins.add(candId);
-                }
-              }
+              // OMG BPMN 2.0.2 §13.2.2 (p. 436) exact OR-Join activation semantics
               const missingIns = ins.filter((e) => (curMap.get(edgeKey(e.sourceRef, e)) ?? 0) === 0);
-              const waiting = missingIns.some((e) => canReachNodeFromActive(e.sourceRef, curMap, excludedOrJoins));
+              const waiting = missingIns.length > 0 && orJoinShouldWait(nodeId, activeInEdges, missingIns, curMap);
               if (!waiting) {
                 firedAcrossScope.add(nodeId);
                 const base = new Map(curMap);
@@ -2125,35 +2135,60 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
                 // Normal completion
                 const { nm, overflow } = addOutTokens(base, outs);
                 enqueueNext(nm, overflow);
-                // Attached boundary events
-                for (const b of attachedBoundaries.get(nodeId) ?? []) {
+                // Attached boundary events (OMG §10.4.4: interrupting, non-interrupting+normal, and non-interrupting+interrupting)
+                const allBounds = (attachedBoundaries.get(nodeId) ?? []).filter((b) => (scopeOut.get(b.id) ?? []).length > 0);
+                const intBounds = allBounds.filter((b) => b.cancelAct);
+                const nonIntBounds = allBounds.filter((b) => !b.cancelAct);
+                for (const b of intBounds) {
                   const bOuts = scopeOut.get(b.id) ?? [];
-                  if (bOuts.length === 0) continue;
-                  if (b.cancelAct) {
-                    const bMap = new Map(base);
-                    let bOverflow = null;
-                    for (const bo of bOuts) {
-                      const bk = edgeKey(b.id, bo);
+                  const bMap = new Map(base);
+                  let bOverflow = null;
+                  for (const bo of bOuts) {
+                    const bk = edgeKey(b.id, bo);
+                    const nv = (bMap.get(bk) ?? 0) + 1;
+                    if (nv >= 2) bOverflow = bo.targetRef;
+                    bMap.set(bk, Math.min(nv, 2));
+                  }
+                  enqueueNext(bMap, bOverflow);
+                }
+                for (const b of nonIntBounds) {
+                  const bOuts = scopeOut.get(b.id) ?? [];
+                  // Non-interrupting boundary: fires concurrently while activity completes normally
+                  const bMap = new Map(nm);
+                  let bOverflow = overflow;
+                  for (const bo of bOuts) {
+                    const bk = edgeKey(b.id, bo);
+                    if (nonIntBranchEdges.has(bk)) {
+                      bMap.set(bk, 1);
+                    } else {
                       const nv = (bMap.get(bk) ?? 0) + 1;
                       if (nv >= 2) bOverflow = bo.targetRef;
                       bMap.set(bk, Math.min(nv, 2));
                     }
-                    enqueueNext(bMap, bOverflow);
-                  } else {
-                    // Non-interrupting boundary: fires concurrently while activity completes normally
-                    const bMap = new Map(nm);
-                    let bOverflow = overflow;
+                  }
+                  enqueueNext(bMap, bOverflow);
+                  // Non-interrupting boundary fires BEFORE interrupting boundary cancels the activity
+                  for (const bi of intBounds) {
+                    const biOuts = scopeOut.get(bi.id) ?? [];
+                    const cMap = new Map(base);
+                    let cOverflow = null;
                     for (const bo of bOuts) {
                       const bk = edgeKey(b.id, bo);
                       if (nonIntBranchEdges.has(bk)) {
-                        bMap.set(bk, 1);
+                        cMap.set(bk, 1);
                       } else {
-                        const nv = (bMap.get(bk) ?? 0) + 1;
-                        if (nv >= 2) bOverflow = bo.targetRef;
-                        bMap.set(bk, Math.min(nv, 2));
+                        const nv = (cMap.get(bk) ?? 0) + 1;
+                        if (nv >= 2) cOverflow = bo.targetRef;
+                        cMap.set(bk, Math.min(nv, 2));
                       }
                     }
-                    enqueueNext(bMap, bOverflow);
+                    for (const bo of biOuts) {
+                      const bk = edgeKey(bi.id, bo);
+                      const nv = (cMap.get(bk) ?? 0) + 1;
+                      if (nv >= 2) cOverflow = bo.targetRef;
+                      cMap.set(bk, Math.min(nv, 2));
+                    }
+                    enqueueNext(cMap, cOverflow);
                   }
                 }
               }
@@ -2315,12 +2350,46 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     if (starts.length > 0 && ends.length > 0) {
       runBoundedSoundness(procId, topNodes.map(([id]) => id), starts);
     }
-    processGraphs.set(procId, { starts, ends, outMap, inMap, topNodeIds: new Set(topNodes.map(([id]) => id)), nodeToSubProcess });
+    const scopeStarts = new Map([[null, starts]]);
+    processGraphs.set(procId, { starts, ends, outMap, inMap, topNodeIds: new Set(topNodes.map(([id]) => id)), nodeToSubProcess, scopeStarts });
 
-    // SubProcess internal soundness BFS + bounded token simulation (supports nested <subProcess>)
+    // SubProcess & Transaction internal soundness BFS + bounded token simulation + Semantic.xsd order
     for (const spNode of subProcessNodes) {
       const spId = spNode.attrs?.id;
       if (!spId) continue;
+      // OMG Semantic.xsd tSubProcess/tTransaction element order
+      let spOrderStage = 0;
+      for (const child of getDirectChildren(spNode).filter((c) => c.namespaceUri === BPMN_NS)) {
+        const tag = child.localName;
+        let stage = -1;
+        if (tag === 'documentation') stage = 0;
+        else if (tag === 'extensionElements') stage = 1;
+        else if (tag === 'auditing') stage = 2;
+        else if (tag === 'monitoring') stage = 3;
+        else if (tag === 'categoryValueRef') stage = 4;
+        else if (tag === 'incoming') stage = 5;
+        else if (tag === 'outgoing') stage = 6;
+        else if (tag === 'ioSpecification') stage = 7;
+        else if (tag === 'property') stage = 8;
+        else if (tag === 'dataInputAssociation') stage = 9;
+        else if (tag === 'dataOutputAssociation') stage = 10;
+        else if (tag === 'resourceRole' || tag === 'performer' || tag === 'humanPerformer' || tag === 'potentialOwner') stage = 11;
+        else if (tag === 'multiInstanceLoopCharacteristics' || tag === 'standardLoopCharacteristics') stage = 12;
+        else if (tag === 'laneSet') stage = 13;
+        else if (tag === 'sequenceFlow' || FLOW_NODE_TAGS.has(tag) || DATA_FLOW_ELEMENTS.has(tag)) stage = 14;
+        else if (ARTIFACT_TAGS.has(tag)) stage = 15;
+        if (stage !== -1) {
+          if (stage < spOrderStage) {
+            errors.push({
+              code: 'BPMN_XSD_ELEMENT_ORDER',
+              file: fileLabel,
+              detail: `<${tag}> violates OMG Semantic.xsd tSubProcess element order in '${spId}'`,
+            });
+          } else {
+            spOrderStage = stage;
+          }
+        }
+      }
       const spNodes = new Map();
       for (const el of getDirectChildren(spNode, FLOW_NODE_TAGS, BPMN_NS)) {
         if (el.attrs?.id) spNodes.set(el.attrs.id, el.localName);
@@ -2422,6 +2491,9 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         if (!spCanEnd.has(id)) {
           errors.push({ code: 'BPMN_SUBPROCESS_SINK_NODE', file: fileLabel, detail: `Node ${id} in SubProcess ${spId} cannot reach any EndEvent (sink)` });
         }
+      }
+      if (!isEventSubProcess && spStarts.length > 0) {
+        scopeStarts.set(spId, spStarts);
       }
       if (spStarts.length > 0 && spEnds.length > 0) {
         runBoundedSoundness(spId, [...spNodes.keys()], spStarts);
@@ -2559,19 +2631,39 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       if (blockerId === targetId) return false;
       const g = processGraphs.get(procId);
       if (!g || g.starts.length === 0) return false;
-      const topAncestor = (nid) => {
+      // Find lowest common container scope (null = process top-level, or shared subProcess/transaction ID)
+      const chainOf = (nid) => {
+        const ch = [nid];
         let cur = nid;
-        while (g.nodeToSubProcess?.has(cur)) cur = g.nodeToSubProcess.get(cur);
-        return cur;
+        while (g.nodeToSubProcess?.has(cur)) {
+          cur = g.nodeToSubProcess.get(cur);
+          ch.push(cur);
+        }
+        ch.push(null);
+        return ch; // [nid, parentSp, ..., null]
       };
-      const effBlocker = topAncestor(blockerId);
-      const effTarget = topAncestor(targetId);
+      const chB = chainOf(blockerId);
+      const chT = chainOf(targetId);
+      const setT = new Set(chT);
+      let lcaScope = null;
+      let effBlocker = blockerId;
+      for (let i = 0; i < chB.length - 1; i += 1) {
+        if (setT.has(chB[i + 1])) {
+          effBlocker = chB[i];
+          lcaScope = chB[i + 1];
+          break;
+        }
+      }
+      const idxLcaT = chT.indexOf(lcaScope);
+      if (idxLcaT <= 0) return false;
+      const effTarget = chT[idxLcaT - 1];
       if (effBlocker === effTarget) return false;
-      if (!g.topNodeIds.has(effBlocker) || !g.topNodeIds.has(effTarget)) return false;
-      // Can effTarget be reached from any startEvent WITHOUT visiting effBlocker?
+      const scopeStartsList = g.scopeStarts?.get(lcaScope) ?? [];
+      if (scopeStartsList.length === 0) return false;
+      // Can effTarget be reached from any startEvent in lcaScope WITHOUT visiting effBlocker?
       const vis = new Set();
       const qD = [];
-      for (const s of g.starts) {
+      for (const s of scopeStartsList) {
         if (s === effBlocker) continue;
         vis.add(s);
         qD.push(s);
@@ -2854,7 +2946,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       const p2 = waypoints[i + 1];
       for (const [nodeId, nodeMeta] of allFlowNodes.entries()) {
         if (nodeId === ep.sourceRef || nodeId === ep.targetRef) continue;
-        if (nodeMeta.tag === 'subProcess') continue;
+        if (SUBPROCESS_CONTAINER_TAGS.has(nodeMeta.tag)) continue;
         if (allBoundaries.has(nodeId)) continue;
         const nSh = shapeInfo.get(nodeId);
         if (!nSh?.bounds) continue;
@@ -2875,7 +2967,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
 
   const leafShapes = [];
   for (const [nodeId, meta] of allFlowNodes.entries()) {
-    if (meta.tag === 'subProcess' || allBoundaries.has(nodeId)) continue;
+    if (SUBPROCESS_CONTAINER_TAGS.has(meta.tag) || allBoundaries.has(nodeId)) continue;
     const sh = shapeInfo.get(nodeId);
     if (sh?.bounds) leafShapes.push({ id: nodeId, bounds: sh.bounds });
   }
@@ -3006,7 +3098,8 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     }
   }
 
-  // DMNDI visual interchange check (strictly DMNDI_NS / DMN_DC_NS / DMN_DI_NS, orphan & duplicate checks)
+  // DMNDI visual interchange check (strictly DMNDI_NS / DMN_DC_NS / DMN_DI_NS, unified QName resolution)
+  const dmnTargetNs = astRoot.attrs?.namespace ?? '';
   const dmndiBlocks = findNodesByLocalName(astRoot, 'DMNDI', DMNDI_NS);
   if (dmndiBlocks.length === 0) {
     errors.push({ code: 'DMN_MISSING_DMNDI', file: fileLabel, detail: 'Missing <dmndi:DMNDI> DRD visual interchange block' });
@@ -3015,13 +3108,19 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     const dmnShapeTags = findNodesByLocalName(dmndiNode, 'DMNShape', DMNDI_NS);
     const dmnShapes = new Set();
     for (const s of dmnShapeTags) {
-      const ref = s.attrs?.dmnElementRef;
-      if (!ref) continue;
+      const rawRef = s.attrs?.dmnElementRef;
+      if (!rawRef) continue;
+      const qRes = resolveXmlQName(s, rawRef, { expectedTargetNs: dmnTargetNs, allowModelNsForUnprefixed: DMN15_NS });
+      if (!qRes.ok) {
+        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNShape invalid dmnElementRef '${rawRef}' (${qRes.reason})` });
+        continue;
+      }
+      const ref = qRes.local;
       if (dmnShapes.has(ref)) {
         errors.push({ code: 'DMN_DMNDI_DUPLICATE_SHAPE', file: fileLabel, detail: `Duplicate <dmndi:DMNShape> for '${ref}'` });
       }
       if (!definedIds.has(ref) && !seenDmnXmlIds.has(ref)) {
-        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNShape references non-existent dmnElementRef '${ref}'` });
+        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNShape references non-existent dmnElementRef '${rawRef}'` });
       }
       dmnShapes.add(ref);
       const b = getDirectChildren(s, 'Bounds', DMN_DC_NS)[0]?.attrs;
@@ -3039,13 +3138,19 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     const dmnEdgeTags = findNodesByLocalName(dmndiNode, 'DMNEdge', DMNDI_NS);
     const dmnEdges = new Set();
     for (const e of dmnEdgeTags) {
-      const ref = e.attrs?.dmnElementRef;
-      if (!ref) continue;
+      const rawRef = e.attrs?.dmnElementRef;
+      if (!rawRef) continue;
+      const qRes = resolveXmlQName(e, rawRef, { expectedTargetNs: dmnTargetNs, allowModelNsForUnprefixed: DMN15_NS });
+      if (!qRes.ok) {
+        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNEdge invalid dmnElementRef '${rawRef}' (${qRes.reason})` });
+        continue;
+      }
+      const ref = qRes.local;
       if (dmnEdges.has(ref)) {
         errors.push({ code: 'DMN_DMNDI_DUPLICATE_EDGE', file: fileLabel, detail: `Duplicate <dmndi:DMNEdge> for '${ref}'` });
       }
       if (!requiredReqIds.has(ref) && !seenDmnXmlIds.has(ref)) {
-        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNEdge references non-existent dmnElementRef '${ref}'` });
+        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNEdge references non-existent dmnElementRef '${rawRef}'` });
       }
       dmnEdges.add(ref);
       const wps = getDirectChildren(e, 'waypoint', DMN_DI_NS);
@@ -3085,7 +3190,17 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     const avNode = getDirectChildren(idef, 'allowedValues', DMN15_NS)[0];
     if (avNode) {
       const avText = getChildText(avNode, 'text', DMN15_NS);
-      if (avText) itemDefAllowedValues.set(idefName, avText);
+      if (avText) {
+        if (!isValidFeelUnaryTest(avText)) {
+          errors.push({
+            code: 'DMN_FEEL_SYNTAX_ERROR',
+            file: fileLabel,
+            detail: `itemDefinition '${idefName}' <allowedValues> '${avText}' is not valid FEEL 1.5 unary test syntax`,
+          });
+        } else {
+          itemDefAllowedValues.set(idefName, avText);
+        }
+      }
     }
   }
   // Transitive OMG DMN 1.5 §7.3.2 itemDefinition resolution with cycle detection & allowedValues intersection
@@ -3139,7 +3254,19 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
           detail: `Decision '${dec.attrs?.id ?? '?'}' uses <${ue.localName}>, which is outside the supported S-FEEL decisionTable subset`,
         });
       }
+    } else if (!hasTable) {
+      errors.push({
+        code: 'DMN_NO_DECISION_TABLE',
+        file: fileLabel,
+        detail: `Decision '${dec.attrs?.id ?? '?'}' has no <decisionTable> or supported expression`,
+      });
     }
+  }
+
+  const declaredDmnNames = new Set();
+  for (const el of findNodesByLocalName(astRoot, new Set(['inputData', 'decision', 'variable']), DMN15_NS)) {
+    const nm = (el.attrs?.name ?? '').trim();
+    if (nm) declaredDmnNames.add(nm);
   }
 
   const tables = findNodesByLocalName(astRoot, 'decisionTable', DMN15_NS);
@@ -3238,7 +3365,13 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       const inpId = inp.attrs?.id ?? '<unnamed>';
       const exprNode = getDirectChildren(inp, 'inputExpression', DMN15_NS)[0];
       const exprText = exprNode ? getChildText(exprNode, 'text', DMN15_NS) : '';
-      if (!exprText || !SIMPLE_INPUT_EXPR_RE.test(exprText)) {
+      const exprParts = exprText.split('.').map((p) => p.trim());
+      const isDeclaredPath =
+        declaredDmnNames.has(exprText) ||
+        (exprParts.length > 1 &&
+          declaredDmnNames.has(exprParts[0]) &&
+          exprParts.slice(1).every((p) => p.length > 0 && !(/\s/.test(p) && FEEL_RESERVED_KEYWORD_RE.test(p))));
+      if (!exprText || !SIMPLE_INPUT_EXPR_RE.test(exprText) || (/\s/.test(exprText) && FEEL_RESERVED_KEYWORD_RE.test(exprText) && !isDeclaredPath)) {
         errors.push({
           code: 'DMN_UNSUPPORTED_INPUT_EXPRESSION',
           file: fileLabel,
@@ -3343,30 +3476,51 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
               detail: `Output ${outId} <defaultOutputEntry> '${defText}' violates <outputValues>/<allowedValues> domain`,
             });
           }
+          if (hp === 'COLLECT' && aggregation === 'SUM' && outputs.length === 1 && (typeof defVal !== 'number' || !Number.isFinite(defVal))) {
+            errors.push({
+              code: 'DMN_COLLECT_NON_NUMERIC',
+              file: fileLabel,
+              detail: `COLLECT SUM defaultOutputEntry '${defText}' must be a finite number in '${tblId}'`,
+            });
+          }
+          if (
+            hp === 'COLLECT' &&
+            (aggregation === 'MIN' || aggregation === 'MAX') &&
+            outputs.length === 1 &&
+            !((typeof defVal === 'number' && Number.isFinite(defVal)) || typeof defVal === 'string')
+          ) {
+            errors.push({
+              code: 'DMN_COLLECT_NON_NUMERIC',
+              file: fileLabel,
+              detail: `COLLECT ${aggregation} defaultOutputEntry '${defText}' must be a finite number or string in '${tblId}'`,
+            });
+          }
         }
       }
     }
 
-    if (hp === 'COLLECT' && aggregation === 'SUM' && outputBaseTypes.length === 1 && outputBaseTypes[0] && outputBaseTypes[0] !== 'number' && outputBaseTypes[0] !== 'Any') {
+    if (
+      hp === 'COLLECT' &&
+      aggregation === 'SUM' &&
+      outputBaseTypes.length === 1 &&
+      (outputIsCollections[0] || (outputBaseTypes[0] && outputBaseTypes[0] !== 'number' && outputBaseTypes[0] !== 'Any'))
+    ) {
       errors.push({
         code: 'DMN_COLLECT_NON_NUMERIC',
         file: fileLabel,
-        detail: `COLLECT SUM table '${tblId}' requires numeric output typeRef, got '${outputBaseTypes[0]}'`,
+        detail: `COLLECT SUM table '${tblId}' requires scalar numeric output typeRef, got '${outputBaseTypes[0] || 'collection'}'`,
       });
     }
     if (
       hp === 'COLLECT' &&
       (aggregation === 'MIN' || aggregation === 'MAX') &&
       outputBaseTypes.length === 1 &&
-      outputBaseTypes[0] &&
-      outputBaseTypes[0] !== 'number' &&
-      outputBaseTypes[0] !== 'string' &&
-      outputBaseTypes[0] !== 'Any'
+      (outputIsCollections[0] || (outputBaseTypes[0] && outputBaseTypes[0] !== 'number' && outputBaseTypes[0] !== 'string' && outputBaseTypes[0] !== 'Any'))
     ) {
       errors.push({
         code: 'DMN_COLLECT_NON_NUMERIC',
         file: fileLabel,
-        detail: `COLLECT ${aggregation} table '${tblId}' requires number or string output typeRef, got '${outputBaseTypes[0]}'`,
+        detail: `COLLECT ${aggregation} table '${tblId}' requires scalar number or string output typeRef, got '${outputBaseTypes[0] || 'collection'}'`,
       });
     }
 
@@ -3411,30 +3565,39 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
               detail: `Rule ${rule.id} outputEntry[${j}] '${rule.outEntries[j]}' violates <outputValues>/<allowedValues> domain`,
             });
           }
+          if (hp === 'COLLECT' && aggregation === 'SUM' && outputs.length === 1 && (typeof parsedOutVal !== 'number' || !Number.isFinite(parsedOutVal))) {
+            errors.push({
+              code: 'DMN_COLLECT_NON_NUMERIC',
+              file: fileLabel,
+              detail: `COLLECT SUM rule ${rule.id} outputEntry '${rule.outEntries[j]}' must be a finite number in '${tblId}'`,
+            });
+          }
+          if (
+            hp === 'COLLECT' &&
+            (aggregation === 'MIN' || aggregation === 'MAX') &&
+            outputs.length === 1 &&
+            !((typeof parsedOutVal === 'number' && Number.isFinite(parsedOutVal)) || typeof parsedOutVal === 'string')
+          ) {
+            errors.push({
+              code: 'DMN_COLLECT_NON_NUMERIC',
+              file: fileLabel,
+              detail: `COLLECT ${aggregation} rule ${rule.id} outputEntry '${rule.outEntries[j]}' must be a finite number or string in '${tblId}'`,
+            });
+          }
         }
       }
     }
 
     // DMN 1.5 §8.2.11 rule overlap check for UNIQUE and ANY tables using algebraic domain partitioning
     if (hp === 'UNIQUE' || hp === 'ANY') {
-      const colMeta = inputs.map((inp, colIdx) => {
+      const colMeta = inputs.map((inp) => {
         const expr = getDirectChildren(inp, 'inputExpression', DMN15_NS)[0];
         const declared = expr?.attrs?.typeRef;
         if (declared) {
           const r = resolveItemDef(declared);
           return { baseType: r.baseType || declared, isCollection: r.isCollection };
         }
-        const nonWild = parsedRules.map((r) => (r.inEntries[colIdx] ?? '').trim()).filter((v) => v !== '' && v !== '-');
-        if (
-          nonWild.length > 0 &&
-          nonWild.every((v) => {
-            const d = parseFeelCellDomain(v, 'number');
-            return !d.opaque && d.numericIntervals.length > 0 && d.stringIntervals.length === 0;
-          })
-        ) {
-          return { baseType: 'number', isCollection: false };
-        }
-        return { baseType: 'string', isCollection: false };
+        return { baseType: 'Any', isCollection: false };
       });
       const colTypes = colMeta.map((m) => m.baseType);
 
@@ -3455,7 +3618,7 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
               allColsOverlap = false;
               break;
             }
-            if (colTypes[k] === 'number' && domA.numericIntervals.length > 0 && domB.numericIntervals.length > 0) {
+            if ((colTypes[k] === 'number' || colTypes[k] === 'Any') && domA.numericIntervals.length > 0 && domB.numericIntervals.length > 0) {
               hasNumericOverlap = true;
             }
           }

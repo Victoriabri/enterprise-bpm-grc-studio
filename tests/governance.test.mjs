@@ -753,8 +753,14 @@ test('RCM-01/02/03: processJiraWebhook enforces HMAC, SoD, DMN-01 and idempotent
   assert.equal(first.decision.dmn_rule, 'DMN-01 R8');
   assert.equal(first.ticket.status, 'AUTO_APPROVED');
 
-  // Replay same change_id -> 200 IDEMPOTENT_REPLAY without creating duplicate ticket
-  const replay = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
+  // Exact replay of same (sig, tsSec) is blocked by default fail-closed replayCache -> 401
+  const exactReplay = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
+  assert.equal(exactReplay.status, 401);
+
+  // Legitimate retry of same change_id with fresh timestamp -> 200 IDEMPOTENT_REPLAY without creating duplicate ticket
+  const tsSec2 = String(Number(tsSec) + 1);
+  const sig2 = computeHmacSignature(rawBody, TEST_SECRET, tsSec2);
+  const replay = processJiraWebhook({ rawBody, signatureHeader: sig2, secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec2, nowMs: nowMs + 1000 });
   assert.equal(replay.status, 200);
   assert.equal(replay.duplicate, true);
   assert.equal(replay.ticket.jira_key, first.ticket.jira_key);
@@ -804,7 +810,7 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   assert.equal(full.status, 'PASS');
   assert.equal(full.conformance_source, 'bpmn_graph');
   assert.equal(full.cases_count, 320);
-  assert.equal(full.variants_count, 11);
+  assert.equal(full.variants_count, 12);
   assert.equal(full.conformance.by_process['CHG-01'].total_cases, 220);
   assert.equal(full.conformance.by_process['INC-01'].total_cases, 100);
   assert.equal(full.chg01_conformance_pct, 94.09);
@@ -813,7 +819,7 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   assert.equal(full.sla_breaches.total_breaches, 59);
   assert.equal(full.sla_breaches.by_process['CHG-01'].breached_cases, 29);
   assert.equal(full.sla_breaches.by_process['INC-01'].breached_cases, 30);
-  assert.equal(full.dfg.edges.length, 21);
+  assert.equal(full.dfg.edges.length, 22);
   assert.equal(full.dfg.top_bottlenecks.length, 5);
   assert.equal(full.chg_inc_correlation.linked_incidents_count, 23);
   assert.equal(full.chg_inc_correlation.orphan_links.length, 0);
@@ -2280,7 +2286,7 @@ test('Round 4 Audit Remediation Regressions (AUD-01..AUD-11 / CE-1..CE-6): XML C
         { encoding: 'utf8' },
       ),
     );
-    assert.equal(okOut.status, 'PASS');
+    assert.equal(okOut.status, 'SYNTHETIC_FIXTURE_FINDINGS');
     assert.throws(
       () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--reconcile-ids', badLedgerPath, '--json'], { stdio: 'pipe' }),
       (err) => err.status === 2 && /reconciliation failed/i.test(String(err.stderr)),

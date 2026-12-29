@@ -12,6 +12,35 @@ const MAX_XML_BYTES = 1_048_576; // 1 MiB cap
 const MAX_XML_DEPTH = 64;
 const MAX_FEEL_DEPTH = 32;
 export const MAX_XML_ELEMENTS = 10_000;
+
+/**
+ * Unified W3C XSD QName resolver shared across validate-models, render-di-svg, and event-log-miner (CWE-436 SSOT).
+ */
+export function resolveXmlQName(node, rawRef, { expectedTargetNs = '', allowModelNsForUnprefixed = null } = {}) {
+  const s = String(rawRef ?? '').trim();
+  if (!s) return { ok: false, reason: 'empty', local: '', uri: '' };
+  const idx = s.indexOf(':');
+  if (idx === -1) {
+    const defNs = node?.inScopeNs?.[''] ?? '';
+    if (expectedTargetNs && defNs && defNs !== expectedTargetNs && (!allowModelNsForUnprefixed || defNs !== allowModelNsForUnprefixed)) {
+      return { ok: false, reason: 'wrong_default_namespace', local: s, uri: defNs };
+    }
+    return { ok: true, reason: null, local: s, uri: defNs || expectedTargetNs };
+  }
+  const prefix = s.slice(0, idx);
+  const local = s.slice(idx + 1);
+  if (!prefix || !local || local.includes(':')) {
+    return { ok: false, reason: 'malformed_qname', local: '', uri: '' };
+  }
+  const uri = node?.inScopeNs?.[prefix];
+  if (!uri) {
+    return { ok: false, reason: 'undeclared_prefix', local, uri: '', prefix };
+  }
+  if (expectedTargetNs && uri !== expectedTargetNs) {
+    return { ok: false, reason: 'wrong_namespace', local, uri, prefix };
+  }
+  return { ok: true, reason: null, local, uri, prefix };
+}
 const ALLOWED_DMN_NAMESPACES = new Set(['https://www.omg.org/spec/DMN/20230324/MODEL/']);
 const VALID_DMN_AGGREGATIONS = new Set(['SUM', 'COUNT', 'MIN', 'MAX']);
 const XML_QNAME_RE = /^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/;
@@ -819,7 +848,7 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
       if (boxedExpr) {
         throw new Error(`DMN_UNSUPPORTED_EXPRESSION: decision '${decId || decNode.attrs.name || 'unknown'}' uses <${boxedExpr.localName}>, which is outside the supported S-FEEL decisionTable subset`);
       }
-      continue;
+      throw new Error(`DMN_EMPTY_DECISION: decision '${decId || decNode.attrs.name || 'unknown'}' has no <decisionTable> or supported expression`);
     }
     if (!decId) continue;
 
@@ -848,7 +877,7 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
       .map((inp) => {
         const exprNode = inp.children.find((c) => isDmn(c, 'inputExpression'));
         const exprName = exprNode ? childText(exprNode, 'text', rootNs) : (inp.attrs.label ?? inp.attrs.id ?? '');
-        const declaredType = exprNode?.attrs?.typeRef ?? 'string';
+        const declaredType = exprNode?.attrs?.typeRef ?? 'Any';
         const resolved = resolveItemDef(declaredType);
         const baseType = resolved.baseType ?? declaredType;
         const ivNode = inp.children.find((c) => isDmn(c, 'inputValues'));
@@ -1015,6 +1044,15 @@ function resolveInputValue(input, expr, declaredNames = null) {
   }
   if (declaredNames && declaredNames.has(s)) {
     return undefined;
+  }
+  if (s.includes('.') && declaredNames) {
+    const parts = s.split('.').map((p) => p.trim());
+    if (
+      declaredNames.has(parts[0]) &&
+      parts.slice(1).every((p) => p.length > 0 && !(/\s/.test(p) && FEEL_RESERVED_KEYWORD_RE.test(p)))
+    ) {
+      return undefined;
+    }
   }
   if (/\s/.test(s) && FEEL_RESERVED_KEYWORD_RE.test(s)) {
     throw new Error(`Unsupported FEEL inputExpression '${expr ?? ''}'`);

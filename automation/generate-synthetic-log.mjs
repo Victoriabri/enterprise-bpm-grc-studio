@@ -137,7 +137,12 @@ export function generateSyntheticLog({
       const riskOutcome = dmnRule === 'DMN-01 R1' ? 'CRITICAL' : (dmnRule === 'DMN-01 R6' || dmnRule === 'DMN-01 R7' ? 'MEDIUM' : 'HIGH');
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', waitMin: 0, serviceMin: randInt(rng, 4, 12), resource: requester, outcome: 'ok' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'RISK_EVALUATED', waitMin: randInt(rng, 2, 5), serviceMin: randInt(rng, 1, 3), resource: 'dmn-engine', dmn_rule: dmnRule, outcome: riskOutcome });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: cabWaitMin, serviceMin: randInt(rng, 12, 30), resource: cab, approver_id: cab, secondary_approver_id: secondaryCab, outcome: 'APPROVED' });
+      if (dmnRule === 'DMN-01 R1' && secondaryCab) {
+        appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: cabWaitMin, serviceMin: randInt(rng, 12, 30), resource: cab, approver_id: cab, outcome: 'PRIMARY_APPROVED' });
+        appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: 5, serviceMin: 10, resource: secondaryCab, approver_id: secondaryCab, outcome: 'APPROVED' });
+      } else {
+        appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: cabWaitMin, serviceMin: randInt(rng, 12, 30), resource: cab, approver_id: cab, outcome: 'APPROVED' });
+      }
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', waitMin: randInt(rng, 15, 45), serviceMin: randInt(rng, 10, 25), resource: 'release-pipeline', outcome: 'ok' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CLOSED', waitMin: randInt(rng, 3, 10), serviceMin: randInt(rng, 2, 5), resource: 'auto-gate', outcome: 'success' });
     } else if (r < 0.82) {

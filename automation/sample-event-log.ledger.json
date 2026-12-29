@@ -4,7 +4,7 @@
   "dataset_version": "2.1.0",
   "seed": 20260301,
   "cases_count": 320,
-  "events_count": 1527,
+  "events_count": 1535,
   "hash_algorithm": "sha256",
   "case_ids": [
     "CHG-2026-0001",
@@ -350,8 +350,8 @@
       "events_sha256": "7072023e4838142d82b8292f0c42512edc94074120e29e73dc91be838ebbabe6"
     },
     "CHG-2026-0006": {
-      "events_count": 5,
-      "events_sha256": "02b9f92e5e7ef0684ec372b3572ad5676008fb41eb3f1826aafc6c2967fa1740"
+      "events_count": 6,
+      "events_sha256": "52d3b05db51b0eb72a8f36462b83252bc7a2235fe45dfe3c1202f7e711bb973e"
     },
     "CHG-2026-0007": {
       "events_count": 4,
@@ -406,8 +406,8 @@
       "events_sha256": "dbebb21d0e3902c93bc07bbb1a734d965762ac5ff792e29677ae6572b80960c4"
     },
     "CHG-2026-0020": {
-      "events_count": 5,
-      "events_sha256": "62db5d5cb7484c0e9c250e4dd9bd76a06eb9d6c634fff483c143285e5bb68e2e"
+      "events_count": 6,
+      "events_sha256": "243bd1f9be02b9753347d929999257d4757969a3ca951d4e52cf88651e0dcc55"
     },
     "CHG-2026-0021": {
       "events_count": 5,
@@ -490,8 +490,8 @@
       "events_sha256": "36ba4b7ea5d9cf458995c6702d71161cacfcabed90397099642b96842d59ca9a"
     },
     "CHG-2026-0041": {
-      "events_count": 5,
-      "events_sha256": "2365a0fa52206e113dd0f5a8d140260e9e78072d80219af4a20cdc4b6b2ddac2"
+      "events_count": 6,
+      "events_sha256": "76cc8a35cdba6bd69fb1eb88470626639d8d9a7f48d8253024c0a9f1ec653f03"
     },
     "CHG-2026-0042": {
       "events_count": 5,
@@ -542,8 +542,8 @@
       "events_sha256": "bd94dd93e46a6278b7da65bf5d81fc55ae28516d5907bcbaa31fc9b29f29dae3"
     },
     "CHG-2026-0054": {
-      "events_count": 5,
-      "events_sha256": "1ff10d98ed297b35d121c95ffd3ea0b095c669d14a5a5c24ebd3f26a693018c9"
+      "events_count": 6,
+      "events_sha256": "ad10ae817bb765624be3d2e0ae937adef9ca299c49a89f4a7dfbbf73264dbff8"
     },
     "CHG-2026-0055": {
       "events_count": 4,
@@ -578,8 +578,8 @@
       "events_sha256": "8c1081cecaa3927bf7411206126cadc77df745ae443d2f2452e5ff20be75aff5"
     },
     "CHG-2026-0063": {
-      "events_count": 5,
-      "events_sha256": "3fcbde9ccfade2595ba14dbf4cffd2568eb602fa774f86ea4cbcf1177e3908bd"
+      "events_count": 6,
+      "events_sha256": "e0a95eb75f3e4aacbdf1e0fdc583761041a22145749c3aaa73c150b36c6d5b27"
     },
     "CHG-2026-0064": {
       "events_count": 4,
@@ -658,8 +658,8 @@
       "events_sha256": "f58be073069b5672614ae860fa80c20b077e43eb53dd96ce1a88884e776c7317"
     },
     "CHG-2026-0083": {
-      "events_count": 5,
-      "events_sha256": "d368879e4966050e1e1f3c874c1f8576a9863907ef4bad78e3f0d20f56f6c5c6"
+      "events_count": 6,
+      "events_sha256": "e7ff2ba52a4dc6b6e056423261cca3a50d7032acb346153871d9da4d0bd10917"
     },
     "CHG-2026-0084": {
       "events_count": 5,
@@ -834,8 +834,8 @@
       "events_sha256": "ce7e9ac617ace2186f99a327721fb26300c86a157ad43b895beb61275affb4c3"
     },
     "CHG-2026-0127": {
-      "events_count": 5,
-      "events_sha256": "9d994d96a869a1574252176e7a5b0cbeae28f5a8c70e1a2aa30118772ad779de"
+      "events_count": 6,
+      "events_sha256": "b0de195748f7aa3d5c1954954b0c831ebf29032f9d54de15d35a80751eaf07ad"
     },
     "CHG-2026-0128": {
       "events_count": 6,
@@ -1142,8 +1142,8 @@
       "events_sha256": "0186f4a45fa5766cfee412cab8c5fdb7a7f590f809bcde0fcbd964de1941b780"
     },
     "CHG-2026-0204": {
-      "events_count": 5,
-      "events_sha256": "f97c4bd02301794eef66226c7fcf1ca6ee7e07125218fc69782df45d96888f0b"
+      "events_count": 6,
+      "events_sha256": "61e5e6ec0397a5d8c298d237e6d68e8ffb14e056f3292c16e994481163b9ce84"
     },
     "CHG-2026-0205": {
       "events_count": 2,

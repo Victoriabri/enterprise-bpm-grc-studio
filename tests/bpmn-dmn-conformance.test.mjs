@@ -19,6 +19,7 @@ import {
 } from '../automation/dmn-evaluator.mjs';
 import { renderBpmnToSvg, renderDmnToSvg } from '../automation/render-di-svg.mjs';
 import {
+  isValidBpmnFeelCondition,
   validateBpmnXml,
   validateDmnXml,
   validateModelDirectories,
@@ -532,4 +533,242 @@ test('Audit-R2 WP-1 (F-08..F-16, F-20): BPMN 2.0.2 soundness/metamodel/XSD, DMN 
     /Orphan <bpmndi:BPMNShape>/i,
   );
   assert.throws(() => renderDmnToSvg('<evil:wrapper xmlns:evil="http://evil.example/"/>'), /root must be <definitions>/i);
+});
+
+
+test('Audit-R3 WP-1 (F-03, F-04, F-09..F-15): BPMN transaction/subProcess LCA/Völzer §13.2.2/XSD, DMN Any/COLLECT/itemDef/Kleene, and SVG CWE-436', () => {
+  // F-03: <bpmn:transaction> enforces scope, internal Start/End, and internal soundness
+  const badTx = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/tx" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:tns="https://example.org/tx" id="D_Tx" targetNamespace="https://example.org/tx">
+  <bpmn:process id="P_Tx" isExecutable="false">
+    <bpmn:startEvent id="S1"/>
+    <bpmn:transaction id="TX_1">
+      <bpmn:exclusiveGateway id="TX_GW" default="TX_F2"/>
+      <bpmn:serviceTask id="TX_T1"/>
+      <bpmn:serviceTask id="TX_T2"/>
+      <bpmn:parallelGateway id="TX_PG"/>
+      <bpmn:sequenceFlow id="TX_F1" sourceRef="TX_GW" targetRef="TX_T1"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">x = 1</bpmn:conditionExpression></bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="TX_F2" sourceRef="TX_GW" targetRef="TX_T2"/>
+      <bpmn:sequenceFlow id="TX_F3" sourceRef="TX_T1" targetRef="TX_PG"/>
+      <bpmn:sequenceFlow id="TX_F4" sourceRef="TX_T2" targetRef="TX_PG"/>
+    </bpmn:transaction>
+    <bpmn:endEvent id="E1"/>
+    <bpmn:sequenceFlow id="SF_1" sourceRef="S1" targetRef="TX_1"/>
+    <bpmn:sequenceFlow id="SF_2" sourceRef="TX_1" targetRef="E1"/>
+    <bpmn:sequenceFlow id="SF_Cross" sourceRef="S1" targetRef="TX_GW"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diag_Tx"><bpmndi:BPMNPlane id="Plane_Tx" bpmnElement="tns:P_Tx">
+    <bpmndi:BPMNShape id="Sh_S1" bpmnElement="tns:S1"><dc:Bounds x="40" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TX1" bpmnElement="tns:TX_1"><dc:Bounds x="120" y="88" width="120" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_E1" bpmnElement="tns:E1"><dc:Bounds x="280" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TXGW" bpmnElement="tns:TX_GW"><dc:Bounds x="33" y="230" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TXT1" bpmnElement="tns:TX_T1"><dc:Bounds x="140" y="190" width="80" height="40"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TXT2" bpmnElement="tns:TX_T2"><dc:Bounds x="140" y="280" width="80" height="40"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TXPG" bpmnElement="tns:TX_PG"><dc:Bounds x="280" y="230" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_1" bpmnElement="tns:SF_1"><di:waypoint x="76" y="118"/><di:waypoint x="120" y="118"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_2" bpmnElement="tns:SF_2"><di:waypoint x="240" y="118"/><di:waypoint x="280" y="118"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_Cross" bpmnElement="tns:SF_Cross"><di:waypoint x="58" y="136"/><di:waypoint x="58" y="230"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_TXF1" bpmnElement="tns:TX_F1"><di:waypoint x="83" y="255"/><di:waypoint x="110" y="255"/><di:waypoint x="110" y="210"/><di:waypoint x="140" y="210"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_TXF2" bpmnElement="tns:TX_F2"><di:waypoint x="83" y="255"/><di:waypoint x="110" y="255"/><di:waypoint x="110" y="300"/><di:waypoint x="140" y="300"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_TXF3" bpmnElement="tns:TX_F3"><di:waypoint x="220" y="210"/><di:waypoint x="305" y="210"/><di:waypoint x="305" y="230"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_TXF4" bpmnElement="tns:TX_F4"><di:waypoint x="220" y="300"/><di:waypoint x="305" y="300"/><di:waypoint x="305" y="280"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  const txCodes = new Set(validateBpmnXml(badTx, 'bad-tx.bpmn').map((e) => e.code));
+  assert.ok(txCodes.has('BPMN_SEQFLOW_CROSSES_SUBPROCESS'));
+  assert.ok(txCodes.has('BPMN_SUBPROCESS_NO_START'));
+  assert.ok(txCodes.has('BPMN_SUBPROCESS_NO_END'));
+
+  // F-04: Inter-pool deadlock wrapped inside <bpmn:subProcess> is detected via LCA scope dominance
+  const spDeadlock = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/spdl" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:tns="https://example.org/spdl" id="D_DL" targetNamespace="https://example.org/spdl">
+  <bpmn:message id="M1" name="M1"/><bpmn:message id="M2" name="M2"/>
+  <bpmn:collaboration id="C1">
+    <bpmn:participant id="PA" processRef="tns:ProcA"/><bpmn:participant id="PB" processRef="tns:ProcB"/>
+    <bpmn:messageFlow id="MF1" messageRef="tns:M1" sourceRef="tns:SendA" targetRef="tns:CatchB"/>
+    <bpmn:messageFlow id="MF2" messageRef="tns:M2" sourceRef="tns:SendB" targetRef="tns:CatchA"/>
+  </bpmn:collaboration>
+  <bpmn:process id="ProcA" isExecutable="false">
+    <bpmn:startEvent id="SA"/>
+    <bpmn:subProcess id="SPA">
+      <bpmn:startEvent id="SPAS"/><bpmn:intermediateCatchEvent id="CatchA"><bpmn:messageEventDefinition id="MA" messageRef="tns:M2"/></bpmn:intermediateCatchEvent>
+      <bpmn:sendTask id="SendA" messageRef="tns:M1"/><bpmn:endEvent id="SPAE"/>
+      <bpmn:sequenceFlow id="SFA1" sourceRef="SPAS" targetRef="CatchA"/><bpmn:sequenceFlow id="SFA2" sourceRef="CatchA" targetRef="SendA"/><bpmn:sequenceFlow id="SFA3" sourceRef="SendA" targetRef="SPAE"/>
+    </bpmn:subProcess>
+    <bpmn:endEvent id="EA"/><bpmn:sequenceFlow id="SFAT1" sourceRef="SA" targetRef="SPA"/><bpmn:sequenceFlow id="SFAT2" sourceRef="SPA" targetRef="EA"/>
+  </bpmn:process>
+  <bpmn:process id="ProcB" isExecutable="false">
+    <bpmn:startEvent id="SB"/><bpmn:intermediateCatchEvent id="CatchB"><bpmn:messageEventDefinition id="MB" messageRef="tns:M1"/></bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="SendB" messageRef="tns:M2"/><bpmn:endEvent id="EB"/>
+    <bpmn:sequenceFlow id="SFB1" sourceRef="SB" targetRef="CatchB"/><bpmn:sequenceFlow id="SFB2" sourceRef="CatchB" targetRef="SendB"/><bpmn:sequenceFlow id="SFB3" sourceRef="SendB" targetRef="EB"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="PL1" bpmnElement="tns:C1">
+    <bpmndi:BPMNShape id="Sh_PA" bpmnElement="tns:PA" isHorizontal="true"><dc:Bounds x="40" y="40" width="680" height="180"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_PB" bpmnElement="tns:PB" isHorizontal="true"><dc:Bounds x="40" y="280" width="680" height="140"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SA" bpmnElement="tns:SA"><dc:Bounds x="80" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SPA" bpmnElement="tns:SPA" isExpanded="true"><dc:Bounds x="160" y="60" width="420" height="140"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SPAS" bpmnElement="tns:SPAS"><dc:Bounds x="180" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_CA" bpmnElement="tns:CatchA"><dc:Bounds x="256" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SendA" bpmnElement="tns:SendA"><dc:Bounds x="340" y="100" width="120" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SPAE" bpmnElement="tns:SPAE"><dc:Bounds x="510" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_EA" bpmnElement="tns:EA"><dc:Bounds x="630" y="112" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SB" bpmnElement="tns:SB"><dc:Bounds x="80" y="332" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_CB" bpmnElement="tns:CatchB"><dc:Bounds x="382" y="332" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_SendB" bpmnElement="tns:SendB"><dc:Bounds x="470" y="320" width="120" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_EB" bpmnElement="tns:EB"><dc:Bounds x="630" y="332" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_MF1" bpmnElement="tns:MF1"><di:waypoint x="400" y="160"/><di:waypoint x="400" y="332"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_MF2" bpmnElement="tns:MF2"><di:waypoint x="530" y="320"/><di:waypoint x="530" y="250"/><di:waypoint x="274" y="250"/><di:waypoint x="274" y="148"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_AT1" bpmnElement="tns:SFAT1"><di:waypoint x="116" y="130"/><di:waypoint x="160" y="130"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_AT2" bpmnElement="tns:SFAT2"><di:waypoint x="580" y="130"/><di:waypoint x="630" y="130"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_A1" bpmnElement="tns:SFA1"><di:waypoint x="216" y="130"/><di:waypoint x="256" y="130"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_A2" bpmnElement="tns:SFA2"><di:waypoint x="292" y="130"/><di:waypoint x="340" y="130"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_A3" bpmnElement="tns:SFA3"><di:waypoint x="460" y="130"/><di:waypoint x="510" y="130"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_B1" bpmnElement="tns:SFB1"><di:waypoint x="116" y="350"/><di:waypoint x="382" y="350"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_B2" bpmnElement="tns:SFB2"><di:waypoint x="418" y="350"/><di:waypoint x="470" y="350"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_B3" bpmnElement="tns:SFB3"><di:waypoint x="590" y="350"/><di:waypoint x="630" y="350"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  assert.ok(validateBpmnXml(spDeadlock, 'sp-deadlock.bpmn').some((e) => e.code === 'BPMN_COLLAB_INTERPOOL_DEADLOCK'));
+
+  // F-09: Cascaded OR-joins inside retry loop are sound (0 errors) under OMG §13.2.2
+  const orLoop = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/orl" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:tns="https://example.org/orl" id="D_ORL" targetNamespace="https://example.org/orl">
+  <bpmn:process id="P_ORL" isExecutable="false">
+    <bpmn:startEvent id="S1"/><bpmn:exclusiveGateway id="GW_Loop"/><bpmn:inclusiveGateway id="OR_Split" default="SF_3"/>
+    <bpmn:serviceTask id="T1"/><bpmn:serviceTask id="T2a"/><bpmn:serviceTask id="T2b"/><bpmn:serviceTask id="T3"/>
+    <bpmn:inclusiveGateway id="OR_Join_Inner"/><bpmn:inclusiveGateway id="OR_Join_Outer"/>
+    <bpmn:exclusiveGateway id="GW_Exit" default="SF_Retry"/><bpmn:endEvent id="E1"/>
+    <bpmn:sequenceFlow id="SF_S" sourceRef="S1" targetRef="GW_Loop"/><bpmn:sequenceFlow id="SF_0" sourceRef="GW_Loop" targetRef="OR_Split"/>
+    <bpmn:sequenceFlow id="SF_1" sourceRef="OR_Split" targetRef="T1"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">a = 1</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_2" sourceRef="OR_Split" targetRef="T2a"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">b = 1</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_3" sourceRef="OR_Split" targetRef="T3"/>
+    <bpmn:sequenceFlow id="SF_1j" sourceRef="T1" targetRef="OR_Join_Inner"/><bpmn:sequenceFlow id="SF_2ab" sourceRef="T2a" targetRef="T2b"/>
+    <bpmn:sequenceFlow id="SF_2j" sourceRef="T2b" targetRef="OR_Join_Inner"/><bpmn:sequenceFlow id="SF_in_out" sourceRef="OR_Join_Inner" targetRef="OR_Join_Outer"/>
+    <bpmn:sequenceFlow id="SF_3j" sourceRef="T3" targetRef="OR_Join_Outer"/><bpmn:sequenceFlow id="SF_out_ex" sourceRef="OR_Join_Outer" targetRef="GW_Exit"/>
+    <bpmn:sequenceFlow id="SF_Done" sourceRef="GW_Exit" targetRef="E1"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">done = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="SF_Retry" sourceRef="GW_Exit" targetRef="GW_Loop"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="PL1" bpmnElement="tns:P_ORL">
+    <bpmndi:BPMNShape id="Sh_S1" bpmnElement="tns:S1"><dc:Bounds x="40" y="200" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_GWL" bpmnElement="tns:GW_Loop"><dc:Bounds x="110" y="193" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_ORS" bpmnElement="tns:OR_Split"><dc:Bounds x="200" y="193" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_T1" bpmnElement="tns:T1"><dc:Bounds x="300" y="70" width="100" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_T2a" bpmnElement="tns:T2a"><dc:Bounds x="300" y="188" width="100" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_T2b" bpmnElement="tns:T2b"><dc:Bounds x="440" y="188" width="100" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_T3" bpmnElement="tns:T3"><dc:Bounds x="300" y="310" width="100" height="60"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_ORJI" bpmnElement="tns:OR_Join_Inner"><dc:Bounds x="600" y="130" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_ORJO" bpmnElement="tns:OR_Join_Outer"><dc:Bounds x="720" y="230" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_GWE" bpmnElement="tns:GW_Exit"><dc:Bounds x="820" y="230" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_E1" bpmnElement="tns:E1"><dc:Bounds x="920" y="237" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_S" bpmnElement="tns:SF_S"><di:waypoint x="76" y="218"/><di:waypoint x="110" y="218"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_0" bpmnElement="tns:SF_0"><di:waypoint x="160" y="218"/><di:waypoint x="200" y="218"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_1" bpmnElement="tns:SF_1"><di:waypoint x="225" y="193"/><di:waypoint x="225" y="100"/><di:waypoint x="300" y="100"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_2" bpmnElement="tns:SF_2"><di:waypoint x="250" y="218"/><di:waypoint x="300" y="218"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_3" bpmnElement="tns:SF_3"><di:waypoint x="225" y="243"/><di:waypoint x="225" y="340"/><di:waypoint x="300" y="340"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_1j" bpmnElement="tns:SF_1j"><di:waypoint x="400" y="100"/><di:waypoint x="625" y="100"/><di:waypoint x="625" y="130"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_2ab" bpmnElement="tns:SF_2ab"><di:waypoint x="400" y="218"/><di:waypoint x="440" y="218"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_2j" bpmnElement="tns:SF_2j"><di:waypoint x="540" y="218"/><di:waypoint x="625" y="218"/><di:waypoint x="625" y="180"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_io" bpmnElement="tns:SF_in_out"><di:waypoint x="650" y="155"/><di:waypoint x="745" y="155"/><di:waypoint x="745" y="230"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_3j" bpmnElement="tns:SF_3j"><di:waypoint x="400" y="340"/><di:waypoint x="745" y="340"/><di:waypoint x="745" y="280"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_oe" bpmnElement="tns:SF_out_ex"><di:waypoint x="770" y="255"/><di:waypoint x="820" y="255"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_Done" bpmnElement="tns:SF_Done"><di:waypoint x="870" y="255"/><di:waypoint x="920" y="255"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_Retry" bpmnElement="tns:SF_Retry"><di:waypoint x="845" y="230"/><di:waypoint x="845" y="20"/><di:waypoint x="135" y="20"/><di:waypoint x="135" y="193"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  assert.deepEqual(validateBpmnXml(orLoop, 'or-loop.bpmn'), []);
+
+  // F-10: Concurrent non-interrupting + interrupting boundary events merging at XOR trigger lack-of-sync
+  const boundMerge = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/bm" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:tns="https://example.org/bm" id="D_BM" targetNamespace="https://example.org/bm">
+  <bpmn:error id="Err_1" name="Err1" errorCode="E1"/>
+  <bpmn:process id="P_BM" isExecutable="false">
+    <bpmn:startEvent id="S1"/><bpmn:userTask id="T_Work"/>
+    <bpmn:boundaryEvent id="BE_NonInt" attachedToRef="tns:T_Work" cancelActivity="false"><bpmn:timerEventDefinition id="TD_1"><bpmn:timeDuration xsi:type="bpmn:tFormalExpression">duration("PT1H")</bpmn:timeDuration></bpmn:timerEventDefinition></bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="BE_Int" attachedToRef="tns:T_Work" cancelActivity="true"><bpmn:errorEventDefinition id="ED_1" errorRef="tns:Err_1"/></bpmn:boundaryEvent>
+    <bpmn:serviceTask id="T_A"/><bpmn:serviceTask id="T_B"/><bpmn:exclusiveGateway id="GW_Merge"/><bpmn:endEvent id="E_Normal"/><bpmn:endEvent id="E_Merged"/>
+    <bpmn:sequenceFlow id="SF_1" sourceRef="S1" targetRef="T_Work"/><bpmn:sequenceFlow id="SF_2" sourceRef="T_Work" targetRef="E_Normal"/>
+    <bpmn:sequenceFlow id="SF_3" sourceRef="BE_NonInt" targetRef="T_A"/><bpmn:sequenceFlow id="SF_4" sourceRef="BE_Int" targetRef="T_B"/>
+    <bpmn:sequenceFlow id="SF_5" sourceRef="T_A" targetRef="GW_Merge"/><bpmn:sequenceFlow id="SF_6" sourceRef="T_B" targetRef="GW_Merge"/><bpmn:sequenceFlow id="SF_7" sourceRef="GW_Merge" targetRef="E_Merged"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="PL1" bpmnElement="tns:P_BM">
+    <bpmndi:BPMNShape id="Sh_S1" bpmnElement="tns:S1"><dc:Bounds x="40" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TW" bpmnElement="tns:T_Work"><dc:Bounds x="120" y="80" width="140" height="76"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_BEN" bpmnElement="tns:BE_NonInt"><dc:Bounds x="140" y="138" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_BEI" bpmnElement="tns:BE_Int"><dc:Bounds x="210" y="138" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TA" bpmnElement="tns:T_A"><dc:Bounds x="110" y="210" width="100" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_TB" bpmnElement="tns:T_B"><dc:Bounds x="250" y="290" width="100" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_GWM" bpmnElement="tns:GW_Merge"><dc:Bounds x="400" y="250" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_EN" bpmnElement="tns:E_Normal"><dc:Bounds x="320" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_EM" bpmnElement="tns:E_Merged"><dc:Bounds x="500" y="257" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_1" bpmnElement="tns:SF_1"><di:waypoint x="76" y="118"/><di:waypoint x="120" y="118"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_2" bpmnElement="tns:SF_2"><di:waypoint x="260" y="118"/><di:waypoint x="320" y="118"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_3" bpmnElement="tns:SF_3"><di:waypoint x="158" y="174"/><di:waypoint x="158" y="210"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_4" bpmnElement="tns:SF_4"><di:waypoint x="228" y="174"/><di:waypoint x="228" y="315"/><di:waypoint x="250" y="315"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_5" bpmnElement="tns:SF_5"><di:waypoint x="210" y="235"/><di:waypoint x="425" y="235"/><di:waypoint x="425" y="250"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_6" bpmnElement="tns:SF_6"><di:waypoint x="350" y="315"/><di:waypoint x="425" y="315"/><di:waypoint x="425" y="300"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_7" bpmnElement="tns:SF_7"><di:waypoint x="450" y="275"/><di:waypoint x="500" y="275"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  assert.ok(validateBpmnXml(boundMerge, 'bound-merge.bpmn').some((e) => e.code === 'BPMN_GATEWAY_LACK_OF_SYNC_AND_TO_XOR'));
+
+  // F-11: Semantic.xsd order in tProcess (<ioSpecification> before <auditing>)
+  const validXsdOrder = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/xo" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:tns="https://example.org/xo" id="D_XO" targetNamespace="https://example.org/xo">
+  <bpmn:process id="P_XO" isExecutable="false">
+    <bpmn:ioSpecification id="IOS_1"><bpmn:inputSet id="IS_1"/><bpmn:outputSet id="OS_1"/></bpmn:ioSpecification>
+    <bpmn:auditing id="Aud_1"/><bpmn:startEvent id="S1"/><bpmn:endEvent id="E1"/><bpmn:sequenceFlow id="SF_1" sourceRef="S1" targetRef="E1"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="PL1" bpmnElement="tns:P_XO">
+    <bpmndi:BPMNShape id="Sh_S1" bpmnElement="tns:S1"><dc:Bounds x="80" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_E1" bpmnElement="tns:E1"><dc:Bounds x="200" y="100" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_1" bpmnElement="tns:SF_1"><di:waypoint x="116" y="118"/><di:waypoint x="200" y="118"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  assert.deepEqual(validateBpmnXml(validXsdOrder, 'valid-xsd.bpmn'), []);
+
+  // F-12, F-13, F-14: DMN omitted typeRef=Any, COLLECT SUM null, itemDef allowedValues, Kleene not(5,"a"), x in (1..5)
+  const dmnAnyOverlap = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/" id="D1" name="D1" namespace="https://example.org/d1">
+  <decision id="Dec1" name="Dec1"><decisionTable id="DT1" hitPolicy="UNIQUE">
+    <input id="I1"><inputExpression><text>x</text></inputExpression></input>
+    <output id="O1" name="out" typeRef="string"><defaultOutputEntry><text>"DEF"</text></defaultOutputEntry></output>
+    <rule id="R1"><inputEntry><text>not(null)</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+    <rule id="R2"><inputEntry><text>true</text></inputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+  </decisionTable></decision>
+  <dmndi:DMNDI><dmndi:DMNDiagram id="DD1"><dmndi:DMNShape id="S1" dmnElementRef="Dec1"><dc:Bounds x="0" y="0" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+</definitions>`;
+  assert.ok(validateDmnXml(dmnAnyOverlap, 'any-overlap.dmn').some((e) => e.code === 'DMN_UNIQUE_RULE_OVERLAP'));
+
+  const dmnKleeneDisjoint = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/" id="D2" name="D2" namespace="https://example.org/d2">
+  <decision id="Dec1" name="Dec1"><decisionTable id="DT1" hitPolicy="UNIQUE">
+    <input id="I1"><inputExpression typeRef="Any"><text>v</text></inputExpression></input>
+    <output id="O1" name="out" typeRef="string"><defaultOutputEntry><text>"DEF"</text></defaultOutputEntry></output>
+    <rule id="R1"><inputEntry><text>not(5, "a")</text></inputEntry><outputEntry><text>"NULL_ONLY"</text></outputEntry></rule>
+    <rule id="R2"><inputEntry><text>10</text></inputEntry><outputEntry><text>"TEN"</text></outputEntry></rule>
+  </decisionTable></decision>
+  <dmndi:DMNDI><dmndi:DMNDiagram id="DD2"><dmndi:DMNShape id="S2" dmnElementRef="Dec1"><dc:Bounds x="0" y="0" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+</definitions>`;
+  assert.deepEqual(validateDmnXml(dmnKleeneDisjoint, 'kleene-disjoint.dmn'), []);
+  assert.equal(isValidBpmnFeelCondition('x in (1..5)'), true);
+
+  // F-15: Duplicate ID rejected in renderBpmnToSvg & DMNDI QName parity
+  assert.throws(
+    () =>
+      renderBpmnToSvg(`<?xml version="1.0" encoding="UTF-8"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="D1" targetNamespace="http://example.org/b"><bpmn:process id="P1"><bpmn:userTask id="T1" name="A"/><bpmn:serviceTask id="T1" name="B"/></bpmn:process><bpmndi:BPMNDiagram id="DG1"><bpmndi:BPMNPlane id="PL1" bpmnElement="P1"><bpmndi:BPMNShape id="S1" bpmnElement="T1"><dc:Bounds x="10" y="10" width="100" height="60"/></bpmndi:BPMNShape></bpmndi:BPMNPlane></bpmndi:BPMNDiagram></bpmn:definitions>`),
+    /Duplicate XML id/i,
+  );
 });
