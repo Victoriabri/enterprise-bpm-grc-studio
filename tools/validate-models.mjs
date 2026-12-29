@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Standalone Zero-Dependency Strict OMG BPMN 2.0.2 & DMN 1.5 XML Validator (RCM-03 / RCM-04 · ORIGINAL_SYNTHESIS)
+// Standalone Zero-Dependency Strict OMG BPMN 2.0.2 & DMN 1.5 XML Validator (RCM-03 / RCM-04)
 // Enforces anti-XXE, anti-symlink (lstatSync), XSD tProcess order, BPMN DI geometry (Liang-Barsky, anchoring,
 // Pool/Lane containment, z-order, BPMNLabel), DMNDI, FEEL 1.5 syntax, unreachable defaults, and numeric range overlap.
 
@@ -194,23 +194,43 @@ function boxContainedIn(inner, outer, tol = 2) {
   );
 }
 
+const ISO_INTERVAL_AT_RE = /^[\[\(\]]\s*-?\d+(?:\.\d+)?\s*\.\.\s*-?\d+(?:\.\d+)?\s*[\]\)\[]/;
+const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/;
+
 function splitFeelList(expr) {
   const items = [];
   let current = '';
   let inString = false;
-  let depth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
   for (let i = 0; i < expr.length; i += 1) {
     const ch = expr[i];
     if (ch === '"' && expr[i - 1] !== '\\') {
       inString = !inString;
       current += ch;
-    } else if (!inString && (ch === '(' || ch === '[')) {
-      depth += 1;
+      continue;
+    }
+    if (!inString && parenDepth === 0 && bracketDepth === 0 && (ch === '[' || ch === ']' || ch === '(')) {
+      const m = ISO_INTERVAL_AT_RE.exec(expr.slice(i));
+      if (m) {
+        current += m[0];
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    if (!inString && ch === '(') {
+      parenDepth += 1;
       current += ch;
-    } else if (!inString && (ch === ')' || ch === ']')) {
-      depth = Math.max(0, depth - 1);
+    } else if (!inString && ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
       current += ch;
-    } else if (!inString && depth === 0 && ch === ',') {
+    } else if (!inString && ch === '[') {
+      bracketDepth += 1;
+      current += ch;
+    } else if (!inString && ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current += ch;
+    } else if (!inString && parenDepth === 0 && bracketDepth === 0 && ch === ',') {
       items.push(current.trim());
       current = '';
     } else {
@@ -227,7 +247,14 @@ function isValidFeelUnaryAtom(atom) {
   if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return true;
   if (/^-?\d+(?:\.\d+)?$/.test(t)) return true;
   if (/^(<=|>=|<|>|!=)\s*-?\d+(?:\.\d+)?$/.test(t)) return true;
-  if (/^[\[\(\]]\s*-?\d+(?:\.\d+)?\s*\.\.\s*-?\d+(?:\.\d+)?\s*[\]\)\[]$/.test(t)) return true;
+  const rm = ISO_INTERVAL_FULL_RE.exec(t);
+  if (rm) {
+    const lo = Number(rm[2]);
+    const hi = Number(rm[3]);
+    const loInc = rm[1] === '[';
+    const hiInc = rm[4] === ']';
+    return lo < hi || (lo === hi && loInc && hiInc);
+  }
   return false;
 }
 
@@ -425,8 +452,19 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       if (isError && !cancelAct) {
         errors.push({ code: 'BPMN_ERROR_BOUNDARY_NON_INTERRUPTING', file: fileLabel, detail: `Error boundary ${id} must be interrupting` });
       }
-      if (isComp && cancelAct) {
-        errors.push({ code: 'BPMN_COMPENSATION_BOUNDARY_INTERRUPTING', file: fileLabel, detail: `Compensation boundary ${id} must be non-interrupting (cancelActivity="false")` });
+      if (isComp && be.attrs.cancelActivity === 'false') {
+        errors.push({
+          code: 'BPMN_COMPENSATION_BOUNDARY_NON_INTERRUPTING',
+          file: fileLabel,
+          detail: `Compensation boundary ${id} must not set cancelActivity="false" (OMG BPMN 2.0.2 Table 10.91)`,
+        });
+      }
+      if (isComp && /<(?:[A-Za-z0-9_-]+:)?compensateEventDefinition\b[^>]*\bactivityRef=/.test(be.body)) {
+        errors.push({
+          code: 'BPMN_COMPENSATION_CATCH_ACTIVITY_REF',
+          file: fileLabel,
+          detail: `Catching compensation boundary ${id} must not specify activityRef (only valid on throw events per OMG BPMN 2.0.2 §10.4.5)`,
+        });
       }
       if (!be.attrs.attachedToRef || !flowNodes.has(be.attrs.attachedToRef)) {
         errors.push({ code: 'BPMN_BOUNDARY_ORPHAN', file: fileLabel, detail: `Boundary event ${id} missing valid attachedToRef` });
@@ -881,11 +919,27 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       if ((hp === 'PRIORITY' || hp === 'OUTPUT ORDER') && ovTags.length === 0) {
         errors.push({ code: 'DMN_PRIORITY_MISSING_OUTPUT_VALUES', file: fileLabel, detail: `Output ${outId} in ${hp} table ${tblId} requires <outputValues>` });
       }
-      if (ovTags.length > 0) {
-        const ovText = extractTags(ovTags[0].body, 'text')[0]?.body ?? '';
-        outputAllowedSets.push(new Set(splitFeelList(unescapeXml(ovText))));
-      } else {
-        outputAllowedSets.push(null);
+      const allowedSet = ovTags.length > 0
+        ? new Set(splitFeelList(unescapeXml(extractTags(ovTags[0].body, 'text')[0]?.body ?? '')))
+        : null;
+      outputAllowedSets.push(allowedSet);
+
+      const defTags = extractTags(out.body, 'defaultOutputEntry');
+      if (defTags.length > 0) {
+        const defText = unescapeXml(extractTags(defTags[0].body, 'text')[0]?.body ?? '').trim();
+        if (!isValidFeelOutputExpr(defText)) {
+          errors.push({
+            code: 'DMN_DEFAULT_OUTPUT_FEEL_ERROR',
+            file: fileLabel,
+            detail: `Output ${outId} <defaultOutputEntry> '${defText}' is not a valid FEEL 1.5 output expression`,
+          });
+        } else if (allowedSet && !allowedSet.has(defText)) {
+          errors.push({
+            code: 'DMN_DEFAULT_OUTPUT_NOT_ALLOWED',
+            file: fileLabel,
+            detail: `Output ${outId} <defaultOutputEntry> '${defText}' is not listed in <outputValues>`,
+          });
+        }
       }
     }
 
@@ -925,41 +979,47 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       }
     }
 
-    // DMN 1.5 §8.2.11 numeric range overlap check for UNIQUE / PRIORITY tables
-    if (hp === 'UNIQUE' || hp === 'PRIORITY') {
-      const numericCols = inputs
-        .map((inp, idx) => {
-          const expr = extractOpenTags(inp.body, 'inputExpression')[0];
-          return expr?.attrs?.typeRef === 'number' ? idx : -1;
-        })
-        .filter((idx) => idx >= 0);
+    // DMN 1.5 §8.2.11 rule overlap check for UNIQUE tables (numeric AND non-numeric columns).
+    // Note: overlaps are legal and intended in PRIORITY tables (resolved by <outputValues> order).
+    if (hp === 'UNIQUE') {
+      const colTypes = inputs.map((inp) => {
+        const expr = extractOpenTags(inp.body, 'inputExpression')[0];
+        return expr?.attrs?.typeRef ?? 'string';
+      });
 
-      for (const colIdx of numericCols) {
-        for (let a = 0; a < parsedRules.length; a += 1) {
-          for (let b = a + 1; b < parsedRules.length; b += 1) {
-            const rA = parsedRules[a];
-            const rB = parsedRules[b];
-            const intA = parseNumericInterval(rA.inEntries[colIdx]);
-            const intB = parseNumericInterval(rB.inEntries[colIdx]);
-            if (!intA || !intB) continue;
-            if (!intervalsOverlap(intA, intB)) continue;
+      const cellsCanOverlap = (exprA, exprB, typeRef) => {
+        const a = (exprA ?? '').trim();
+        const b = (exprB ?? '').trim();
+        if (a === '-' || b === '-' || a === '' || b === '') return true;
+        if (typeRef === 'number') {
+          const intA = parseNumericInterval(a);
+          const intB = parseNumericInterval(b);
+          if (intA && intB) return intervalsOverlap(intA, intB);
+        }
+        return nonNumericCellsCanOverlap(a, b);
+      };
 
-            // Check whether all other columns can simultaneously match
-            let otherColsOverlap = true;
-            for (let k = 0; k < inputs.length; k += 1) {
-              if (k === colIdx) continue;
-              if (!nonNumericCellsCanOverlap(rA.inEntries[k], rB.inEntries[k])) {
-                otherColsOverlap = false;
-                break;
-              }
+      for (let a = 0; a < parsedRules.length; a += 1) {
+        for (let b = a + 1; b < parsedRules.length; b += 1) {
+          const rA = parsedRules[a];
+          const rB = parsedRules[b];
+          let allColsOverlap = true;
+          let hasNumericOverlap = false;
+          for (let k = 0; k < inputs.length; k += 1) {
+            if (!cellsCanOverlap(rA.inEntries[k], rB.inEntries[k], colTypes[k])) {
+              allColsOverlap = false;
+              break;
             }
-            if (otherColsOverlap) {
-              errors.push({
-                code: 'DMN_NUMERIC_RANGE_OVERLAP',
-                file: fileLabel,
-                detail: `${hp} table '${tblId}' rules '${rA.id}' (${rA.inEntries[colIdx]}) and '${rB.id}' (${rB.inEntries[colIdx]}) overlap on numeric input column ${colIdx}`,
-              });
+            if (colTypes[k] === 'number' && parseNumericInterval(rA.inEntries[k]) && parseNumericInterval(rB.inEntries[k])) {
+              hasNumericOverlap = true;
             }
+          }
+          if (allColsOverlap) {
+            errors.push({
+              code: hasNumericOverlap ? 'DMN_NUMERIC_RANGE_OVERLAP' : 'DMN_UNIQUE_RULE_OVERLAP',
+              file: fileLabel,
+              detail: `UNIQUE table '${tblId}' rules '${rA.id}' and '${rB.id}' can match simultaneously`,
+            });
           }
         }
       }
@@ -997,9 +1057,72 @@ export function validateModelDirectories({ bpmnDir, dmnDir }) {
   const errors = [];
   const warnings = [];
 
+  const bpmnDocs = [];
   for (const file of bpmnFiles) {
     const raw = fs.readFileSync(file, 'utf8');
-    errors.push(...validateBpmnXml(raw, path.basename(file)));
+    const label = path.basename(file);
+    errors.push(...validateBpmnXml(raw, label));
+    bpmnDocs.push({ label, xml: stripComments(raw) });
+  }
+
+  // Cross-file CallActivity contract check (OMG BPMN 2.0.2 §10.2.5):
+  // requires <bpmn:import>, namespace-qualified QName, and a None Start Event in target process.
+  const processIndex = new Map();
+  for (const doc of bpmnDocs) {
+    const defs = extractOpenTags(doc.xml, 'definitions')[0]?.attrs ?? {};
+    const tns = defs.targetNamespace ?? '';
+    for (const proc of extractTags(doc.xml, 'process')) {
+      const pid = proc.attrs.id;
+      if (!pid) continue;
+      const hasNoneStart = extractTags(proc.body, 'startEvent').some(
+        (se) => !/<(?:[A-Za-z0-9_-]+:)?(?:message|timer|signal|conditional|error|escalation|compensate)EventDefinition\b/.test(se.body),
+      );
+      processIndex.set(`${tns}#${pid}`, { label: doc.label, pid, hasNoneStart });
+      processIndex.set(pid, { label: doc.label, pid, hasNoneStart, tns });
+    }
+  }
+  for (const doc of bpmnDocs) {
+    const defs = extractOpenTags(doc.xml, 'definitions')[0]?.attrs ?? {};
+    const imports = extractOpenTags(doc.xml, 'import').map((im) => im.attrs);
+    for (const ca of extractOpenTags(doc.xml, 'callActivity')) {
+      const ce = ca.attrs.calledElement;
+      if (!ce) continue;
+      if (ce.includes(':')) {
+        const [prefix, localPid] = ce.split(':', 2);
+        const ns = defs[`xmlns:${prefix}`];
+        const hasImport = ns && imports.some((im) => im.namespace === ns);
+        if (!hasImport) {
+          errors.push({
+            code: 'BPMN_CALLACTIVITY_MISSING_IMPORT',
+            file: doc.label,
+            detail: `CallActivity '${ca.attrs.id}' references '${ce}' without matching <bpmn:import> for namespace '${ns ?? '?'}'`,
+          });
+        }
+        const target = processIndex.get(`${ns ?? ''}#${localPid}`);
+        if (!target) {
+          errors.push({
+            code: 'BPMN_CALLACTIVITY_UNRESOLVED_TARGET',
+            file: doc.label,
+            detail: `CallActivity '${ca.attrs.id}' target '${ce}' not found in BPMN directory`,
+          });
+        } else if (!target.hasNoneStart) {
+          errors.push({
+            code: 'BPMN_CALLACTIVITY_NO_NONE_START',
+            file: doc.label,
+            detail: `CallActivity '${ca.attrs.id}' targets '${localPid}' in '${target.label}' which lacks a None Start Event (OMG §10.2.5)`,
+          });
+        }
+      } else {
+        const localProc = extractTags(doc.xml, 'process').some((p) => p.attrs.id === ce);
+        if (!localProc) {
+          errors.push({
+            code: 'BPMN_CALLACTIVITY_MISSING_IMPORT',
+            file: doc.label,
+            detail: `CallActivity '${ca.attrs.id}' references cross-file '${ce}' without namespace QName and <bpmn:import>`,
+          });
+        }
+      }
+    }
   }
   for (const file of dmnFiles) {
     const raw = fs.readFileSync(file, 'utf8');

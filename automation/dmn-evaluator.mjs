@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
-// Zero-Dependency OMG DMN 1.5 / FEEL 1.5 XML Decision Table Evaluator (ORIGINAL_SYNTHESIS)
-// Enforces anti-XXE, XML size cap, and anti-symlink (lstatSync) guards.
+// Zero-Dependency OMG DMN 1.5 / S-FEEL 1.5 XML Decision Table Evaluator
+// Enforces anti-XXE, XML size cap, anti-symlink (lstatSync), trivalent FEEL logic,
+// ISO-31-11 intervals, and all 7 OMG DMN 1.5 hit policies.
 
 import fs from 'node:fs';
 
 const MAX_XML_BYTES = 1_048_576; // 1 MiB cap
+const ISO_INTERVAL_AT_RE = /^[\[\(\]]\s*-?\d+(?:\.\d+)?\s*\.\.\s*-?\d+(?:\.\d+)?\s*[\]\)\[]/;
+const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/;
 
 function unescapeXml(str) {
   return str
@@ -49,26 +52,46 @@ function extractText(body) {
 }
 
 /**
- * Split a FEEL comma-separated expression list while respecting double quotes and parentheses/brackets.
+ * Split a FEEL 1.5 comma-separated expression list while respecting double quotes,
+ * nested parentheses/brackets, and ISO-31-11 open/half-open intervals (e.g. `]1..5[, [10..20]`).
  */
 export function splitFeelList(expr) {
   const items = [];
   let current = '';
   let inString = false;
-  let depth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
 
   for (let i = 0; i < expr.length; i += 1) {
     const ch = expr[i];
     if (ch === '"' && expr[i - 1] !== '\\') {
       inString = !inString;
       current += ch;
-    } else if (!inString && (ch === '(' || ch === '[')) {
-      depth += 1;
+      continue;
+    }
+
+    if (!inString && parenDepth === 0 && bracketDepth === 0 && (ch === '[' || ch === ']' || ch === '(')) {
+      const intervalMatch = ISO_INTERVAL_AT_RE.exec(expr.slice(i));
+      if (intervalMatch) {
+        current += intervalMatch[0];
+        i += intervalMatch[0].length - 1;
+        continue;
+      }
+    }
+
+    if (!inString && ch === '(') {
+      parenDepth += 1;
       current += ch;
-    } else if (!inString && (ch === ')' || ch === ']')) {
-      depth = Math.max(0, depth - 1);
+    } else if (!inString && ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
       current += ch;
-    } else if (!inString && depth === 0 && ch === ',') {
+    } else if (!inString && ch === '[') {
+      bracketDepth += 1;
+      current += ch;
+    } else if (!inString && ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current += ch;
+    } else if (!inString && parenDepth === 0 && bracketDepth === 0 && ch === ',') {
       items.push(current.trim());
       current = '';
     } else {
@@ -82,10 +105,10 @@ export function splitFeelList(expr) {
 }
 
 /**
- * Parse a FEEL scalar literal (string, boolean, number, null).
+ * Parse a FEEL scalar or list literal (string, boolean, number, null, list).
  */
 export function parseFeelLiteral(raw) {
-  const trimmed = raw.trim();
+  const trimmed = (raw ?? '').trim();
   if (trimmed === 'true') return true;
   if (trimmed === 'false') return false;
   if (trimmed === 'null') return null;
@@ -95,35 +118,69 @@ export function parseFeelLiteral(raw) {
   if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
     return Number(trimmed);
   }
+  if (trimmed.startsWith('[') && trimmed.endsWith(']') && !ISO_INTERVAL_FULL_RE.test(trimmed)) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (inner === '') return [];
+    return splitFeelList(inner).map(parseFeelLiteral);
+  }
   return trimmed;
 }
 
-function matchSingleFeelTest(testExpr, value) {
+function feelDeepEqual(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((v, idx) => feelDeepEqual(v, b[idx]));
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+    const keysA = Object.keys(a);
+    const keysB = Object.keys(b);
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((k) => Object.prototype.hasOwnProperty.call(b, k) && feelDeepEqual(a[k], b[k]));
+  }
+  return false;
+}
+
+/**
+ * Evaluate a single S-FEEL 1.5 unary test atom using three-valued logic (true | false | null).
+ * Per OMG DMN 1.5 §10.3.2.15, relational/interval comparisons against null or NaN yield null,
+ * and not(null) yields null (fail-closed, never true).
+ */
+function evalSingleFeelAtom(testExpr, value) {
   const t = testExpr.trim();
   if (t === '-' || t === '') return true;
 
   // Negation: not(...)
   const notMatch = /^not\s*\(([\s\S]+)\)$/.exec(t);
   if (notMatch) {
-    return !matchesFeelUnaryTest(notMatch[1], value);
+    const inner = evalFeelUnaryTest(notMatch[1], value);
+    return inner === null ? null : !inner;
   }
 
   // Numeric interval: [a..b], (a..b), ]a..b[, [a..b), (a..b], ]a..b], [a..b[
-  const rangeMatch = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/.exec(t);
+  const rangeMatch = ISO_INTERVAL_FULL_RE.exec(t);
   if (rangeMatch) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
     const [, leftBracket, loRaw, hiRaw, rightBracket] = rangeMatch;
     const lo = Number(loRaw);
     const hi = Number(hiRaw);
-    const leftOk = leftBracket === '[' ? value >= lo : value > lo;
-    const rightOk = rightBracket === ']' ? value <= hi : value < hi;
+    const loInc = leftBracket === '[';
+    const hiInc = rightBracket === ']';
+    if (lo > hi || (lo === hi && (!loInc || !hiInc))) {
+      throw new Error(`Invalid empty/inverted FEEL interval: ${t}`);
+    }
+    if (value === null || value === undefined || typeof value !== 'number' || !Number.isFinite(value)) {
+      return null;
+    }
+    const leftOk = loInc ? value >= lo : value > lo;
+    const rightOk = hiInc ? value <= hi : value < hi;
     return leftOk && rightOk;
   }
 
-  // Numeric comparison: <=, >=, <, >, !=, =
-  const cmpMatch = /^(<=|>=|<|>|!=|=)\s*(-?\d+(?:\.\d+)?)$/.exec(t);
+  // Numeric comparison: <=, >=, <, >, !=
+  const cmpMatch = /^(<=|>=|<|>|!=)\s*(-?\d+(?:\.\d+)?)$/.exec(t);
   if (cmpMatch) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+    if (value === null || value === undefined || typeof value !== 'number' || !Number.isFinite(value)) {
+      return null;
+    }
     const [, op, numRaw] = cmpMatch;
     const rhs = Number(numRaw);
     if (op === '<=') return value <= rhs;
@@ -131,28 +188,44 @@ function matchSingleFeelTest(testExpr, value) {
     if (op === '<') return value < rhs;
     if (op === '>') return value > rhs;
     if (op === '!=') return value !== rhs;
-    if (op === '=') return value === rhs;
   }
 
-  // Literal equality (string, boolean, number, null)
+  // Literal equality (string, boolean, number, null, list)
   const lit = parseFeelLiteral(t);
-  return value === lit;
+  if (lit === null) return value === null;
+  if (value === null || value === undefined) return false;
+  if (typeof value === 'number' && !Number.isFinite(value)) return null;
+  return feelDeepEqual(value, lit);
 }
 
 /**
- * Evaluate a FEEL 1.5 unary test expression against a runtime value.
+ * Evaluate a FEEL 1.5 unary test expression using three-valued logic (returns true | false | null).
  */
-export function matchesFeelUnaryTest(expr, value) {
+export function evalFeelUnaryTest(expr, value) {
   const trimmed = (expr ?? '').trim();
   if (trimmed === '-' || trimmed === '') return true;
 
   const notMatch = /^not\s*\(([\s\S]+)\)$/.exec(trimmed);
   if (notMatch) {
-    return !matchesFeelUnaryTest(notMatch[1], value);
+    const inner = evalFeelUnaryTest(notMatch[1], value);
+    return inner === null ? null : !inner;
   }
 
   const parts = splitFeelList(trimmed);
-  return parts.some((part) => matchSingleFeelTest(part, value));
+  let sawNull = false;
+  for (const part of parts) {
+    const res = evalSingleFeelAtom(part, value);
+    if (res === true) return true;
+    if (res === null) sawNull = true;
+  }
+  return sawNull ? null : false;
+}
+
+/**
+ * Boolean convenience wrapper: returns true strictly when FEEL unary test evaluates to true.
+ */
+export function matchesFeelUnaryTest(expr, value) {
+  return evalFeelUnaryTest(expr, value) === true;
 }
 
 /**
@@ -176,6 +249,7 @@ export function parseDmnDecisionTable(rawXml, fileLabel = '<memory.dmn>') {
   }
   const tbl = tables[0];
   const hitPolicy = (tbl.attrs.hitPolicy ?? 'UNIQUE').toUpperCase();
+  const aggregation = tbl.attrs.aggregation ? tbl.attrs.aggregation.toUpperCase() : null;
 
   // Collect itemDefinitions for enum domain resolution
   const itemDefs = new Map();
@@ -215,11 +289,13 @@ export function parseDmnDecisionTable(rawXml, fileLabel = '<memory.dmn>') {
   const outputs = extractTags(tbl.body, 'output').map((out) => {
     const ovTags = extractTags(out.body, 'outputValues');
     const defTags = extractTags(out.body, 'defaultOutputEntry');
+    const rawOv = ovTags.length > 0 ? splitFeelList(extractText(ovTags[0].body)) : null;
     return {
       id: out.attrs.id ?? '',
       name: out.attrs.name ?? out.attrs.id ?? '',
       typeRef: out.attrs.typeRef ?? 'string',
-      outputValues: ovTags.length > 0 ? splitFeelList(extractText(ovTags[0].body)).map(parseFeelLiteral) : null,
+      outputValues: rawOv ? rawOv.map((v) => (ISO_INTERVAL_FULL_RE.test(v) ? v : parseFeelLiteral(v))) : null,
+      outputValuesRaw: rawOv,
       hasDefault: defTags.length > 0,
       defaultValue: defTags.length > 0 ? parseFeelLiteral(extractText(defTags[0].body)) : undefined,
     };
@@ -240,6 +316,7 @@ export function parseDmnDecisionTable(rawXml, fileLabel = '<memory.dmn>') {
   return {
     id: tbl.attrs.id ?? '',
     hitPolicy,
+    aggregation,
     inputs,
     outputs,
     rules,
@@ -275,15 +352,32 @@ function isValidInputValue(inp, value) {
   return value !== undefined && value !== null;
 }
 
-function buildRuleOutput(table, rule) {
+function buildRuleOutputObj(table, rule) {
   const out = {};
   for (let i = 0; i < table.outputs.length; i += 1) {
     out[table.outputs[i].name] = rule.outputEntries[i];
   }
-  return { ruleId: rule.id, matched: true, output: out };
+  return out;
+}
+
+function buildRuleOutput(table, rule) {
+  return { ruleId: rule.id, matched: true, output: buildRuleOutputObj(table, rule) };
 }
 
 function buildDefaultOutput(table) {
+  if (table.hitPolicy === 'RULE ORDER' || table.hitPolicy === 'OUTPUT ORDER') {
+    return { ruleId: null, matched: false, output: [] };
+  }
+  if (table.hitPolicy === 'COLLECT') {
+    if (table.aggregation === 'COUNT') {
+      return { ruleId: null, matched: false, output: 0 };
+    }
+    if (table.aggregation === 'SUM' || table.aggregation === 'MIN' || table.aggregation === 'MAX') {
+      return { ruleId: null, matched: false, output: null };
+    }
+    return { ruleId: null, matched: false, output: [] };
+  }
+
   const catchAll = table.rules.find((r) => r.isCatchAll);
   if (catchAll) {
     return buildRuleOutput(table, catchAll);
@@ -295,9 +389,23 @@ function buildDefaultOutput(table) {
   return { ruleId: null, matched: false, output: out };
 }
 
+function compareByPriority(table, a, b) {
+  for (let i = 0; i < table.outputs.length; i += 1) {
+    const ov = table.outputs[i].outputValues;
+    if (!ov) continue;
+    const ra = ov.findIndex((v) => feelDeepEqual(v, a.outputEntries[i]));
+    const rb = ov.findIndex((v) => feelDeepEqual(v, b.outputEntries[i]));
+    const normA = ra === -1 ? Number.MAX_SAFE_INTEGER : ra;
+    const normB = rb === -1 ? Number.MAX_SAFE_INTEGER : rb;
+    if (normA !== normB) return normA - normB;
+  }
+  return 0;
+}
+
 /**
  * Evaluate a parsed DMN 1.5 decision table against an input object.
- * Supports FIRST, UNIQUE, and PRIORITY hit policies with fail-closed domain enforcement.
+ * Supports all 7 OMG DMN 1.5 hit policies: UNIQUE, FIRST, PRIORITY, ANY,
+ * COLLECT (+ / < / > / #), RULE ORDER, and OUTPUT ORDER.
  */
 export function evaluateDmnTable(table, input, options = {}) {
   const enforceCompleteDomain = options.enforceCompleteDomain ?? false;
@@ -321,11 +429,7 @@ export function evaluateDmnTable(table, input, options = {}) {
       const inp = table.inputs[i];
       const expr = rule.inputEntries[i] ?? '-';
       const val = input[inp.name];
-      if (expr !== '-' && !isValidInputValue(inp, val)) {
-        allMatch = false;
-        break;
-      }
-      if (!matchesFeelUnaryTest(expr, val)) {
+      if (expr !== '-' && expr !== '' && !matchesFeelUnaryTest(expr, val)) {
         allMatch = false;
         break;
       }
@@ -342,21 +446,79 @@ export function evaluateDmnTable(table, input, options = {}) {
     return buildDefaultOutput(table);
   }
 
-  if (table.hitPolicy === 'PRIORITY') {
-    matchedRules.sort((a, b) => {
-      for (let i = 0; i < table.outputs.length; i += 1) {
-        const ov = table.outputs[i].outputValues;
-        if (!ov) continue;
-        const ra = ov.indexOf(a.outputEntries[i]);
-        const rb = ov.indexOf(b.outputEntries[i]);
-        const normA = ra === -1 ? Number.MAX_SAFE_INTEGER : ra;
-        const normB = rb === -1 ? Number.MAX_SAFE_INTEGER : rb;
-        if (normA !== normB) return normA - normB;
-      }
-      return 0;
-    });
+  if (table.hitPolicy === 'UNIQUE') {
+    if (matchedRules.length > 1) {
+      const ids = matchedRules.map((r) => r.id).join(', ');
+      throw new Error(`DMN_UNIQUE_MULTI_MATCH: UNIQUE table '${table.id}' matched multiple rules (${ids})`);
+    }
     return buildRuleOutput(table, matchedRules[0]);
   }
 
-  return buildRuleOutput(table, matchedRules[0]);
+  if (table.hitPolicy === 'ANY') {
+    const firstOut = buildRuleOutputObj(table, matchedRules[0]);
+    for (let i = 1; i < matchedRules.length; i += 1) {
+      const otherOut = buildRuleOutputObj(table, matchedRules[i]);
+      if (!feelDeepEqual(firstOut, otherOut)) {
+        throw new Error(
+          `DMN_ANY_CONFLICT: ANY table '${table.id}' matched rules '${matchedRules[0].id}' and '${matchedRules[i].id}' with conflicting outputs`,
+        );
+      }
+    }
+    return buildRuleOutput(table, matchedRules[0]);
+  }
+
+  if (table.hitPolicy === 'PRIORITY') {
+    matchedRules.sort((a, b) => compareByPriority(table, a, b));
+    return buildRuleOutput(table, matchedRules[0]);
+  }
+
+  if (table.hitPolicy === 'RULE ORDER') {
+    return {
+      ruleId: matchedRules.map((r) => r.id),
+      matched: true,
+      output: matchedRules.map((r) => buildRuleOutputObj(table, r)),
+    };
+  }
+
+  if (table.hitPolicy === 'OUTPUT ORDER') {
+    matchedRules.sort((a, b) => compareByPriority(table, a, b));
+    return {
+      ruleId: matchedRules.map((r) => r.id),
+      matched: true,
+      output: matchedRules.map((r) => buildRuleOutputObj(table, r)),
+    };
+  }
+
+  if (table.hitPolicy === 'COLLECT') {
+    if (!table.aggregation) {
+      return {
+        ruleId: matchedRules.map((r) => r.id),
+        matched: true,
+        output: matchedRules.map((r) => buildRuleOutputObj(table, r)),
+      };
+    }
+    if (table.aggregation === 'COUNT') {
+      return {
+        ruleId: matchedRules.map((r) => r.id),
+        matched: true,
+        output: matchedRules.length,
+      };
+    }
+    const vals = matchedRules.map((r) => r.outputEntries[0]);
+    if (vals.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+      throw new Error(`DMN_COLLECT_NON_NUMERIC: COLLECT ${table.aggregation} requires finite numeric outputs in '${table.id}'`);
+    }
+    if (table.aggregation === 'SUM') {
+      return { ruleId: matchedRules.map((r) => r.id), matched: true, output: vals.reduce((acc, v) => acc + v, 0) };
+    }
+    if (table.aggregation === 'MIN') {
+      return { ruleId: matchedRules.map((r) => r.id), matched: true, output: Math.min(...vals) };
+    }
+    if (table.aggregation === 'MAX') {
+      return { ruleId: matchedRules.map((r) => r.id), matched: true, output: Math.max(...vals) };
+    }
+    throw new Error(`Unsupported COLLECT aggregation '${table.aggregation}' in '${table.id}'`);
+  }
+
+  throw new Error(`Unsupported DMN hitPolicy '${table.hitPolicy}' in '${table.id}'`);
 }

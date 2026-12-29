@@ -2,7 +2,7 @@
 <!--
   SPDX-License-Identifier: MIT
   Model: INC-01 · Enterprise Incident Triage, SLA Escalation & Post-Incident Review (OMG BPMN 2.0.2 + DI)
-  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+  Origin: 100% synthetic enterprise reference architecture
 -->
 <bpmn:definitions
   xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -33,6 +33,8 @@
     <bpmn:laneSet id="LaneSet_SRE_02">
       <bpmn:lane id="Lane_Triage_02" name="Automated Classification (DMN-02)">
         <bpmn:flowNodeRef>Start_Alert_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Start_EscalatedCall_02</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>GW_MergeStart_02</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Task_EvalDMN02_02</bpmn:flowNodeRef>
       </bpmn:lane>
       <bpmn:lane id="Lane_Response_02" name="Incident Commander &amp; On-Call SRE">
@@ -52,10 +54,22 @@
     </bpmn:laneSet>
 
     <bpmn:startEvent id="Start_Alert_02" name="Incident alert received">
-      <bpmn:documentation>Triggered by structured alert message from Monitoring/ITSM intake or CHG-01 callActivity.</bpmn:documentation>
-      <bpmn:outgoing>SF_I01</bpmn:outgoing>
+      <bpmn:documentation>Triggered by structured alert message from Monitoring/ITSM intake.</bpmn:documentation>
+      <bpmn:outgoing>SF_I01a</bpmn:outgoing>
       <bpmn:messageEventDefinition id="MsgDef_IncStart_02" messageRef="Msg_Alert_02"/>
     </bpmn:startEvent>
+
+    <bpmn:startEvent id="Start_EscalatedCall_02" name="Escalated via CHG-01">
+      <bpmn:documentation>None Start Event invoked by CHG-01 Call_OpenIncident_01 per OMG BPMN 2.0.2 §10.2.5.</bpmn:documentation>
+      <bpmn:outgoing>SF_I01b</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:exclusiveGateway id="GW_MergeStart_02" name="Merge incident triggers">
+      <bpmn:documentation>Merges Monitoring alert messages and CHG-01 callActivity invocations.</bpmn:documentation>
+      <bpmn:incoming>SF_I01a</bpmn:incoming>
+      <bpmn:incoming>SF_I01b</bpmn:incoming>
+      <bpmn:outgoing>SF_I01</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
 
     <bpmn:businessRuleTask id="Task_EvalDMN02_02" name="Evaluate incident severity &amp; SLA (DMN-02)">
       <bpmn:documentation>Invokes DMN-02 PRIORITY decision table fail-closed to assign severity, SLA, and PIR obligation (RCM-03).</bpmn:documentation>
@@ -137,11 +151,11 @@
       <bpmn:documentation>Non-interrupting repeating 30-minute timer triggering stakeholder SLA updates (RCM-05).</bpmn:documentation>
       <bpmn:outgoing>SF_I04</bpmn:outgoing>
       <bpmn:timerEventDefinition id="TimerDef_SlaUpd_02">
-        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT30M</bpmn:timeCycle>
+        <bpmn:timeCycle xsi:type="bpmn:tFormalExpression">"R/PT30M"</bpmn:timeCycle>
       </bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>
 
-    <bpmn:sendTask id="Task_SendSlaUpdate_02" name="Publish non-interrupting SLA update">
+    <bpmn:sendTask id="Task_SendSlaUpdate_02" name="Publish non-interrupting SLA update" messageRef="Msg_SlaUpdate_02">
       <bpmn:documentation>Publishes structured SLA status update back to Monitoring/ITSM stakeholders.</bpmn:documentation>
       <bpmn:incoming>SF_I04</bpmn:incoming>
       <bpmn:outgoing>SF_I05</bpmn:outgoing>
@@ -181,7 +195,9 @@
       <bpmn:incoming>SF_I10</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:sequenceFlow id="SF_I01" sourceRef="Start_Alert_02" targetRef="Task_EvalDMN02_02"/>
+    <bpmn:sequenceFlow id="SF_I01a" sourceRef="Start_Alert_02" targetRef="GW_MergeStart_02"/>
+    <bpmn:sequenceFlow id="SF_I01b" sourceRef="Start_EscalatedCall_02" targetRef="GW_MergeStart_02"/>
+    <bpmn:sequenceFlow id="SF_I01" sourceRef="GW_MergeStart_02" targetRef="Task_EvalDMN02_02"/>
     <bpmn:sequenceFlow id="SF_I02" sourceRef="Task_EvalDMN02_02" targetRef="GW_SevRoute_02"/>
     <bpmn:sequenceFlow id="SF_I_DefaultSev1" name="default · SEV-1 (fail-closed)" sourceRef="GW_SevRoute_02" targetRef="Task_Sev1Containment_02"/>
     <bpmn:sequenceFlow id="SF_I_Sev2" name="SEV-2 service degradation" sourceRef="GW_SevRoute_02" targetRef="Sub_RootCauseFix_02">
@@ -218,11 +234,19 @@
         <dc:Bounds x="440" y="440" width="660" height="185"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Start_Alert_02" bpmnElement="Start_Alert_02">
-        <dc:Bounds x="140" y="232" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="115" y="272" width="86" height="24"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="140" y="205" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="96" y="191" width="90" height="13"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start_EscalatedCall_02" bpmnElement="Start_EscalatedCall_02">
+        <dc:Bounds x="140" y="262" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="96" y="297" width="96" height="13"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GW_MergeStart_02" bpmnElement="GW_MergeStart_02" isMarkerVisible="true">
+        <dc:Bounds x="220" y="225" width="50" height="50"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="205" y="278" width="80" height="24"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Task_EvalDMN02_02" bpmnElement="Task_EvalDMN02_02">
-        <dc:Bounds x="230" y="210" width="170" height="80"/>
+        <dc:Bounds x="310" y="210" width="170" height="80"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_GW_SevRoute_02" bpmnElement="GW_SevRoute_02" isMarkerVisible="true">
         <dc:Bounds x="290" y="495" width="50" height="50"/>
@@ -288,7 +312,7 @@
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="Edge_MF_INC_Alert" bpmnElement="MF_INC_Alert">
         <di:waypoint x="158" y="140"/>
-        <di:waypoint x="158" y="232"/>
+        <di:waypoint x="158" y="205"/>
         <bpmndi:BPMNLabel><dc:Bounds x="166" y="156" width="120" height="20"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_MF_INC_Update" bpmnElement="MF_INC_Update">
@@ -298,9 +322,19 @@
         <di:waypoint x="1565" y="140"/>
         <bpmndi:BPMNLabel><dc:Bounds x="1180" y="786" width="150" height="16"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I01a" bpmnElement="SF_I01a">
+        <di:waypoint x="176" y="223"/>
+        <di:waypoint x="245" y="223"/>
+        <di:waypoint x="245" y="225"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_I01b" bpmnElement="SF_I01b">
+        <di:waypoint x="176" y="280"/>
+        <di:waypoint x="245" y="280"/>
+        <di:waypoint x="245" y="275"/>
+      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I01" bpmnElement="SF_I01">
-        <di:waypoint x="176" y="250"/>
-        <di:waypoint x="230" y="250"/>
+        <di:waypoint x="270" y="250"/>
+        <di:waypoint x="310" y="250"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I02" bpmnElement="SF_I02">
         <di:waypoint x="315" y="290"/>
