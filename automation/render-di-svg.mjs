@@ -168,6 +168,15 @@ function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, 
 }
 
 const MAX_SVG_COORD = 1e7;
+const MAX_SVG_CANVAS_SPAN = 32768;
+const BPMN_NS = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+const BPMNDI_NS = 'http://www.omg.org/spec/BPMN/20100524/DI';
+const DMN15_NS = 'https://www.omg.org/spec/DMN/20230324/MODEL/';
+const DMNDI_NS = 'https://www.omg.org/spec/DMN/20230324/DMNDI/';
+const BPMN_DC_NS = 'http://www.omg.org/spec/DD/20100524/DC';
+const BPMN_DI_NS = 'http://www.omg.org/spec/DD/20100524/DI';
+const DMN_DC_NS = 'https://www.omg.org/spec/DMN/20180521/DC/';
+const DMN_DI_NS = 'https://www.omg.org/spec/DMN/20180521/DI/';
 
 function parseRequiredCoord(raw, fieldName) {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
@@ -180,8 +189,10 @@ function parseRequiredCoord(raw, fieldName) {
   return v;
 }
 
-function parseBoundsFromAst(node) {
-  const bNode = findDirectChild(node, 'Bounds');
+function parseBoundsFromAst(node, expectedDcNs = null) {
+  const bNode = (node?.children ?? []).find(
+    (ch) => ch.localName === 'Bounds' && (!expectedDcNs || ch.namespaceUri === expectedDcNs),
+  );
   if (!bNode) return null;
   const a = bNode.attrs ?? {};
   const x = parseRequiredCoord(a.x, 'dc:Bounds/@x');
@@ -194,10 +205,11 @@ function parseBoundsFromAst(node) {
   return { x, y, width, height };
 }
 
-function parseWaypointsFromAst(node) {
+function parseWaypointsFromAst(node, expectedDiNs = null) {
   const pts = [];
   for (const ch of node?.children ?? []) {
     if (ch.localName !== 'waypoint') continue;
+    if (expectedDiNs && ch.namespaceUri !== expectedDiNs) continue;
     const a = ch.attrs ?? {};
     const x = parseRequiredCoord(a.x, 'di:waypoint/@x');
     const y = parseRequiredCoord(a.y, 'di:waypoint/@y');
@@ -251,18 +263,20 @@ export function renderBpmnToSvg(rawXml) {
   const edges = [];
 
   walkAst(astRoot, (node) => {
-    if (semanticTags.has(node.localName)) {
+    if (node.namespaceUri === BPMN_NS && semanticTags.has(node.localName)) {
       if (node.attrs?.id) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs, node });
       }
       if (node.attrs?.default) {
         defaultFlowIds.add(node.attrs.default);
       }
-    } else if (node.localName === 'BPMNShape') {
-      const bounds = parseBoundsFromAst(node);
+    } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNShape') {
+      const bounds = parseBoundsFromAst(node, BPMN_DC_NS);
       if (!bounds) return;
-      const labelNode = findDirectChild(node, 'BPMNLabel');
-      const labelBounds = labelNode ? parseBoundsFromAst(labelNode) : null;
+      const labelNode = (node.children ?? []).find(
+        (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
+      );
+      const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
       shapes.push({
         id: node.attrs?.id ?? '',
         ref: node.attrs?.bpmnElement ?? '',
@@ -272,11 +286,13 @@ export function renderBpmnToSvg(rawXml) {
         bounds,
         labelBounds,
       });
-    } else if (node.localName === 'BPMNEdge') {
-      const waypoints = parseWaypointsFromAst(node);
+    } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNEdge') {
+      const waypoints = parseWaypointsFromAst(node, BPMN_DI_NS);
       if (waypoints.length < 2) return;
-      const labelNode = findDirectChild(node, 'BPMNLabel');
-      const labelBounds = labelNode ? parseBoundsFromAst(labelNode) : null;
+      const labelNode = (node.children ?? []).find(
+        (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
+      );
+      const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
       edges.push({
         id: node.attrs?.id ?? '',
         ref: node.attrs?.bpmnElement ?? '',
@@ -315,6 +331,9 @@ export function renderBpmnToSvg(rawXml) {
   const vy = Math.floor(minY - pad);
   const vw = Math.ceil(maxX - minX + pad * 2);
   const vh = Math.ceil(maxY - minY + pad * 2);
+  if (vw > MAX_SVG_CANVAS_SPAN || vh > MAX_SVG_CANVAS_SPAN) {
+    throw new Error(`BPMN SVG canvas span (${vw}x${vh}) exceeds ${MAX_SVG_CANVAS_SPAN}px cap`);
+  }
 
   const titleEl = [...elements.values()].find((e) => e.tag === 'collaboration');
   const titleText = titleEl?.attrs.name ?? 'OMG BPMN 2.0.2 Diagram';
@@ -628,22 +647,22 @@ export function renderDmnToSvg(rawXml) {
   let diagName = null;
 
   walkAst(astRoot, (node) => {
-    if (dmnSemanticTags.has(node.localName)) {
+    if (node.namespaceUri === DMN15_NS && dmnSemanticTags.has(node.localName)) {
       if (node.attrs?.id) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs });
       }
-    } else if (node.localName === 'DMNDiagram' && diagName === null && node.attrs?.name) {
+    } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNDiagram' && diagName === null && node.attrs?.name) {
       diagName = node.attrs.name;
-    } else if (node.localName === 'DMNShape') {
-      const bounds = parseBoundsFromAst(node);
+    } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNShape') {
+      const bounds = parseBoundsFromAst(node, DMN_DC_NS);
       if (!bounds) return;
       shapes.push({
         id: node.attrs?.id ?? '',
         ref: node.attrs?.dmnElementRef ?? '',
         bounds,
       });
-    } else if (node.localName === 'DMNEdge') {
-      const waypoints = parseWaypointsFromAst(node);
+    } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNEdge') {
+      const waypoints = parseWaypointsFromAst(node, DMN_DI_NS);
       if (waypoints.length < 2) return;
       edges.push({
         id: node.attrs?.id ?? '',
@@ -681,6 +700,9 @@ export function renderDmnToSvg(rawXml) {
   const vy = Math.floor(minY - pad);
   const vw = Math.ceil(maxX - minX + pad * 2);
   const vh = Math.ceil(maxY - minY + pad * 2);
+  if (vw > MAX_SVG_CANVAS_SPAN || vh > MAX_SVG_CANVAS_SPAN) {
+    throw new Error(`DMN SVG canvas span (${vw}x${vh}) exceeds ${MAX_SVG_CANVAS_SPAN}px cap`);
+  }
 
   const titleText = diagName ?? 'OMG DMN 1.5 DRD Diagram';
 

@@ -144,6 +144,16 @@
     <circle cx="1508" cy="900" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1508" y="927.5">Incident</tspan><tspan x="1508" y="939.3">resolved &amp; RCM</tspan><tspan x="1508" y="951.2">updated</tspan></text>
   </g>
+  <g data-element-id="DataObj_PirReport_02" data-type="dataObjectReference">
+    <path d="M 960 875 H 987 L 996 884 V 925 H 960 Z" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.6"/>
+    <path d="M 987 875 V 884 H 996" fill="none" stroke="#0072B2" stroke-width="1.4"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="978" y="940.4">Signed PIR Report</tspan><tspan x="978" y="952.3">(RCM-05)</tspan></text>
+  </g>
+  <g data-element-id="DataStore_Ipe03Register_02" data-type="dataStoreReference">
+    <path d="M 1090 883 V 917 A 25 8 0 0 0 1140 917 V 883" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.6"/>
+    <ellipse cx="1115" cy="883" rx="25" ry="8" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.6"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1115" y="940.4">IPE-03 Incident</tspan><tspan x="1115" y="952.3">Register</tspan></text>
+  </g>
   <g data-element-id="MF_INC_Alert" data-type="messageFlow">
     <polyline points="184,140 184,214" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-start="url(#msg-start)" marker-end="url(#arrow-msg)"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="252" y="163.4">Structured Incident</tspan><tspan x="252" y="175.3">Alert</tspan></text>

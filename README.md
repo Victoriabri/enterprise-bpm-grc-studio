@@ -31,6 +31,23 @@ flowchart LR
     H --> J["Process Mining KPI and RCM"]:::audit
 ```
 
+```mermaid
+flowchart LR
+    classDef intake fill:#0072B2,stroke:#004C77,color:#FFFFFF
+    classDef gate fill:#E69F00,stroke:#8C5E00,color:#000000
+    classDef action fill:#009E73,stroke:#00664B,color:#FFFFFF
+    classDef risk fill:#D55E00,stroke:#8A3B00,color:#FFFFFF
+    classDef audit fill:#56B4E9,stroke:#1B6B93,color:#000000
+
+    A["INC-01 Alert / CHG-01 Escalation"]:::intake --> B{"DMN-02 Severity (UNIQUE)"}:::gate
+    B -->|"SEV-1 (15m)"| C["Containment & War Room"]:::risk
+    B -->|"SEV-2 (2h)"| D["Root-Cause Sub-Process + 30m SLA Timer"]:::action
+    B -->|"SEV-3 (1BD)"| E["Log Minor & Monitor 7d"]:::audit
+    C --> F["Independent GRC PIR (SoD)"]:::audit
+    D --> F
+    F --> G["Close & Update RCM"]:::audit
+```
+
 ---
 
 ## Repository Structure
@@ -44,11 +61,11 @@ flowchart LR
 | `governance/RCM_Control_Matrix.md` | GRC Documentation | SOX / Big-4 ITGC Risk & Control Matrix (`RCM-01..06`) with Inherent/Residual Risk, ToD vs. ToE separation, IPE (`COSO P13`), and 7-year evidence retention. |
 | `governance/CASE_STUDY_AS_IS_TO_BE.md` | Lean BPM Case Study | End-to-end As-Is → To-Be redesign of Change & Incident Governance with SIPOC, VA/BVA/NVA time analysis calibrated 1:1 to `event-log-miner.mjs`, and Devil's Quadrangle trade-offs. |
 | `automation/webhook-handler.mjs` | Zero-Dep Node.js ESM | Fail-closed HMAC-SHA256 webhook verifier, JSON schema & mandatory-`approver_id` Segregation of Duties enforcer, DMN-01/DMN-02 engine, and idempotent mock Jira store. |
-| `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing dual-timestamp Waiting vs. Service vs. Lead Time, union-interval flow efficiency, DFG bottlenecks, SLA breaches (`24h` CHG-01; DMN-02 severity-aligned `15m`/`2h`/`1BD` INC-01), BPMN XML bounded Milestone-Graph Replay conformance (`CHG-01` & `INC-01` incl. `parallelGateway`, XML-derived non-interrupting boundaries, and `PIR_PUBLISHED`, with van der Aalst-inspired `m/c, r/p` fitness), `CHG-01` & `INC-01` `sod_audit` (re-evaluating `dmn_inputs` against `DMN-01`/`DMN-02`), `CHG↔INC` correlation, `IPE-01` v2.1.0 schema + SHA-256 + fail-closed Ed25519 verification, and fail-closed CLI thresholds. |
+| `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing dual-timestamp Waiting vs. Service vs. Lead Time, union-interval flow efficiency, DFG bottlenecks, SLA breaches (`24h` CHG-01; DMN-02 severity-aligned `15m`/`2h`/`1BD` INC-01), BPMN XML bounded Milestone-Graph Heuristic Replay conformance (`CHG-01` & `INC-01` incl. multi-step `parallelGateway` cursors, XML-derived non-interrupting boundaries, and `PIR_PUBLISHED`, with `m/c, r/p` heuristic score), fail-closed `CHG-01` & `INC-01` `sod_audit` (requiring re-verified `dmn_inputs` for `AUTO_STANDARD`, prototype-safe rule ranks, and strict PIR window checks), `CHG↔INC` correlation, `IPE-01` v2.1.0 schema + SHA-256 + `--reconcile-ids` + fail-closed Ed25519 verification, and fail-closed CLI thresholds. |
 | `automation/generate-synthetic-log.mjs` | Zero-Dep PRNG Generator | Deterministic Mulberry32 generator (`seed=20260301`) producing 320 dual-timestamp synthetic cases (`220 CHG-01` + `100 INC-01`) in `automation/sample-event-log.json` conforming to `automation/schemas/event-log.schema.json`. |
 | `automation/n8n-change-governance.blueprint.json` | Importable n8n Draft Blueprint | Inactive (`active: false`) n8n JSON draft workflow mirroring `DMN-01` (`R1..R8`) in JS (with `disabled: true` egress nodes and `$env.*` placeholders; production deployment requires external anti-replay/idempotency store and canonical XML evaluation). |
 | `automation/render-di-svg.mjs` | Zero-Dep SVG Renderer | Deterministic `<bpmndi:BPMNDiagram>` & `<dmndi:DMNDI>` to SVG renderer with accessible Okabe-Ito palette (`docs/diagrams/*.svg`). |
-| `tools/validate-models.mjs` | Zero-Dep XML Linter | 100% AST-parsed anti-XXE & XML Namespace-aware BPMN 2.0.2 & DMN 1.5 validator checking bounded weak-soundness & 1-safeness (`MAX_STATES=2048, k=2`, fail-closed), `subProcess` boundary isolation, Pool/Message Table 9.1 rules, BPMN DI & DMNDI geometry, algebraic `UNIQUE`/`ANY` overlap detection, hit policies & `aggregation`, fail-closed defaults, and `RCM_Control_Matrix.md` anchor traceability. |
+| `tools/validate-models.mjs` | Zero-Dep XML Linter | 100% AST-parsed anti-XXE & strict XML Namespaces 1.0 BPMN 2.0.2 & DMN 1.5 validator checking bounded weak-soundness, Proper Completion, dead transitions & 1-safeness (`MAX_STATES=2048, k=2`, fail-closed), Table 10.87/10.91 `boundaryEvent`/`subProcess` rules, Pool/Message Table 9.1 rules, NS-strict BPMN DI & DMNDI geometry, `O(N log N)` algebraic `UNIQUE`/`ANY` overlap detection, transitive `itemDefinition` resolution, hit policies & `aggregation`, fail-closed defaults, and strict `RCM_Control_Matrix.md` XML anchor traceability. |
 | `tests/governance.test.mjs` | `node:test` Suite | Offline end-to-end tests covering XML validation (positive & negative fixtures), HMAC/SoD/DMN parity, and process mining KPIs. |
 
 ---
@@ -116,4 +133,4 @@ To preserve zero runtime dependencies (`0` external packages, `MIT` license) and
 ## Trademarks & Originality Notice
 
 - **Originality:** All BPMN/DMN XML models, validators, automation modules, synthetic event logs, and documentation in this repository are **100% original synthetic works** authored for architectural demonstration and released under the [MIT License](LICENSE). No proprietary schemas, normative OMG PDFs/XSDs, or production customer data are included.
-- **Nominative Trademarks:** `OMG®`, `BPMN™`, and `DMN™` are trademarks or registered trademarks of Object Management Group, Inc. `ITIL®` is a registered trademark of PeopleCert. `COSO®` (Committee of Sponsoring Organizations of the Treadway Commission), `COBIT®` (ISACA), `ISO®` (International Organization for Standardization), and `AICPA®` (American Institute of Certified Public Accountants) are trademarks of their respective owners. `Jira®` (Atlassian Pty Ltd), `n8n®` (n8n GmbH), `GitHub®` (GitHub, Inc.), `Camunda®` (Camunda Services GmbH), and `Drools®` (Red Hat, Inc. / Apache KIE) are trademarks or registered trademarks of their respective owners. Their use here is strictly nominative to identify interoperability or alignment with open industry standards and implies no endorsement or certification.
+- **Nominative Trademarks:** `OMG®`, `BPMN™`, and `DMN™` are trademarks or registered trademarks of Object Management Group, Inc. `COSO®` (Committee of Sponsoring Organizations of the Treadway Commission), `COBIT®` (ISACA), `ISO®` (International Organization for Standardization), and `AICPA®` (American Institute of Certified Public Accountants) are trademarks of their respective owners. `Jira®` (Atlassian Pty Ltd), `n8n®` (n8n GmbH), `GitHub®` (GitHub, Inc.), `Camunda®` (Camunda Services GmbH), `Drools®` (Red Hat, Inc. / Apache KIE), `Node.js®` (OpenJS Foundation), `JavaScript®` (Oracle America, Inc.), and `Mermaid` (Mermaid Chart, Inc.) are trademarks or registered trademarks of their respective owners. Their use here is strictly nominative to identify interoperability or alignment with open industry standards and implies no endorsement or certification.

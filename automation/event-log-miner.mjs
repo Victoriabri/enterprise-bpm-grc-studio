@@ -70,17 +70,33 @@ const CASE_ID_RE = /^(CHG|INC)-[A-Za-z0-9._-]{1,60}$/;
 const LINKED_CHG_RE = /^CHG-[A-Za-z0-9._-]{1,60}$/;
 const ACTOR_ID_RE = /^[a-z0-9._-]+$/;
 const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const DMN01_RESTRICTIVENESS = Object.freeze({
-  'DMN-01 DEFAULT': 9,
-  'DMN-01 R1': 8,
-  'DMN-01 R2': 7,
-  'DMN-01 R3': 6,
-  'DMN-01 R4': 5,
-  'DMN-01 R5': 4,
-  'DMN-01 R6': 3,
-  'DMN-01 R7': 2,
-  'DMN-01 R8': 1,
-});
+const DMN01_RESTRICTIVENESS = Object.freeze(
+  Object.assign(Object.create(null), {
+    'DMN-01 DEFAULT': 9,
+    'DMN-01 R1': 8,
+    'DMN-01 R2': 7,
+    'DMN-01 R3': 6,
+    'DMN-01 R4': 5,
+    'DMN-01 R5': 4,
+    'DMN-01 R6': 3,
+    'DMN-01 R7': 2,
+    'DMN-01 R8': 1,
+  }),
+);
+const BPMN_NS = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+const DMN_RULE_PATTERN = /^(?:DMN-01 (?:R[1-8]|DEFAULT)|DMN-02 (?:R[1-4]|DEFAULT))$/;
+
+function getDmn01Rank(rule) {
+  return typeof rule === 'string' && Object.prototype.hasOwnProperty.call(DMN01_RESTRICTIVENESS, rule)
+    ? DMN01_RESTRICTIVENESS[rule]
+    : 9;
+}
+
+function stripQNamePrefix(ref) {
+  if (!ref || typeof ref !== 'string') return '';
+  const idx = ref.indexOf(':');
+  return idx === -1 ? ref : ref.slice(idx + 1);
+}
 
 /**
  * Compute SHA-256 hex digest of an event log payload (string, Buffer, or dataset object).
@@ -387,8 +403,8 @@ export function validateEventLogDataset(dataset) {
     if (typeof ev.resource !== 'string' || ev.resource.length === 0 || ev.resource.length > 64 || !ACTOR_ID_RE.test(ev.resource)) {
       errors.push(`events[${i}]: invalid resource`);
     }
-    if (ev.dmn_rule !== null && (typeof ev.dmn_rule !== 'string' || ev.dmn_rule.length > 64)) {
-      errors.push(`events[${i}]: dmn_rule must be string (<= 64 chars) or null`);
+    if (ev.dmn_rule !== null && (typeof ev.dmn_rule !== 'string' || ev.dmn_rule.length > 64 || !DMN_RULE_PATTERN.test(ev.dmn_rule))) {
+      errors.push(`events[${i}]: dmn_rule must match DMN-01/DMN-02 canonical rule ID or null`);
     }
     if (typeof ev.outcome !== 'string' || ev.outcome.length === 0 || ev.outcome.length > 64) {
       errors.push(`events[${i}]: invalid outcome`);
@@ -509,47 +525,59 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
 
   const blackBoxPools = new Set();
   const messageCatchTargets = new Set();
+  const whiteBoxMessageCatchTargets = new Set();
   const blackBoxTriggeredStarts = new Set();
   const intermediateMsgCatches = new Set();
   const sequenceFlows = [];
   const topStartEvents = [];
   const endNodeIds = new Set();
 
-  // Pass 1: collect black-box pools and message flows
+  // Pass 1: collect black-box pools and message flows (strictly BPMN_NS to close CWE-436)
   walkAst(root, (node) => {
+    if (node.namespaceUri !== BPMN_NS) return;
     if (node.localName === 'participant' && node.attrs.id && !node.attrs.processRef) {
       blackBoxPools.add(node.attrs.id);
     }
   });
   walkAst(root, (node) => {
+    if (node.namespaceUri !== BPMN_NS) return;
     if (node.localName === 'messageFlow') {
-      if (node.attrs.targetRef) {
-        messageCatchTargets.add(node.attrs.targetRef);
-        if (blackBoxPools.has(node.attrs.sourceRef)) {
-          blackBoxTriggeredStarts.add(node.attrs.targetRef);
+      const src = stripQNamePrefix(node.attrs.sourceRef);
+      const tgt = stripQNamePrefix(node.attrs.targetRef);
+      if (tgt) {
+        messageCatchTargets.add(tgt);
+        if (blackBoxPools.has(src)) {
+          blackBoxTriggeredStarts.add(tgt);
+        } else {
+          whiteBoxMessageCatchTargets.add(tgt);
         }
       }
-      addEdge(node.attrs.sourceRef, node.attrs.targetRef);
+      addEdge(src, tgt);
     }
   });
 
-  // Pass 2: collect intermediate message catches, sequence flows, boundaries, parallelGateways, and top-level start/end events
+  // Pass 2: collect intermediate message catches, sequence flows, boundaries, parallelGateways, and top-level start/end events (strictly BPMN_NS)
   const nonInterruptingBoundaryNodes = [];
   const parallelGateways = new Set();
   walkAst(root, (node, inSubProcess) => {
+    if (node.namespaceUri !== BPMN_NS) return;
     if (
       node.localName === 'intermediateCatchEvent' &&
       node.attrs.id &&
-      messageCatchTargets.has(node.attrs.id) &&
-      node.children.some((c) => c.localName === 'messageEventDefinition')
+      whiteBoxMessageCatchTargets.has(node.attrs.id) &&
+      node.children.some((c) => c.namespaceUri === BPMN_NS && c.localName === 'messageEventDefinition')
     ) {
       intermediateMsgCatches.add(node.attrs.id);
     } else if (node.localName === 'sequenceFlow') {
-      sequenceFlows.push(node.attrs);
+      sequenceFlows.push({
+        sourceRef: stripQNamePrefix(node.attrs.sourceRef),
+        targetRef: stripQNamePrefix(node.attrs.targetRef),
+      });
     } else if (node.localName === 'boundaryEvent' && node.attrs.attachedToRef && node.attrs.id) {
-      addEdge(node.attrs.attachedToRef, node.attrs.id);
+      const attached = stripQNamePrefix(node.attrs.attachedToRef);
+      addEdge(attached, node.attrs.id);
       if (node.attrs.cancelActivity === 'false') {
-        nonInterruptingBoundaryNodes.push({ id: node.attrs.id, attachedToRef: node.attrs.attachedToRef });
+        nonInterruptingBoundaryNodes.push({ id: node.attrs.id, attachedToRef: attached });
       }
     } else if (node.localName === 'parallelGateway' && !inSubProcess && node.attrs.id) {
       parallelGateways.add(node.attrs.id);
@@ -612,19 +640,49 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     }
   }
 
-  // Derive parallel fork branch milestone groups directly from BPMN XML parallelGateway splits
+  // Derive parallel fork multi-step branch milestone chains directly from BPMN XML parallelGateway splits
+  const inDegree = new Map();
+  for (const [, targets] of adjacency.entries()) {
+    for (const t of targets) {
+      inDegree.set(t, (inDegree.get(t) ?? 0) + 1);
+    }
+  }
   const parallelForks = [];
   for (const pgId of parallelGateways) {
     const outs = [...(adjacency.get(pgId) ?? [])];
     if (outs.length < 2) continue;
+    const branchChains = [];
     const branchSets = [];
+    let joinId = null;
     for (const outNode of outs) {
-      const directMs = nodeToMilestone.get(outNode);
-      const msSet = directMs ? new Set([directMs]) : reachableNextMilestones([outNode]);
-      if (msSet.size > 0) branchSets.push(msSet);
+      const chain = [];
+      const seen = new Set([pgId]);
+      let cur = outNode;
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        if (parallelGateways.has(cur) && (inDegree.get(cur) ?? 0) >= 2) {
+          joinId = cur;
+          break;
+        }
+        const ms = nodeToMilestone.get(cur);
+        if (ms && (chain.length === 0 || chain[chain.length - 1] !== ms)) {
+          chain.push(ms);
+        }
+        const nexts = [...(adjacency.get(cur) ?? [])];
+        if (nexts.length === 1) {
+          cur = nexts[0];
+        } else {
+          break;
+        }
+      }
+      if (chain.length > 0) {
+        branchChains.push(chain);
+        branchSets.push(new Set([chain[0]]));
+      }
     }
-    if (branchSets.length >= 2) {
-      parallelForks.push({ gatewayId: pgId, branches: branchSets });
+    if (branchChains.length >= 2) {
+      const afterJoin = joinId ? reachableNextMilestones([joinId]) : new Set();
+      parallelForks.push({ gatewayId: pgId, joinId, branches: branchSets, branchChains, afterJoin });
     }
   }
 
@@ -654,12 +712,40 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
     transitions.set(milestone, reachableNextMilestones(nodeIds, milestone));
   }
 
+  // Shortest valid milestone path length from startMilestones to endMilestones (for honest fitness denominator)
+  let minPathLen = 2;
+  const dist = new Map();
+  const pQueue = [];
+  for (const s of startMilestones) {
+    dist.set(s, 1);
+    pQueue.push(s);
+  }
+  let foundMin = Infinity;
+  while (pQueue.length > 0) {
+    const cur = pQueue.shift();
+    const d = dist.get(cur);
+    if (endMilestones.has(cur)) {
+      foundMin = Math.min(foundMin, d);
+      continue;
+    }
+    for (const nxt of transitions.get(cur) ?? []) {
+      if (!dist.has(nxt)) {
+        dist.set(nxt, d + 1);
+        pQueue.push(nxt);
+      }
+    }
+  }
+  if (Number.isFinite(foundMin)) {
+    minPathLen = Math.max(2, foundMin);
+  }
+
   return {
     startMilestones,
     endMilestones,
     transitions,
     nonInterruptingBoundaries,
     parallelForks,
+    minPathLen,
   };
 }
 
@@ -713,19 +799,23 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   const parallelForks = graph.parallelForks ?? [];
   const findForkForMilestone = (ms) => parallelForks.find((f) => f.branches.some((br) => br.has(ms))) ?? null;
 
-  // Track active parallel fork session (if trace starts on or enters a parallelGateway split)
+  // Track active parallel fork session with per-branch cursors (supports multi-step interleaved & sequential branches)
   let activeFork = null;
-  let pendingBranchIdxs = new Set();
+  let branchCursors = [];
+  const hasPendingBranches = () =>
+    Boolean(activeFork) && branchCursors.some((cur, idx) => cur < activeFork.branchChains[idx].length);
   const enterForkIfMatched = (ms) => {
     const fork = findForkForMilestone(ms);
     if (!fork) return false;
-    const hitIdx = fork.branches.findIndex((br) => br.has(ms));
+    const chains = fork.branchChains ?? fork.branches.map((br) => [[...br][0]]);
+    const hitIdx = chains.findIndex((ch) => ch[0] === ms);
     if (hitIdx === -1) return false;
-    activeFork = fork;
-    pendingBranchIdxs = new Set(fork.branches.map((_, idx) => idx));
-    pendingBranchIdxs.delete(hitIdx);
-    if (pendingBranchIdxs.size === 0) {
+    activeFork = { ...fork, branchChains: chains };
+    branchCursors = chains.map(() => 0);
+    branchCursors[hitIdx] = 1;
+    if (!hasPendingBranches()) {
       activeFork = null;
+      branchCursors = [];
     }
     return true;
   };
@@ -752,32 +842,38 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
 
     mainEventCount += 1;
 
-    // If inside an active parallel fork, check if 'to' completes a pending parallel branch
-    if (activeFork && pendingBranchIdxs.size > 0) {
-      let matchedPendingIdx = -1;
-      for (const idx of pendingBranchIdxs) {
-        if (activeFork.branches[idx].has(to)) {
-          matchedPendingIdx = idx;
+    // If inside an active parallel fork, advance matching branch cursor
+    if (activeFork && hasPendingBranches()) {
+      let matchedBranchIdx = -1;
+      for (let idx = 0; idx < activeFork.branchChains.length; idx += 1) {
+        const cur = branchCursors[idx];
+        const chain = activeFork.branchChains[idx];
+        if (cur < chain.length && chain[cur] === to) {
+          matchedBranchIdx = idx;
           break;
         }
       }
-      if (matchedPendingIdx !== -1) {
-        pendingBranchIdxs.delete(matchedPendingIdx);
-        if (pendingBranchIdxs.size === 0) {
-          activeFork = null;
-        }
+      if (matchedBranchIdx !== -1) {
+        branchCursors[matchedBranchIdx] += 1;
         mainPrev = to;
+        if (!hasPendingBranches()) {
+          activeFork = null;
+          branchCursors = [];
+        }
         continue;
       }
       // Leaving the parallel fork before all mandatory branches executed -> missing + remaining tokens
-      for (const idx of pendingBranchIdxs) {
-        const missingLabel = [...activeFork.branches[idx]].join('|');
-        violations.push(`missing_parallel_branch:${missingLabel}`);
-        missingTokens += 1;
-        remainingTokens += 1;
+      for (let idx = 0; idx < activeFork.branchChains.length; idx += 1) {
+        const cur = branchCursors[idx];
+        const chain = activeFork.branchChains[idx];
+        if (cur < chain.length) {
+          violations.push(`missing_parallel_branch:${chain[cur]}`);
+          missingTokens += 1;
+          remainingTokens += 1;
+        }
       }
-      pendingBranchIdxs.clear();
       activeFork = null;
+      branchCursors = [];
     }
 
     // CHG-01 legal 24h CAB SLA timeout (Boundary_CabSlaTimeout_01): RISK_EVALUATED -> CLOSED when sla_escalated & >= 24h
@@ -800,11 +896,14 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   }
 
   // If trace ended while parallel branches were still pending
-  if (activeFork && pendingBranchIdxs.size > 0) {
-    for (const idx of pendingBranchIdxs) {
-      const missingLabel = [...activeFork.branches[idx]].join('|');
-      violations.push(`missing_parallel_branch:${missingLabel}`);
-      remainingTokens += 1;
+  if (activeFork && hasPendingBranches()) {
+    for (let idx = 0; idx < activeFork.branchChains.length; idx += 1) {
+      const cur = branchCursors[idx];
+      const chain = activeFork.branchChains[idx];
+      if (cur < chain.length) {
+        violations.push(`missing_parallel_branch:${chain[cur]}`);
+        remainingTokens += 1;
+      }
     }
   }
 
@@ -841,7 +940,13 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     }
   }
 
-  // Van der Aalst TBR fitness: 0.5*(1 - m/c) + 0.5*(1 - r/p), excluding repeated non-interrupting events from (c, p)
+  // Milestone-Graph Heuristic Replay score (0.5*(1 - m/c) + 0.5*(1 - r/p)), accounting for skipped milestones on truncated traces
+  const minExpected = graph.minPathLen ?? 2;
+  if (violations.length > 0 && mainEventCount < minExpected) {
+    const skipped = minExpected - mainEventCount;
+    missingTokens += skipped;
+    remainingTokens += skipped;
+  }
   const c = Math.max(1, mainEventCount + 1);
   const p = Math.max(1, mainEventCount + 1);
   const m = Math.min(c, missingTokens);
@@ -1122,14 +1227,16 @@ export function mineEventLog(events, options = {}) {
       const riskEvents = c.events.filter((e) => e.activity === 'RISK_EVALUATED');
       let effectiveRiskRule = null;
       let maxRestrictiveness = -1;
+      let allRiskEventsReverifiedR8 = riskEvents.length > 0;
       for (const re of riskEvents) {
-        const declaredRank = DMN01_RESTRICTIVENESS[re.dmn_rule] ?? 9;
-        let evalRule = null;
-        let evalRank = -1;
+        const declaredValid = typeof re.dmn_rule === 'string' && Object.prototype.hasOwnProperty.call(DMN01_RESTRICTIVENESS, re.dmn_rule);
+        const declaredRank = getDmn01Rank(re.dmn_rule);
+        let evalRule = declaredValid ? re.dmn_rule : 'DMN-01 DEFAULT';
+        let evalRank = declaredValid ? declaredRank : 9;
         if (re.dmn_inputs && typeof re.dmn_inputs === 'object' && !Array.isArray(re.dmn_inputs)) {
           const evalRes = evaluateDmnTable(dmn01Table, re.dmn_inputs, { enforceCompleteDomain: true });
           evalRule = evalRes?.output?.dmn_rule ?? 'DMN-01 DEFAULT';
-          evalRank = DMN01_RESTRICTIVENESS[evalRule] ?? 9;
+          evalRank = getDmn01Rank(evalRule);
           if (evalRule !== re.dmn_rule) {
             sodAuditViolations.push({
               case_id: c.case_id,
@@ -1139,9 +1246,19 @@ export function mineEventLog(events, options = {}) {
               reason: 'dmn01_rule_mismatch',
             });
           }
+          if (evalRule !== 'DMN-01 R8') {
+            allRiskEventsReverifiedR8 = false;
+          }
+        } else {
+          // Fail-closed: missing/null dmn_inputs can NEVER justify AUTO_STANDARD (DMN-01 R8) or unknown rule
+          allRiskEventsReverifiedR8 = false;
+          if (!declaredValid || re.dmn_rule === 'DMN-01 R8') {
+            evalRule = 'DMN-01 DEFAULT';
+            evalRank = 9;
+          }
         }
         const rank = Math.max(declaredRank, evalRank);
-        const chosenRule = evalRank > declaredRank ? evalRule : re.dmn_rule;
+        const chosenRule = evalRank >= declaredRank ? evalRule : re.dmn_rule;
         if (rank >= maxRestrictiveness) {
           maxRestrictiveness = rank;
           effectiveRiskRule = chosenRule;
@@ -1152,6 +1269,10 @@ export function mineEventLog(events, options = {}) {
         .filter((e) => e.activity === 'APPROVAL_GRANTED' || e.activity === 'APPROVAL_REJECTED')
         .sort((a, b) => a._completeMs - b._completeMs || a._seq - b._seq);
       const deployEvents = c.events.filter((e) => e.activity === 'CHANGE_DEPLOYED');
+      if (riskEvents.length === 0 && (approveEvents.length > 0 || deployEvents.length > 0)) {
+        // Fail-closed: approval/deployment without RISK_EVALUATED defaults to DMN-01 DEFAULT (CAB_DUAL_APPROVAL)
+        effectiveRiskRule = 'DMN-01 DEFAULT';
+      }
 
       // Temporal check: every CHANGE_DEPLOYED must be preceded by an APPROVAL_GRANTED as the MOST RECENT completed decision
       // (closes retroactive, unapproved, same-timestamp, overlapping-interval, and revoked-approval bypasses)
@@ -1195,9 +1316,10 @@ export function mineEventLog(events, options = {}) {
           )
         : approveEvents;
 
-      // Exclude AUTO_STANDARD ONLY if effective (re-evaluated) rule is DMN-01 R8 AND every active approval is strictly automated
+      // Exclude AUTO_STANDARD ONLY if dmn_inputs were re-verified as DMN-01 R8 AND every active approval is strictly automated
       const isAutoStandard =
         Boolean(submitEv) &&
+        allRiskEventsReverifiedR8 &&
         effectiveRiskRule === 'DMN-01 R8' &&
         activeApproveEvents.length > 0 &&
         activeApproveEvents.every((e) => normActor(e.resource) === 'auto-gate' && normActor(e.approver_id) === null);
@@ -1310,9 +1432,9 @@ export function mineEventLog(events, options = {}) {
       for (const se of sevEvents) {
         if (se.dmn_inputs && typeof se.dmn_inputs === 'object' && !Array.isArray(se.dmn_inputs)) {
           const evalRes = evaluateDmnTable(dmn02Table, se.dmn_inputs, { enforceCompleteDomain: true });
-          const evalRule = evalRes?.output?.dmn_rule ?? (evalRes?.ruleId ? `DMN-02 ${evalRes.ruleId.replace(/^INC_/, '')}` : null);
-          const evalSeverity = evalRes?.output?.severity ?? null;
-          if (evalRule && se.dmn_rule && evalRule !== se.dmn_rule) {
+          const evalRule = evalRes?.output?.dmn_rule ?? (evalRes?.ruleId ? `DMN-02 ${evalRes.ruleId.replace(/^INC_/, '')}` : 'DMN-02 DEFAULT');
+          const evalSeverity = evalRes?.output?.severity ?? 'SEV-1';
+          if (se.dmn_rule && evalRule !== se.dmn_rule) {
             sodAuditViolations.push({
               case_id: c.case_id,
               process_id: 'INC-01',
@@ -1322,6 +1444,11 @@ export function mineEventLog(events, options = {}) {
             });
           }
           if (evalSeverity === 'SEV-1' || evalSeverity === 'SEV-2') {
+            requiresPirByDmn02 = true;
+          }
+        } else {
+          // Fail-closed: without dmn_inputs, require PIR unless explicitly verified low-severity SEV-3/R4
+          if (se.outcome === 'SEV-1' || se.outcome === 'SEV-2' || se.dmn_rule !== 'DMN-02 R4') {
             requiresPirByDmn02 = true;
           }
         }
@@ -1339,12 +1466,14 @@ export function mineEventLog(events, options = {}) {
         } else {
           const execActors = new Set();
           let minExecStartMs = Number.POSITIVE_INFINITY;
+          let maxExecCompleteMs = Number.NEGATIVE_INFINITY;
           for (const e of execEvents) {
             const a1 = normActor(e.requester_id);
             const a2 = normActor(e.resource);
             if (a1) execActors.add(a1);
             if (a2) execActors.add(a2);
             if (e._startMs < minExecStartMs) minExecStartMs = e._startMs;
+            if (e._completeMs > maxExecCompleteMs) maxExecCompleteMs = e._completeMs;
           }
           for (const pirEv of pirEvents) {
             const pirActors = [normActor(pirEv.approver_id), normActor(pirEv.resource)].filter(Boolean);
@@ -1360,7 +1489,10 @@ export function mineEventLog(events, options = {}) {
                 break;
               }
             }
-            if (Number.isFinite(minExecStartMs) && pirEv._completeMs < minExecStartMs) {
+            if (
+              (Number.isFinite(minExecStartMs) && (pirEv._startMs < minExecStartMs || pirEv._completeMs < minExecStartMs)) ||
+              (Number.isFinite(maxExecCompleteMs) && pirEv._completeMs < maxExecCompleteMs)
+            ) {
               sodAuditViolations.push({
                 case_id: c.case_id,
                 process_id: 'INC-01',
@@ -1794,9 +1926,18 @@ if (isMain) {
         throw new Error(`Manifest exceeds ${MAX_LOG_BYTES} byte cap: ${mPath}`);
       }
       parsedManifest = JSON.parse(fs.readFileSync(mPath, 'utf8'));
-      // Fail-closed: if --manifest is supplied, sha256 MUST be a valid 64-hex string
+      // Fail-closed: if --manifest is supplied, sha256, algorithm, and file MUST match
       if (!parsedManifest || typeof parsedManifest.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(parsedManifest.sha256)) {
         throw new Error('IPE-01 manifest fail-closed: missing or invalid sha256 field');
+      }
+      if (parsedManifest.algorithm !== undefined && parsedManifest.algorithm !== 'sha256') {
+        throw new Error(`IPE-01 manifest fail-closed: unsupported algorithm '${parsedManifest.algorithm}' (expected 'sha256')`);
+      }
+      if (parsedManifest.file !== undefined && parsedManifest.file !== path.basename(targetPath)) {
+        throw new Error(`IPE-01 manifest fail-closed: file mismatch (expected '${parsedManifest.file}', got '${path.basename(targetPath)}')`);
+      }
+      if (parsedManifest.schema_version !== undefined && parsedManifest.schema_version !== '1.1.0') {
+        throw new Error(`IPE-01 manifest fail-closed: unsupported manifest schema_version '${parsedManifest.schema_version}' (expected '1.1.0')`);
       }
       if (parsedManifest.bytes !== undefined && parsedManifest.bytes !== Buffer.byteLength(raw, 'utf8')) {
         throw new Error(`IPE-01 manifest fail-closed: byte size mismatch (expected ${parsedManifest.bytes}, got ${Buffer.byteLength(raw, 'utf8')})`);

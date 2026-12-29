@@ -39,6 +39,9 @@ const DEFAULT_MAX_FUTURE_SKEW_SEC = 30;
  * Bounded in-memory TTL anti-replay cache (zero external deps; evicts expired entries and caps size).
  */
 export function createInMemoryReplayCache({ maxEntries = 10_000 } = {}) {
+  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
+    throw new RangeError('maxEntries must be a positive integer');
+  }
   const entries = new Map();
   const prune = (nowMs) => {
     for (const [k, exp] of entries.entries()) {
@@ -58,13 +61,13 @@ export function createInMemoryReplayCache({ maxEntries = 10_000 } = {}) {
     add(key, expiresAtMs, nowMs = Date.now()) {
       if (entries.size >= maxEntries) {
         prune(nowMs);
-        while (entries.size >= maxEntries) {
-          const oldest = entries.keys().next().value;
-          if (oldest === undefined) break;
-          entries.delete(oldest);
+        // Fail-closed: never evict unexpired active replay keys on saturation
+        if (entries.size >= maxEntries) {
+          return false;
         }
       }
       entries.set(key, expiresAtMs);
+      return true;
     },
     size() {
       return entries.size;
@@ -124,6 +127,18 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
   const nowMs = options?.nowMs ?? Date.now();
   const maxPastSkewSec = options?.maxPastSkewSec ?? options?.maxSkewSec ?? DEFAULT_MAX_PAST_SKEW_SEC;
   const maxFutureSkewSec = options?.maxFutureSkewSec ?? DEFAULT_MAX_FUTURE_SKEW_SEC;
+  // Fail-closed on non-finite or out-of-range skew/clock options (closes NaN/Infinity bypass)
+  if (
+    !Number.isFinite(nowMs) ||
+    !Number.isFinite(maxPastSkewSec) ||
+    maxPastSkewSec < 0 ||
+    maxPastSkewSec > 3600 ||
+    !Number.isFinite(maxFutureSkewSec) ||
+    maxFutureSkewSec < 0 ||
+    maxFutureSkewSec > 3600
+  ) {
+    return false;
+  }
   if (tsHeader !== undefined && tsHeader !== null && tsHeader !== '') {
     if (!/^\d{10}$/.test(String(tsHeader).trim())) {
       return false;
@@ -154,7 +169,10 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
       return false;
     }
     const ttlMs = (maxPastSkewSec + maxFutureSkewSec) * 1000;
-    options.replayCache.add(replayKey, nowMs + ttlMs, nowMs);
+    const stored = options.replayCache.add(replayKey, nowMs + ttlMs, nowMs);
+    if (stored === false) {
+      return false;
+    }
   }
   return true;
 }
@@ -218,8 +236,13 @@ export function validateChangeRequest(payload) {
   if (!ALLOWED_SERVICE_TIERS.includes(payload.service_tier)) {
     errors.push(`service_tier must be one of: ${ALLOWED_SERVICE_TIERS.join(', ')}`);
   }
-  if (typeof payload.summary !== 'string' || payload.summary.trim().length < 5 || payload.summary.length > 240) {
-    errors.push('summary must be a string of 5-240 characters');
+  if (
+    typeof payload.summary !== 'string' ||
+    payload.summary.trim().length < 5 ||
+    payload.summary.length > 240 ||
+    /[\x00-\x1f\x7f]/.test(payload.summary)
+  ) {
+    errors.push('summary must be a string of 5-240 printable characters without control characters');
   }
 
   if (errors.length > 0) {

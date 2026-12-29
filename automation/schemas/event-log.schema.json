@@ -128,7 +128,8 @@
         },
         "dmn_rule": {
           "type": ["string", "null"],
-          "maxLength": 64
+          "maxLength": 64,
+          "pattern": "^(DMN-01 (R[1-8]|DEFAULT)|DMN-02 (R[1-4]|DEFAULT))$"
         },
         "outcome": {
           "type": "string",

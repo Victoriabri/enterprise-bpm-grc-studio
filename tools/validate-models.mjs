@@ -17,8 +17,80 @@ import {
 } from '../automation/dmn-evaluator.mjs';
 
 const BPMN_NS = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
+const BPMNDI_NS = 'http://www.omg.org/spec/BPMN/20100524/DI';
+const BPMN_DC_NS = 'http://www.omg.org/spec/DD/20100524/DC';
+const BPMN_DI_NS = 'http://www.omg.org/spec/DD/20100524/DI';
 const DMN15_NS = 'https://www.omg.org/spec/DMN/20230324/MODEL/';
+const DMNDI_NS = 'https://www.omg.org/spec/DMN/20230324/DMNDI/';
+const DMN_DC_NS = 'https://www.omg.org/spec/DMN/20180521/DC/';
+const DMN_DI_NS = 'https://www.omg.org/spec/DMN/20180521/DI/';
 const MAX_XML_BYTES = 1_048_576; // 1 MiB XML size cap
+const MAX_FEEL_COMPLEMENT_ITEMS = 512;
+
+const ACTIVITY_TAGS = new Set([
+  'task',
+  'userTask',
+  'serviceTask',
+  'sendTask',
+  'receiveTask',
+  'businessRuleTask',
+  'scriptTask',
+  'manualTask',
+  'callActivity',
+  'subProcess',
+]);
+
+// OMG BPMN 2.0.2 §10.4.4 Table 10.91: allowed EventDefinitions on boundaryEvent
+const BOUNDARY_ALLOWED_EVENT_DEFS = new Set([
+  'messageEventDefinition',
+  'timerEventDefinition',
+  'errorEventDefinition',
+  'escalationEventDefinition',
+  'cancelEventDefinition',
+  'compensateEventDefinition',
+  'conditionalEventDefinition',
+  'signalEventDefinition',
+]);
+
+// OMG BPMN 2.0.2 §10.4.4 Table 10.91: allowed EventDefinitions on endEvent
+const END_EVENT_ALLOWED_DEFS = new Set([
+  'messageEventDefinition',
+  'errorEventDefinition',
+  'escalationEventDefinition',
+  'cancelEventDefinition',
+  'compensateEventDefinition',
+  'signalEventDefinition',
+  'terminateEventDefinition',
+]);
+
+const FEEL_RESERVED_KEYWORDS = new Set([
+  'and',
+  'or',
+  'not',
+  'if',
+  'then',
+  'else',
+  'for',
+  'in',
+  'return',
+  'some',
+  'every',
+  'satisfies',
+  'instance',
+  'of',
+  'function',
+  'external',
+  'between',
+  'true',
+  'false',
+  'null',
+]);
+
+function stripQName(ref) {
+  if (!ref || typeof ref !== 'string') return '';
+  const idx = ref.indexOf(':');
+  return idx === -1 ? ref : ref.slice(idx + 1);
+}
 
 const VALID_DMN_HIT_POLICIES = new Set([
   'UNIQUE',
@@ -351,7 +423,7 @@ export function isValidBpmnFeelCondition(raw, depth = 0) {
     stripped += ch;
   }
   if (inStr || parenDepth !== 0 || bracketDepth !== 0) return false;
-  if (/==|&&|\|\||;|\bin\s*\(/.test(stripped)) return false;
+  if (/==|&&|\|\||;/.test(stripped)) return false;
   // Disallow non-FEEL punctuation outside strings (e.g., ???, +++, @, $, `, ~)
   if (/[?@$~`\\{}|^]|\+\+|--/.test(stripped)) return false;
 
@@ -399,16 +471,24 @@ export function isValidBpmnFeelCondition(raw, depth = 0) {
   if (clauses.some((c) => c.length === 0)) return false;
 
   const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+  const isValidFeelIdent = (tok) => {
+    if (!IDENT_RE.test(tok)) return false;
+    return tok.split('.').every((seg) => !FEEL_RESERVED_KEYWORDS.has(seg));
+  };
   const isOperand = (tok) => {
     const t = tok.trim();
     if (!t) return false;
-    if (IDENT_RE.test(t)) return true;
+    if (isValidFeelIdent(t)) return true;
     try {
       parseFeelLiteral(t);
       return true;
     } catch {
       return false;
     }
+  };
+  const isBooleanOrNullLiteral = (tok) => {
+    const t = tok.trim();
+    return t === 'true' || t === 'false' || t === 'null';
   };
 
   for (const clause of clauses) {
@@ -422,17 +502,28 @@ export function isValidBpmnFeelCondition(raw, depth = 0) {
       if (!isValidBpmnFeelCondition(notInner, depth + 1)) return false;
       continue;
     }
-    if (clause === 'true' || clause === 'false' || IDENT_RE.test(clause)) continue;
+    if (clause === 'true' || clause === 'false' || isValidFeelIdent(clause)) continue;
     // Comparison: lhs (= | != | <= | >= | < | >) rhs
     const cmpM = /^(.+?)\s*(!=|<=|>=|=|<|>)\s*(.+)$/.exec(clause);
     if (cmpM) {
-      if (!isOperand(cmpM[1]) || !isOperand(cmpM[3])) return false;
+      const [, lhs, op, rhs] = cmpM;
+      if (!isOperand(lhs) || !isOperand(rhs)) return false;
+      // OMG FEEL 1.5 §10.3.2.15 Table 68: booleans and null are not orderable
+      if ((op === '<' || op === '<=' || op === '>' || op === '>=') && (isBooleanOrNullLiteral(lhs) || isBooleanOrNullLiteral(rhs))) {
+        return false;
+      }
       continue;
     }
-    // FEEL membership: lhs in [a..b] or lhs in "x"
+    // FEEL 1.5 §10.3.1.2 rule 51: lhs in ( positive_unary_tests ) OR lhs in unary_test
     const inM = /^([A-Za-z_][A-Za-z0-9_.]*)\s+in\s+(.+)$/.exec(clause);
     if (inM) {
-      if (!isValidFeelUnaryTest(inM[2])) return false;
+      if (!isValidFeelIdent(inM[1])) return false;
+      let rhs = inM[2].trim();
+      const innerParen = unwrapMatchingOuterParens(rhs);
+      if (innerParen !== null) {
+        rhs = innerParen.trim();
+      }
+      if (!rhs || !isValidFeelUnaryTest(rhs)) return false;
       continue;
     }
     return false;
@@ -519,20 +610,53 @@ function complementSingleInterval(iv) {
 }
 
 function complementNumericIntervals(intervals) {
-  let current = [{ lo: -Infinity, loInc: false, hi: Infinity, hiInc: false }];
-  for (const iv of intervals) {
-    const comp = complementSingleInterval(iv);
-    const next = [];
-    for (const a of current) {
-      for (const b of comp) {
-        const inter = intersectTwoIntervals(a, b);
-        if (inter) next.push(inter);
-      }
-    }
-    current = next;
-    if (current.length === 0) break;
+  if (!intervals || intervals.length === 0) {
+    return [{ lo: -Infinity, loInc: false, hi: Infinity, hiInc: false }];
   }
-  return current;
+  // O(N log N) sort-merge-complement (eliminates O(N^2) algorithmic DoS)
+  const sorted = [...intervals].sort((a, b) => {
+    if (a.lo !== b.lo) return a.lo - b.lo;
+    if (a.loInc !== b.loInc) return a.loInc ? -1 : 1;
+    if (a.hi !== b.hi) return a.hi - b.hi;
+    return a.hiInc === b.hiInc ? 0 : a.hiInc ? 1 : -1;
+  });
+  const merged = [];
+  for (const iv of sorted) {
+    if (merged.length === 0) {
+      merged.push({ ...iv });
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    const touchesOrOverlaps =
+      iv.lo < prev.hi || (iv.lo === prev.hi && (prev.hiInc || iv.loInc));
+    if (touchesOrOverlaps) {
+      if (iv.hi > prev.hi || (iv.hi === prev.hi && iv.hiInc)) {
+        prev.hi = iv.hi;
+        prev.hiInc = iv.hiInc;
+      }
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+  const out = [];
+  let cursor = -Infinity;
+  let cursorInc = false;
+  for (const iv of merged) {
+    if (iv.lo > cursor || (iv.lo === cursor && cursorInc && !iv.loInc)) {
+      out.push({ lo: cursor, loInc: cursorInc, hi: iv.lo, hiInc: !iv.loInc });
+    }
+    if (iv.hi === Infinity) {
+      cursor = Infinity;
+      cursorInc = false;
+      break;
+    }
+    cursor = iv.hi;
+    cursorInc = !iv.hiInc;
+  }
+  if (cursor < Infinity) {
+    out.push({ lo: cursor, loInc: cursorInc, hi: Infinity, hiInc: false });
+  }
+  return out;
 }
 
 function parseStringInterval(expr) {
@@ -605,22 +729,61 @@ function intersectTwoStringIntervals(a, b) {
 }
 
 function complementStringIntervals(intervals) {
-  let current = [{ lo: null, loInc: false, hi: null, hiInc: false }];
-  for (const iv of intervals) {
-    const comp = [];
-    if (iv.lo !== null) comp.push({ lo: null, loInc: false, hi: iv.lo, hiInc: !iv.loInc });
-    if (iv.hi !== null) comp.push({ lo: iv.hi, loInc: !iv.hiInc, hi: null, hiInc: false });
-    const next = [];
-    for (const a of current) {
-      for (const b of comp) {
-        const inter = intersectTwoStringIntervals(a, b);
-        if (inter) next.push(inter);
+  if (!intervals || intervals.length === 0) {
+    return [{ lo: null, loInc: false, hi: null, hiInc: false }];
+  }
+  // O(N log N) sort-merge-complement (eliminates O(N^2) algorithmic DoS)
+  const sorted = [...intervals].sort((a, b) => {
+    const loCmp = cmpStrBound(a.lo, b.lo, true);
+    if (loCmp !== 0) return loCmp;
+    if (a.loInc !== b.loInc) return a.loInc ? -1 : 1;
+    const hiCmp = cmpStrBound(a.hi, b.hi, false);
+    if (hiCmp !== 0) return hiCmp;
+    return a.hiInc === b.hiInc ? 0 : a.hiInc ? 1 : -1;
+  });
+  const merged = [];
+  for (const iv of sorted) {
+    if (merged.length === 0) {
+      merged.push({ ...iv });
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    const touchesOrOverlaps =
+      prev.hi === null ||
+      iv.lo === null ||
+      iv.lo < prev.hi ||
+      (iv.lo === prev.hi && (prev.hiInc || iv.loInc));
+    if (touchesOrOverlaps) {
+      const hiCmp = cmpStrBound(iv.hi, prev.hi, false);
+      if (hiCmp > 0 || (hiCmp === 0 && iv.hiInc)) {
+        prev.hi = iv.hi;
+        prev.hiInc = iv.hiInc;
+      }
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+  const out = [];
+  let cursor = null;
+  let cursorInc = false;
+  for (const iv of merged) {
+    if (iv.lo !== null) {
+      const cmp = cmpStrBound(iv.lo, cursor, true);
+      if (cmp > 0 || (cmp === 0 && cursorInc && !iv.loInc)) {
+        out.push({ lo: cursor, loInc: cursorInc, hi: iv.lo, hiInc: !iv.loInc });
       }
     }
-    current = next;
-    if (current.length === 0) break;
+    if (iv.hi === null) {
+      cursor = undefined;
+      break;
+    }
+    cursor = iv.hi;
+    cursorInc = !iv.hiInc;
   }
-  return current;
+  if (cursor !== undefined) {
+    out.push({ lo: cursor, loInc: cursorInc, hi: null, hiInc: false });
+  }
+  return out;
 }
 
 function parseFeelCellDomain(expr, typeRef = 'string') {
@@ -762,22 +925,22 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   const definedSignalIds = new Set();
   walkBpmnAst(astRoot);
 
-  // Validate errorRef / messageRef / escalationRef / signalRef resolution (§10.4.5, §9.2)
+  // Validate errorRef / messageRef / escalationRef / signalRef resolution (§10.4.5, §9.2; supports QName tns:id)
   const checkEventDefRefs = (node) => {
     if (node.namespaceUri === BPMN_NS) {
-      if (node.localName === 'errorEventDefinition' && node.attrs?.errorRef && !definedErrorIds.has(node.attrs.errorRef)) {
+      if (node.localName === 'errorEventDefinition' && node.attrs?.errorRef && !definedErrorIds.has(stripQName(node.attrs.errorRef))) {
         errors.push({ code: 'BPMN_BROKEN_EVENT_REF', file: fileLabel, detail: `errorEventDefinition references unknown errorRef '${node.attrs.errorRef}'` });
       }
-      if (node.localName === 'messageEventDefinition' && node.attrs?.messageRef && !definedMessageIds.has(node.attrs.messageRef)) {
+      if (node.localName === 'messageEventDefinition' && node.attrs?.messageRef && !definedMessageIds.has(stripQName(node.attrs.messageRef))) {
         errors.push({ code: 'BPMN_BROKEN_EVENT_REF', file: fileLabel, detail: `messageEventDefinition references unknown messageRef '${node.attrs.messageRef}'` });
       }
-      if (node.localName === 'escalationEventDefinition' && node.attrs?.escalationRef && !definedEscalationIds.has(node.attrs.escalationRef)) {
+      if (node.localName === 'escalationEventDefinition' && node.attrs?.escalationRef && !definedEscalationIds.has(stripQName(node.attrs.escalationRef))) {
         errors.push({ code: 'BPMN_BROKEN_EVENT_REF', file: fileLabel, detail: `escalationEventDefinition references unknown escalationRef '${node.attrs.escalationRef}'` });
       }
-      if (node.localName === 'signalEventDefinition' && node.attrs?.signalRef && !definedSignalIds.has(node.attrs.signalRef)) {
+      if (node.localName === 'signalEventDefinition' && node.attrs?.signalRef && !definedSignalIds.has(stripQName(node.attrs.signalRef))) {
         errors.push({ code: 'BPMN_BROKEN_EVENT_REF', file: fileLabel, detail: `signalEventDefinition references unknown signalRef '${node.attrs.signalRef}'` });
       }
-      if ((node.localName === 'messageFlow' || node.localName === 'sendTask' || node.localName === 'receiveTask') && node.attrs?.messageRef && !definedMessageIds.has(node.attrs.messageRef)) {
+      if ((node.localName === 'messageFlow' || node.localName === 'sendTask' || node.localName === 'receiveTask') && node.attrs?.messageRef && !definedMessageIds.has(stripQName(node.attrs.messageRef))) {
         errors.push({ code: 'BPMN_BROKEN_EVENT_REF', file: fileLabel, detail: `${node.localName} '${node.attrs?.id ?? '?'}' references unknown messageRef '${node.attrs.messageRef}'` });
       }
     }
@@ -792,22 +955,22 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     errors.push({ code: 'BPMN_MISSING_TARGET_NAMESPACE', file: fileLabel, detail: 'Missing required targetNamespace attribute on <definitions> (OMG BPMN 2.0.2 §8.2 Table 8.1)' });
   }
 
-  // Collect collaborations & participants / pools
+  // Collect collaborations & participants / pools (strictly BPMN_NS)
   const validPlaneTargets = new Set();
-  for (const col of getDirectChildren(astRoot, 'collaboration')) {
+  for (const col of getDirectChildren(astRoot, 'collaboration', BPMN_NS)) {
     if (col.attrs?.id) validPlaneTargets.add(col.attrs.id);
   }
-  const participants = findNodesByLocalName(astRoot, 'participant');
+  const participants = findNodesByLocalName(astRoot, 'participant', BPMN_NS);
   const processToPool = new Map();
   const poolIds = new Set();
   for (const p of participants) {
     if (p.attrs?.id) poolIds.add(p.attrs.id);
     if (p.attrs?.processRef && p.attrs?.id) {
-      processToPool.set(p.attrs.processRef, p.attrs.id);
+      processToPool.set(stripQName(p.attrs.processRef), p.attrs.id);
     }
   }
 
-  const processes = getDirectChildren(astRoot, 'process');
+  const processes = getDirectChildren(astRoot, 'process', BPMN_NS);
   if (processes.length === 0) {
     errors.push({ code: 'BPMN_NO_PROCESS', file: fileLabel, detail: 'No <bpmn:process> element found' });
     return errors;
@@ -815,7 +978,8 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   const processIds = new Set(processes.map((p) => p.attrs?.id).filter(Boolean));
   for (const pid of processIds) validPlaneTargets.add(pid);
   for (const p of participants) {
-    if (p.attrs?.processRef && !processIds.has(p.attrs.processRef)) {
+    const pRefLocal = stripQName(p.attrs?.processRef);
+    if (p.attrs?.processRef && !processIds.has(pRefLocal)) {
       errors.push({
         code: 'BPMN_PARTICIPANT_BROKEN_REF',
         file: fileLabel,
@@ -889,13 +1053,13 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Collect top-level and nested flow nodes via AST (supports arbitrary nested <subProcess>)
+    // Collect top-level and nested flow nodes via AST (strictly BPMN_NS, supports nested <subProcess>)
     const flowNodes = new Map();
     const boundaryInfo = new Map();
     const compTargets = new Set();
-    const subProcessNodes = findNodesByLocalName(proc, 'subProcess');
+    const subProcessNodes = findNodesByLocalName(proc, 'subProcess', BPMN_NS);
 
-    for (const el of findNodesByLocalName(proc, FLOW_NODE_TAGS)) {
+    for (const el of findNodesByLocalName(proc, FLOW_NODE_TAGS, BPMN_NS)) {
       const tag = el.localName;
       const id = el.attrs?.id;
       if (!id) continue;
@@ -905,6 +1069,24 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
           file: fileLabel,
           detail: `Generic <bpmn:task> '${id}' is forbidden in Analytic strict mode (use typed task)`,
         });
+      }
+      if (tag === 'complexGateway') {
+        errors.push({
+          code: 'BPMN_UNSUPPORTED_COMPLEX_GATEWAY',
+          file: fileLabel,
+          detail: `ComplexGateway '${id}' is unsupported in bounded soundness verifier (fail-closed; OMG BPMN 2.0.2 §10.5.5)`,
+        });
+      }
+      if (tag === 'endEvent') {
+        for (const evChild of getDirectChildren(el)) {
+          if (evChild.namespaceUri === BPMN_NS && /EventDefinition$/.test(evChild.localName) && !END_EVENT_ALLOWED_DEFS.has(evChild.localName)) {
+            errors.push({
+              code: 'BPMN_INVALID_EVENT_DEFINITION',
+              file: fileLabel,
+              detail: `EndEvent '${id}' declares illegal <${evChild.localName}> (OMG BPMN 2.0.2 Table 10.91)`,
+            });
+          }
+        }
       }
       flowNodes.set(id, { tag, attrs: el.attrs });
       allFlowNodes.set(id, { tag, attrs: el.attrs, poolId });
@@ -919,7 +1101,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     for (const spNode of subProcessNodes) {
       const spId = spNode.attrs?.id;
       if (!spId) continue;
-      for (const ch of getDirectChildren(spNode, FLOW_NODE_TAGS)) {
+      for (const ch of getDirectChildren(spNode, FLOW_NODE_TAGS, BPMN_NS)) {
         if (ch.attrs?.id) nodeToSubProcess.set(ch.attrs.id, spId);
       }
     }
@@ -950,21 +1132,32 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Boundary events
-    for (const be of findNodesByLocalName(proc, 'boundaryEvent')) {
+    // Boundary events (strictly BPMN_NS, OMG §10.4.4 Table 10.87 & Table 10.91)
+    for (const be of findNodesByLocalName(proc, 'boundaryEvent', BPMN_NS)) {
       const id = be.attrs?.id;
       if (!id) continue;
       allBoundaries.add(id);
       const cancelAct = be.attrs.cancelActivity !== 'false';
-      const beChildren = getDirectChildren(be);
-      const isError = beChildren.some((c) => c.localName === 'errorEventDefinition');
-      const compDefs = beChildren.filter((c) => c.localName === 'compensateEventDefinition');
+      const beChildren = getDirectChildren(be).filter((c) => c.namespaceUri === BPMN_NS);
+      const eventDefs = beChildren.filter((c) => /EventDefinition$/.test(c.localName));
+      const isError = eventDefs.some((c) => c.localName === 'errorEventDefinition');
+      const compDefs = eventDefs.filter((c) => c.localName === 'compensateEventDefinition');
       const isComp = compDefs.length > 0;
-      const hasAnyEventDef = beChildren.some((c) => /EventDefinition$/.test(c.localName));
-      boundaryInfo.set(id, { cancelAct, isError, isComp, attachedToRef: be.attrs.attachedToRef });
+      const hasAnyEventDef = eventDefs.length > 0;
+      const attachedLocal = stripQName(be.attrs.attachedToRef);
+      boundaryInfo.set(id, { cancelAct, isError, isComp, attachedToRef: attachedLocal });
 
       if (!hasAnyEventDef) {
         errors.push({ code: 'BPMN_BOUNDARY_MISSING_EVENT_DEF', file: fileLabel, detail: `Boundary event ${id} must declare at least one *EventDefinition (OMG BPMN 2.0.2 §10.4.4)` });
+      }
+      for (const ed of eventDefs) {
+        if (!BOUNDARY_ALLOWED_EVENT_DEFS.has(ed.localName)) {
+          errors.push({
+            code: 'BPMN_INVALID_EVENT_DEFINITION',
+            file: fileLabel,
+            detail: `Boundary event ${id} declares illegal <${ed.localName}> (OMG BPMN 2.0.2 Table 10.91)`,
+          });
+        }
       }
       if (isError && !cancelAct) {
         errors.push({ code: 'BPMN_ERROR_BOUNDARY_NON_INTERRUPTING', file: fileLabel, detail: `Error boundary ${id} must be interrupting` });
@@ -983,13 +1176,19 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
           detail: `Catching compensation boundary ${id} must not specify activityRef (only valid on throw events per OMG BPMN 2.0.2 §10.4.5)`,
         });
       }
-      if (!be.attrs.attachedToRef || !flowNodes.has(be.attrs.attachedToRef)) {
+      if (!attachedLocal || !flowNodes.has(attachedLocal)) {
         errors.push({ code: 'BPMN_BOUNDARY_ORPHAN', file: fileLabel, detail: `Boundary event ${id} missing valid attachedToRef` });
+      } else if (!ACTIVITY_TAGS.has(flowNodes.get(attachedLocal).tag)) {
+        errors.push({
+          code: 'BPMN_BOUNDARY_NON_ACTIVITY',
+          file: fileLabel,
+          detail: `Boundary event ${id} attachedToRef '${attachedLocal}' targets <${flowNodes.get(attachedLocal).tag}> instead of an Activity (OMG BPMN 2.0.2 §10.4.4 Table 10.87)`,
+        });
       }
     }
 
-    // Sequence flows + FEEL conditionExpression syntax check
-    const seqFlows = findNodesByLocalName(proc, 'sequenceFlow');
+    // Sequence flows + FEEL conditionExpression syntax check (strictly BPMN_NS)
+    const seqFlows = findNodesByLocalName(proc, 'sequenceFlow', BPMN_NS);
     const outMap = new Map();
     const inMap = new Map();
     for (const id of flowNodes.keys()) {
@@ -1223,6 +1422,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       let reportedDeadlock = false;
       let reportedLackOfSync = false;
 
+      const firedAcrossScope = new Set(scopeStarts);
       for (const startId of scopeStarts) {
         const initTokens = new Map();
         const startOuts = scopeOut.get(startId) ?? [];
@@ -1293,6 +1493,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
 
             if (info.tag === 'parallelGateway') {
               if (activeInEdges.length === ins.length) {
+                firedAcrossScope.add(nodeId);
                 const base = new Map(curMap);
                 for (const ie of ins) {
                   const ik = edgeKey(ie.sourceRef, ie);
@@ -1305,6 +1506,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
               const missingIns = ins.filter((e) => (curMap.get(edgeKey(e.sourceRef, e)) ?? 0) === 0);
               const waiting = missingIns.some((e) => canReachNodeFromActive(e.sourceRef, curMap, nodeId));
               if (!waiting) {
+                firedAcrossScope.add(nodeId);
                 const base = new Map(curMap);
                 for (const ie of activeInEdges) {
                   const ik = edgeKey(ie.sourceRef, ie);
@@ -1331,6 +1533,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
                 }
               }
             } else if (info.tag === 'exclusiveGateway' || info.tag === 'eventBasedGateway') {
+              firedAcrossScope.add(nodeId);
               // Lack-of-sync: >= 2 concurrent tokens waiting at an XOR/EBG join
               if (activeInEdges.length >= 2) {
                 enqueueNext(curMap, nodeId);
@@ -1345,11 +1548,16 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
                 }
               }
             } else if (info.tag === 'endEvent') {
+              firedAcrossScope.add(nodeId);
               const endAst = astNodesById.get(nodeId);
               const isTerminate = Boolean(endAst && getDirectChildren(endAst, 'terminateEventDefinition', BPMN_NS).length > 0);
               if (isTerminate) {
                 enqueueNext(new Map());
               } else {
+                // Proper Completion / lack-of-sync: >= 2 concurrent tokens arriving at the same EndEvent
+                if (activeInEdges.length >= 2) {
+                  enqueueNext(curMap, nodeId);
+                }
                 for (const ie of activeInEdges) {
                   const base = new Map(curMap);
                   const ik = edgeKey(ie.sourceRef, ie);
@@ -1358,6 +1566,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
                 }
               }
             } else {
+              firedAcrossScope.add(nodeId);
               // Activity / intermediateEvent: implicit XOR join + implicit AND split (BPMN §10.2.1)
               if (activeInEdges.length >= 2) {
                 enqueueNext(curMap, nodeId);
@@ -1432,6 +1641,38 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
               });
               break;
             }
+          }
+        }
+      }
+      // Dead-transition check (WF-net soundness): statically reachable nodes in scope that never fire (e.g., masked by terminateEndEvent)
+      if (!reportedDeadlock) {
+        const staticReach = new Set(scopeStarts);
+        const sq = [...scopeStarts];
+        while (sq.length > 0) {
+          const cur = sq.shift();
+          for (const e of scopeOut.get(cur) ?? []) {
+            if (!staticReach.has(e.targetRef)) {
+              staticReach.add(e.targetRef);
+              sq.push(e.targetRef);
+            }
+          }
+          for (const b of attachedBoundaries.get(cur) ?? []) {
+            if (!staticReach.has(b.id)) {
+              staticReach.add(b.id);
+              sq.push(b.id);
+            }
+          }
+        }
+        for (const nid of staticReach) {
+          const nInfo = flowNodes.get(nid);
+          if (!nInfo || nInfo.tag === 'boundaryEvent' || compTargets.has(nid)) continue;
+          if (!firedAcrossScope.has(nid)) {
+            errors.push({
+              code: 'BPMN_DEAD_TRANSITION',
+              file: fileLabel,
+              detail: `Dead transition in '${scopeLabel}': reachable node '${nid}' (${nInfo.tag}) can never fire in any execution`,
+            });
+            break;
           }
         }
       }
@@ -1519,8 +1760,35 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
       const spStarts = [...spNodes.entries()].filter(([, t]) => t === 'startEvent').map(([id]) => id);
       const spEnds = [...spNodes.entries()].filter(([, t]) => t === 'endEvent').map(([id]) => id);
+      const isEventSubProcess = spNode.attrs?.triggeredByEvent === 'true';
       if (spStarts.length === 0) {
         errors.push({ code: 'BPMN_SUBPROCESS_NO_START', file: fileLabel, detail: `SubProcess ${spId} lacks a StartEvent` });
+      }
+      if (isEventSubProcess && spStarts.length !== 1) {
+        errors.push({
+          code: 'BPMN_EVENT_SUBPROCESS_START_INVALID',
+          file: fileLabel,
+          detail: `Event SubProcess ${spId} (triggeredByEvent="true") must have exactly 1 typed StartEvent (OMG BPMN 2.0.2 §10.2.5)`,
+        });
+      }
+      for (const spStartId of spStarts) {
+        const spStartAst = astNodesById.get(spStartId);
+        const startDefs = spStartAst
+          ? getDirectChildren(spStartAst).filter((c) => c.namespaceUri === BPMN_NS && /EventDefinition$/.test(c.localName))
+          : [];
+        if (!isEventSubProcess && startDefs.length > 0) {
+          errors.push({
+            code: 'BPMN_SUBPROCESS_TYPED_START',
+            file: fileLabel,
+            detail: `Embedded SubProcess ${spId} StartEvent '${spStartId}' must be a None Start Event (OMG BPMN 2.0.2 §10.2.5)`,
+          });
+        } else if (isEventSubProcess && startDefs.length === 0) {
+          errors.push({
+            code: 'BPMN_EVENT_SUBPROCESS_START_INVALID',
+            file: fileLabel,
+            detail: `Event SubProcess ${spId} StartEvent '${spStartId}' must declare a typed *EventDefinition (OMG BPMN 2.0.2 §10.2.5)`,
+          });
+        }
       }
       if (spEnds.length === 0) {
         errors.push({ code: 'BPMN_SUBPROCESS_NO_END', file: fileLabel, detail: `SubProcess ${spId} lacks an EndEvent` });
@@ -1593,8 +1861,11 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     'complexGateway',
     'sendTask',
   ]);
-  for (const mf of findNodesByLocalName(astRoot, 'messageFlow')) {
-    const { id, sourceRef, targetRef, name } = mf.attrs ?? {};
+  for (const mf of findNodesByLocalName(astRoot, 'messageFlow', BPMN_NS)) {
+    const id = mf.attrs?.id;
+    const sourceRef = stripQName(mf.attrs?.sourceRef);
+    const targetRef = stripQName(mf.attrs?.targetRef);
+    const name = mf.attrs?.name;
     if (id) {
       requiredEdgeIds.add(id);
       edgeEndpoints.set(id, { sourceRef, targetRef, kind: 'messageFlow' });
@@ -1651,8 +1922,15 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     }
   }
 
-  // BPMN DI coverage, plane target, geometry, z-order, containment, anchoring, Liang-Barsky crossings & BPMNLabel
-  const planes = findNodesByLocalName(astRoot, 'BPMNPlane');
+  // BPMN DI coverage, plane target, geometry, z-order, containment, anchoring, Liang-Barsky crossings & BPMNLabel (strictly BPMNDI/DC/DI NS)
+  const planes = findNodesByLocalName(astRoot, 'BPMNPlane', BPMNDI_NS);
+  if (planes.length === 0) {
+    errors.push({
+      code: 'BPMN_DI_MISSING_PLANE',
+      file: fileLabel,
+      detail: 'Missing <bpmndi:BPMNPlane> in OMG BPMNDI namespace (OMG BPMN 2.0.2 §12.2)',
+    });
+  }
   for (const pl of planes) {
     const planeTarget = pl.attrs?.bpmnElement;
     if (!planeTarget || !validPlaneTargets.has(planeTarget)) {
@@ -1665,7 +1943,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   }
   const shapeInfo = new Map();
   let shapeOrder = 0;
-  for (const sh of findNodesByLocalName(astRoot, 'BPMNShape')) {
+  for (const sh of findNodesByLocalName(astRoot, 'BPMNShape', BPMNDI_NS)) {
     const elId = sh.attrs?.bpmnElement;
     if (!elId) continue;
     if (shapeInfo.has(elId)) {
@@ -1682,7 +1960,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         detail: `BPMNShape '${sh.attrs?.id ?? '?'}' references non-existent bpmnElement '${elId}'`,
       });
     }
-    const b = getDirectChildren(sh, 'Bounds')[0]?.attrs;
+    const b = getDirectChildren(sh, 'Bounds', BPMN_DC_NS)[0]?.attrs;
     const bounds = b
       ? { x: Number(b.x), y: Number(b.y), w: Number(b.width), h: Number(b.height) }
       : null;
@@ -1693,8 +1971,8 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         detail: `BPMNShape '${elId}' missing valid positive dc:Bounds`,
       });
     }
-    const lblNode = getDirectChildren(sh, 'BPMNLabel')[0];
-    const lb = lblNode ? getDirectChildren(lblNode, 'Bounds')[0]?.attrs : null;
+    const lblNode = getDirectChildren(sh, 'BPMNLabel', BPMNDI_NS)[0];
+    const lb = lblNode ? getDirectChildren(lblNode, 'Bounds', BPMN_DC_NS)[0]?.attrs : null;
     const hasLabel = Boolean(lb);
     const labelBounds = lb ? { x: Number(lb.x), y: Number(lb.y), w: Number(lb.width), h: Number(lb.height) } : null;
     if (labelBounds && (!Number.isFinite(labelBounds.x) || !Number.isFinite(labelBounds.y) || !Number.isFinite(labelBounds.w) || !Number.isFinite(labelBounds.h) || labelBounds.w <= 0 || labelBounds.h <= 0)) {
@@ -1769,7 +2047,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
 
   // BPMNEdge checks: waypoints >= 2, border anchoring, Liang-Barsky crossings, and BPMNLabel on named flows
   const edgesMap = new Map();
-  for (const edge of findNodesByLocalName(astRoot, 'BPMNEdge')) {
+  for (const edge of findNodesByLocalName(astRoot, 'BPMNEdge', BPMNDI_NS)) {
     const elId = edge.attrs?.bpmnElement;
     if (!elId) continue;
     if (edgesMap.has(elId)) {
@@ -1786,12 +2064,12 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         detail: `BPMNEdge '${edge.attrs?.id ?? '?'}' references non-existent bpmnElement '${elId}'`,
       });
     }
-    const waypoints = getDirectChildren(edge, 'waypoint').map((wp) => ({
+    const waypoints = getDirectChildren(edge, 'waypoint', BPMN_DI_NS).map((wp) => ({
       x: Number(wp.attrs?.x),
       y: Number(wp.attrs?.y),
     }));
-    const lblNode = getDirectChildren(edge, 'BPMNLabel')[0];
-    const lb = lblNode ? getDirectChildren(lblNode, 'Bounds')[0]?.attrs : null;
+    const lblNode = getDirectChildren(edge, 'BPMNLabel', BPMNDI_NS)[0];
+    const lb = lblNode ? getDirectChildren(lblNode, 'Bounds', BPMN_DC_NS)[0]?.attrs : null;
     const hasLabel = Boolean(lb);
     const labelBounds = lb ? { x: Number(lb.x), y: Number(lb.y), w: Number(lb.width), h: Number(lb.height) } : null;
     edgesMap.set(elId, { waypoints, hasLabel, labelBounds });
@@ -1910,17 +2188,39 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
   if (!validateRootNamespace(astRoot, DMN15_NS)) {
     errors.push({ code: 'DMN_MISSING_15_NS', file: fileLabel, detail: `Missing OMG DMN 1.5 namespace (${DMN15_NS}) on <definitions>` });
   }
+  if (!astRoot.attrs?.namespace || astRoot.attrs.namespace.trim().length === 0) {
+    errors.push({ code: 'DMN_MISSING_NAMESPACE', file: fileLabel, detail: 'Missing required namespace attribute on DMN <definitions> (OMG DMN 1.5 §6.3.2 Table 8)' });
+  }
+  if (!astRoot.attrs?.name || astRoot.attrs.name.trim().length === 0) {
+    errors.push({ code: 'DMN_MISSING_NAME', file: fileLabel, detail: 'Missing required name attribute on DMN <definitions> (OMG DMN 1.5 §6.3.2 Table 8)' });
+  }
 
-  // Collect DRD IDs & requirements for href, cycle, and DMNDI integrity
+  // Global xsd:ID uniqueness across the DMN document (OMG DMN 1.5 §6.3.1)
+  const seenDmnXmlIds = new Set();
+  walkAst(astRoot, (node) => {
+    const id = node.attrs?.id;
+    if (!id) return;
+    if (seenDmnXmlIds.has(id)) {
+      errors.push({
+        code: 'DMN_DUPLICATE_ID',
+        file: fileLabel,
+        detail: `Duplicate xsd:ID '${id}' on <${node.name}> (OMG DMN 1.5 §6.3.1)`,
+      });
+    } else {
+      seenDmnXmlIds.add(id);
+    }
+  });
+
+  // Collect DRD IDs & requirements for href, cycle, and DMNDI integrity (strictly DMN15_NS)
   const definedIds = new Set();
-  for (const el of findNodesByLocalName(astRoot, new Set(['inputData', 'decision', 'knowledgeSource', 'businessKnowledgeModel']))) {
+  for (const el of findNodesByLocalName(astRoot, new Set(['inputData', 'decision', 'knowledgeSource', 'businessKnowledgeModel']), DMN15_NS)) {
     if (el.attrs?.id) definedIds.add(el.attrs.id);
   }
   const requiredReqIds = new Set();
-  for (const el of findNodesByLocalName(astRoot, new Set(['informationRequirement', 'authorityRequirement', 'knowledgeRequirement']))) {
+  for (const el of findNodesByLocalName(astRoot, new Set(['informationRequirement', 'authorityRequirement', 'knowledgeRequirement']), DMN15_NS)) {
     if (el.attrs?.id) requiredReqIds.add(el.attrs.id);
   }
-  for (const el of findNodesByLocalName(astRoot, new Set(['requiredInput', 'requiredDecision', 'requiredAuthority', 'requiredKnowledge']))) {
+  for (const el of findNodesByLocalName(astRoot, new Set(['requiredInput', 'requiredDecision', 'requiredAuthority', 'requiredKnowledge']), DMN15_NS)) {
     const href = el.attrs?.href ?? '';
     const targetId = href.startsWith('#') ? href.slice(1) : href;
     if (!targetId || !definedIds.has(targetId)) {
@@ -1929,11 +2229,11 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
   }
   // DRD cycle detection on <decision>/<informationRequirement>/<requiredDecision>
   const drdDeps = new Map();
-  const decisions = findNodesByLocalName(astRoot, 'decision');
+  const decisions = findNodesByLocalName(astRoot, 'decision', DMN15_NS);
   for (const dec of decisions) {
     const decId = dec.attrs?.id;
     if (!decId) continue;
-    const deps = findNodesByLocalName(dec, 'requiredDecision')
+    const deps = findNodesByLocalName(dec, 'requiredDecision', DMN15_NS)
       .map((r) => (r.attrs?.href ?? '').replace(/^#/, ''))
       .filter(Boolean);
     drdDeps.set(decId, deps);
@@ -1957,19 +2257,25 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     }
   }
 
-  // DMNDI visual interchange check (including dc:Bounds and di:waypoint geometry)
-  const dmndiBlocks = findNodesByLocalName(astRoot, 'DMNDI');
+  // DMNDI visual interchange check (strictly DMNDI_NS / DMN_DC_NS / DMN_DI_NS, orphan & duplicate checks)
+  const dmndiBlocks = findNodesByLocalName(astRoot, 'DMNDI', DMNDI_NS);
   if (dmndiBlocks.length === 0) {
     errors.push({ code: 'DMN_MISSING_DMNDI', file: fileLabel, detail: 'Missing <dmndi:DMNDI> DRD visual interchange block' });
   } else {
     const dmndiNode = dmndiBlocks[0];
-    const dmnShapeTags = findNodesByLocalName(dmndiNode, 'DMNShape');
+    const dmnShapeTags = findNodesByLocalName(dmndiNode, 'DMNShape', DMNDI_NS);
     const dmnShapes = new Set();
     for (const s of dmnShapeTags) {
       const ref = s.attrs?.dmnElementRef;
       if (!ref) continue;
+      if (dmnShapes.has(ref)) {
+        errors.push({ code: 'DMN_DMNDI_DUPLICATE_SHAPE', file: fileLabel, detail: `Duplicate <dmndi:DMNShape> for '${ref}'` });
+      }
+      if (!definedIds.has(ref) && !seenDmnXmlIds.has(ref)) {
+        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNShape references non-existent dmnElementRef '${ref}'` });
+      }
       dmnShapes.add(ref);
-      const b = getDirectChildren(s, 'Bounds')[0]?.attrs;
+      const b = getDirectChildren(s, 'Bounds', DMN_DC_NS)[0]?.attrs;
       const w = b ? Number(b.width) : NaN;
       const h = b ? Number(b.height) : NaN;
       if (!b || !Number.isFinite(Number(b.x)) || !Number.isFinite(Number(b.y)) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
@@ -1981,13 +2287,19 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
         errors.push({ code: 'DMN_DMNDI_MISSING_SHAPE', file: fileLabel, detail: `Missing <dmndi:DMNShape> for DRD element '${id}'` });
       }
     }
-    const dmnEdgeTags = findNodesByLocalName(dmndiNode, 'DMNEdge');
+    const dmnEdgeTags = findNodesByLocalName(dmndiNode, 'DMNEdge', DMNDI_NS);
     const dmnEdges = new Set();
     for (const e of dmnEdgeTags) {
       const ref = e.attrs?.dmnElementRef;
       if (!ref) continue;
+      if (dmnEdges.has(ref)) {
+        errors.push({ code: 'DMN_DMNDI_DUPLICATE_EDGE', file: fileLabel, detail: `Duplicate <dmndi:DMNEdge> for '${ref}'` });
+      }
+      if (!requiredReqIds.has(ref) && !seenDmnXmlIds.has(ref)) {
+        errors.push({ code: 'DMN_DMNDI_ORPHAN_ELEMENT', file: fileLabel, detail: `DMNEdge references non-existent dmnElementRef '${ref}'` });
+      }
       dmnEdges.add(ref);
-      const wps = getDirectChildren(e, 'waypoint');
+      const wps = getDirectChildren(e, 'waypoint', DMN_DI_NS);
       if (wps.length < 2 || wps.some((wp) => !Number.isFinite(Number(wp.attrs?.x)) || !Number.isFinite(Number(wp.attrs?.y)))) {
         errors.push({ code: 'DMN_DMNDI_INSUFFICIENT_WAYPOINTS', file: fileLabel, detail: `DMNEdge for '${ref}' requires >= 2 numeric <di:waypoint> elements` });
       }
@@ -1999,19 +2311,53 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     }
   }
 
+  const DMN_PRIMITIVE_TYPES = new Set([
+    'string',
+    'number',
+    'boolean',
+    'date',
+    'time',
+    'date and time',
+    'days and time duration',
+    'years and months duration',
+    'Any',
+  ]);
   const itemDefAllowedValues = new Map();
   const itemDefBaseType = new Map();
-  for (const idef of findNodesByLocalName(astRoot, 'itemDefinition')) {
+  for (const idef of findNodesByLocalName(astRoot, 'itemDefinition', DMN15_NS)) {
     const idefName = idef.attrs?.name;
     if (!idefName) continue;
-    const tr = getDirectChildren(idef, 'typeRef')[0];
+    const tr = getDirectChildren(idef, 'typeRef', DMN15_NS)[0];
     if (tr && (tr.text ?? '').trim()) itemDefBaseType.set(idefName, (tr.text ?? '').trim());
-    const avNode = getDirectChildren(idef, 'allowedValues')[0];
+    const avNode = getDirectChildren(idef, 'allowedValues', DMN15_NS)[0];
     if (avNode) {
-      const avText = getChildText(avNode, 'text');
+      const avText = getChildText(avNode, 'text', DMN15_NS);
       if (avText) itemDefAllowedValues.set(idefName, avText);
     }
   }
+  // Transitive OMG DMN 1.5 §7.3.2 itemDefinition resolution with cycle detection
+  const resolveItemDef = (typeRef) => {
+    if (!typeRef) return { baseType: '', allowedExpr: null, cycle: false, unresolved: false };
+    let cur = typeRef;
+    let allowedExpr = null;
+    const seen = new Set();
+    while (itemDefBaseType.has(cur) || itemDefAllowedValues.has(cur)) {
+      if (seen.has(cur)) {
+        return { baseType: cur, allowedExpr, cycle: true, unresolved: false };
+      }
+      seen.add(cur);
+      if (allowedExpr === null && itemDefAllowedValues.has(cur)) {
+        allowedExpr = itemDefAllowedValues.get(cur);
+      }
+      if (itemDefBaseType.has(cur)) {
+        cur = itemDefBaseType.get(cur);
+      } else {
+        break;
+      }
+    }
+    const unresolved = Boolean(cur) && !DMN_PRIMITIVE_TYPES.has(cur);
+    return { baseType: cur, allowedExpr, cycle: false, unresolved };
+  };
 
   // Flag <literalExpression> decisions explicitly (fail-closed outside S-FEEL decisionTable subset)
   for (const dec of decisions) {
@@ -2119,9 +2465,15 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       }
       const ovNode = getDirectChildren(out, 'outputValues', DMN15_NS)[0];
       const outTypeRef = out.attrs?.typeRef ?? '';
-      const outBaseType = itemDefBaseType.get(outTypeRef) ?? outTypeRef;
+      const resolvedOut = resolveItemDef(outTypeRef);
+      if (resolvedOut.cycle) {
+        errors.push({ code: 'DMN_ITEMDEF_CYCLE', file: fileLabel, detail: `Output ${outId} typeRef '${outTypeRef}' contains cyclic <itemDefinition> reference` });
+      } else if (resolvedOut.unresolved) {
+        errors.push({ code: 'DMN_UNKNOWN_TYPE_REF', file: fileLabel, detail: `Output ${outId} typeRef '${outTypeRef}' does not resolve to a DMN 1.5 primitive type` });
+      }
+      const outBaseType = resolvedOut.baseType;
       outputBaseTypes.push(outBaseType);
-      const itemDefAllowedExpr = itemDefAllowedValues.get(outTypeRef) ?? null;
+      const itemDefAllowedExpr = resolvedOut.allowedExpr;
       const allowedExpr = ovNode ? getChildText(ovNode, 'text', DMN15_NS) : itemDefAllowedExpr;
       if ((hp === 'PRIORITY' || hp === 'OUTPUT ORDER') && (!allowedExpr || allowedExpr.trim().length === 0)) {
         errors.push({ code: 'DMN_PRIORITY_MISSING_OUTPUT_VALUES', file: fileLabel, detail: `Output ${outId} in ${hp} table ${tblId} requires non-empty <outputValues> or <itemDefinition>/<allowedValues>` });
@@ -2383,7 +2735,10 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
         let locStat = null;
         try {
           locStat = fs.lstatSync(resolvedLoc);
-        } catch {
+        } catch (err) {
+          if (err?.code !== 'ENOENT') {
+            throw err;
+          }
           locStat = null;
         }
         const isSymlink = Boolean(locStat && (locStat.isSymbolicLink() || fs.realpathSync(resolvedLoc) !== resolvedLoc));
@@ -2461,7 +2816,10 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
     let rcmStat;
     try {
       rcmStat = fs.lstatSync(resolvedRcm);
-    } catch {
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        throw err;
+      }
       throw new Error(`RCM file not found: ${rcmPath}`);
     }
     if (rcmStat.isSymbolicLink() || !rcmStat.isFile() || fs.realpathSync(resolvedRcm) !== resolvedRcm) {
@@ -2522,7 +2880,8 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
         }
         const expandedTokens = expandRcmAnchorToken(rawTok);
         for (const anchorId of expandedTokens) {
-          if (!/^(?:Start|Task|GW|Lane|Boundary|Throw|Call|End|Table|Sub|CHG_R|INC_R)/.test(anchorId)) continue;
+          // Strict XML anchor check: verify any XML-identifier token containing '_' (excluding prose/tags)
+          if (!/^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+$/.test(anchorId)) continue;
           rcmAnchorsChecked += 1;
           const targetSet = currentModelKey && modelIdsByKey.has(currentModelKey)
             ? modelIdsByKey.get(currentModelKey)

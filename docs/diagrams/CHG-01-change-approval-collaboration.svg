@@ -170,7 +170,7 @@
   <g data-element-id="Task_CabReview_01" data-type="userTask">
     <rect x="660" y="720" width="170" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
     <text x="668" y="734" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="8.5" font-weight="700" fill="#009E73">USR</text>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="745" y="761.1">Perform independent CAB</tspan><tspan x="745" y="774.2">risk &amp; rollback review</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10.5" font-weight="500" fill="#0F172A"><tspan x="745" y="748.0">Perform independent CAB</tspan><tspan x="745" y="761.1">risk &amp; rollback review</tspan><tspan x="745" y="774.2">(Dual Approval on</tspan><tspan x="745" y="787.4">R1/DEFAULT)</tspan></text>
   </g>
   <g data-element-id="Boundary_CabSlaTimeout_01" data-type="boundaryEvent">
     <circle cx="710" cy="800" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="2"/>
@@ -214,6 +214,16 @@
   <g data-element-id="End_GovRejected_01" data-type="endEvent">
     <circle cx="1368" cy="870" r="18" fill="#FFF5F0" stroke="#D55E00" stroke-width="3.2"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1368" y="901.4">Rejection</tspan><tspan x="1368" y="913.3">emitted</tspan></text>
+  </g>
+  <g data-element-id="DataObj_RfcPayload_01" data-type="dataObjectReference">
+    <path d="M 1450 590 H 1477 L 1486 599 V 640 H 1450 Z" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.6"/>
+    <path d="M 1477 590 V 599 H 1486" fill="none" stroke="#0072B2" stroke-width="1.4"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1468" y="655.4">Signed RFC Payload</tspan><tspan x="1468" y="667.3">(HMAC)</tspan></text>
+  </g>
+  <g data-element-id="DataStore_Ipe01AuditLog_01" data-type="dataStoreReference">
+    <path d="M 1444 808 V 842 A 25 8 0 0 0 1494 842 V 808" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.6"/>
+    <ellipse cx="1469" cy="808" rx="25" ry="8" fill="#F0F9FF" stroke="#0072B2" stroke-width="1.6"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1469" y="865.4">IPE-01 Audit Log</tspan><tspan x="1469" y="877.3">(WORM)</tspan></text>
   </g>
   <g data-element-id="MF_CHG_Submit" data-type="messageFlow">
     <polyline points="275,280 275,612" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-start="url(#msg-start)" marker-end="url(#arrow-msg)"/>
