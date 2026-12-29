@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseXmlStrict, unescapeXml } from './dmn-evaluator.mjs';
+import { parseXmlStrict } from './dmn-evaluator.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CHG01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn');
@@ -259,41 +259,6 @@ function round2(n) {
 
 function round4(n) {
   return Math.round(n * 10000) / 10000;
-}
-
-function parseAttrs(raw) {
-  const attrs = Object.create(null);
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3]);
-  }
-  return attrs;
-}
-
-const XML_ATTRS_CHUNK = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*?';
-
-function extractOpenTags(xml, tagName) {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})/?>`, 'g');
-  const results = [];
-  let m;
-  while ((m = re.exec(xml)) !== null) {
-    results.push({ attrs: parseAttrs(m[1] ?? '') });
-  }
-  return results;
-}
-
-function extractTags(xml, tagName) {
-  const re = new RegExp(
-    `<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${tagName}>)`,
-    'g',
-  );
-  const results = [];
-  let m;
-  while ((m = re.exec(xml)) !== null) {
-    results.push({ attrs: parseAttrs(m[1] ?? ''), body: m[2] ?? '' });
-  }
-  return results;
 }
 
 function walkAst(node, visitor, inSubProcess = false) {
