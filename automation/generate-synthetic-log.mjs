@@ -61,6 +61,15 @@ function appendStep(events, cursor, step) {
   if (step.linked_change_id) {
     ev.linked_change_id = step.linked_change_id;
   }
+  if (step.requester_id) {
+    ev.requester_id = step.requester_id;
+  }
+  if (step.approver_id) {
+    ev.approver_id = step.approver_id;
+  }
+  if (step.secondary_approver_id) {
+    ev.secondary_approver_id = step.secondary_approver_id;
+  }
   events.push(ev);
   cursor.t = completeMs;
   return completeMs;
@@ -98,13 +107,15 @@ export function generateSyntheticLog({
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', waitMin: randInt(rng, 5, 18), serviceMin: randInt(rng, 6, 15), resource: 'release-pipeline', outcome: 'ok' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CLOSED', waitMin: randInt(rng, 2, 6), serviceMin: randInt(rng, 1, 3), resource: 'auto-gate', outcome: 'success' });
     } else if (r < 0.70) {
-      // Variant B: CAB-approved normal/high risk (some intentionally breach 24h SLA due to CAB queue wait)
+      // Variant B: CAB-approved normal/high/critical risk (some intentionally breach 24h SLA due to CAB queue wait)
       const slaBreach = rng() < 0.28;
       const cabWaitMin = slaBreach ? randInt(rng, 1460, 2100) : randInt(rng, 60, 420);
-      const dmnRule = pick(rng, ['DMN-01 R3', 'DMN-01 R4', 'DMN-01 R5', 'DMN-01 R6', 'DMN-01 R7']);
+      const dmnRule = pick(rng, ['DMN-01 R1', 'DMN-01 R3', 'DMN-01 R4', 'DMN-01 R5', 'DMN-01 R6', 'DMN-01 R7']);
+      const secondaryCab = dmnRule === 'DMN-01 R1' ? pick(rng, cabResources.filter((c) => c !== cab)) : null;
+      const riskOutcome = dmnRule === 'DMN-01 R1' ? 'CRITICAL' : (dmnRule === 'DMN-01 R6' || dmnRule === 'DMN-01 R7' ? 'MEDIUM' : 'HIGH');
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', waitMin: 0, serviceMin: randInt(rng, 4, 12), resource: requester, outcome: 'ok' });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'RISK_EVALUATED', waitMin: randInt(rng, 2, 5), serviceMin: randInt(rng, 1, 3), resource: 'dmn-engine', dmn_rule: dmnRule, outcome: dmnRule === 'DMN-01 R6' || dmnRule === 'DMN-01 R7' ? 'MEDIUM' : 'HIGH' });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: cabWaitMin, serviceMin: randInt(rng, 12, 30), resource: cab, outcome: 'APPROVED' });
+      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'RISK_EVALUATED', waitMin: randInt(rng, 2, 5), serviceMin: randInt(rng, 1, 3), resource: 'dmn-engine', dmn_rule: dmnRule, outcome: riskOutcome });
+      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: cabWaitMin, serviceMin: randInt(rng, 12, 30), resource: cab, approver_id: cab, secondary_approver_id: secondaryCab, outcome: 'APPROVED' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', waitMin: randInt(rng, 15, 45), serviceMin: randInt(rng, 10, 25), resource: 'release-pipeline', outcome: 'ok' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CLOSED', waitMin: randInt(rng, 3, 10), serviceMin: randInt(rng, 2, 5), resource: 'auto-gate', outcome: 'success' });
     } else if (r < 0.82) {

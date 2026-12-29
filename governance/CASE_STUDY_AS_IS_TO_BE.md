@@ -42,7 +42,9 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 | 5 | Production deployment execution | `VA` | `15 min` | `60 min` | **Standardize:** Controlled deployment task with pre-validated rollback artifact | `13.57 min` svc / `19.93 min` wait *(`CHANGE_DEPLOYED`, `n=193`)* | `CHG-01#Task_ExecuteRelease_01` |
 | 6 | Post-deploy health verification | `BVA` | `20 min` | `30 min` | **Automate:** Automated health check with interrupting `Boundary Error` event | Included in release verification window | `CHG-01#Task_VerifyReleaseHealth_01` |
 | 7 | Manual rollback coordination & ad-hoc incident escalation *(conditional on failure)* | `NVA` / `VA` | `45 min` *(if fail)* | `90 min` *(if fail)* | **Automate Compensation:** OMG §13.3.1 `Throw_CompRollback_01` + `Call_OpenIncident_01` (`INC-01`) + `DMN-02` (`UNIQUE`) + 30m SLA timer (`RCM-05`) | `3–12 min` `time_to_incident` (`n=23` linked rollbacks) | `CHG-01#Throw_CompRollback_01`, `INC-01` |
-| 8 | Manual audit evidence collection & spreadsheet tracking | `NVA` | `30 min` | `480 min` | **Eliminate via Telemetry:** Immutable `IPE-01` event log (`event-log.schema.json` + SHA-256) + `event-log-miner.mjs` (`RCM-06`) | `2.98 min` avg `CLOSED` audit wrap-up (`n=320`) | `CHG-01#End_ChangeReleased_01` |
+| 8 | Manual audit evidence collection & spreadsheet tracking | `NVA` | `30 min` | `480 min` | **Eliminate via Telemetry:** Immutable `IPE-01` event log (`event-log.schema.json` + SHA-256 + Ed25519) + `event-log-miner.mjs` (`RCM-06`) | `2.98 min` avg `CLOSED` audit wrap-up (`n=320`) | `CHG-01#End_ChangeReleased_01` |
+
+> **Arithmetic Scope Note (Row 7):** The `As-Is` baseline sum (`145.0 min` service / `3,150.0 min` waiting) sums unconditional steps 1–6 and 8, **excluding** conditional Row 7 (`45 min` / `90 min` if fail), whereas the `To-Be` averages below include all `23` rollback/failure cases across the `n=220` `CHG-01` synthetic population.
 
 ### Quantitative Summary — Synthetic PRNG `event-log-miner.mjs` Calibration (`320` Synthetic Cases, `1,553` Events, `11` Variants)
 
@@ -73,7 +75,7 @@ flowchart TB
     classDef tension fill:#E69F00,stroke:#8C5E00,color:#000000
 
     Q["Quality and Compliance: STRONG GAIN (SoD pre-check + audit, fail-closed DMN)"]:::gain
-    T["Time / Lead Time: STRONG GAIN (-89.8% CHG-01 E2E, auto LOW path)"]:::gain
+    T["Time / Lead Time: STRONG GAIN (-89.8% CHG-01 E2E synthetic benchmark, auto LOW path)"]:::gain
     C["Cost: CONTROLLED (0 EUR runtime deps, upfront modeling effort)"]:::neutral
     F["Flexibility: DELIBERATE TENSION (strict schema, no ad-hoc hotfix bypass)"]:::tension
 
@@ -85,7 +87,7 @@ flowchart TB
 
 | Dimension | Direction | Concrete Impact in `To-Be` | Honest Trade-Off & Mitigation |
 | :--- | :---: | :--- | :--- |
-| **Time** | **Strong Gain (`↑↑`)** | End-to-end `CHG-01` Lead Time drops from `54.92 h` (`3,295 min`) to `5.62 h` (`337.27 min` avg, `p50: 157.0 min`); failed releases correlate to `INC-01` within `3–12 min` from `CHANGE_DEPLOYED`. | `HIGH` and `CRITICAL` changes still incur bounded CAB waiting time (`<= 24 h` timer; `23` SLA breaches / `10.45%` in synthetic log) by design to preserve governance integrity. |
+| **Time** | **Strong Gain (`↑↑`)** | End-to-end `CHG-01` Lead Time (synthetic benchmark) drops from `54.92 h` (`3,295 min`) to `5.62 h` (`337.27 min` avg, `p50: 157.0 min`); failed releases correlate to `INC-01` within `3–12 min` from `CHANGE_DEPLOYED`. | `HIGH` and `CRITICAL` changes still incur bounded CAB waiting time (`<= 24 h` timer; `23` SLA breaches / `10.45%` in synthetic log) by design to preserve governance integrity. |
 | **Quality & Compliance** | **Strong Gain (`↑↑`)** | `100%` deterministic risk/severity classification (`DMN-01`/`DMN-02`), fail-closed defaults on missing/null data, deterministic self-approval pre-check (`403 SOD_VIOLATION`) + `sod_audit`, anti-XXE XML validation, and continuous `NON_CONFORMANT` bypass detection (`RCM-01..06`). | Automated checks catch structural and policy violations early, but production SOX SoD still requires IdP/OIDC identity binding and periodic operational ToE sampling (`RCM §2.2`). |
 | **Cost** | **Controlled (`→`)** | Zero commercial BPMN/DMN engine licenses or third-party runtime dependencies (`Node.js >= 22` ESM, `MIT`, `0` external SaaS fees). | Shifts cost from recurring manual coordination/audit-chasing to **upfront engineering discipline** (maintaining `.bpmn`/`.dmn` XML, DI layouts, and golden test vectors in CI). |
 | **Flexibility** | **Deliberate Tension (`↓`)** | Strict JSON schema (`400`), mandatory HMAC (`401`), SoD enforcement (`403`), and canonical BPMN paths **intentionally prevent** informal "shoulder-tap" deployments or undocumented hotfixes. | **Mitigation:** High-severity production outages follow the explicit `INC-01` emergency lane (`SEV-1` `15m` SLA) with mandatory post-hoc `PIR` and `RCM` review, preserving agility under crisis without breaking auditability. |

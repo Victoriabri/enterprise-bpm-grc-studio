@@ -69,11 +69,17 @@ const LABEL_REQUIRED_NODE_TAGS = new Set([
 const ARTIFACT_TAGS = new Set(['association', 'textAnnotation', 'group']);
 
 function stripComments(xml) {
-  return xml
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
-      inner.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
-    );
+  return xml.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
+    inner === undefined ? '' : inner.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+  );
+}
+
+function walkAst(node, visitor) {
+  if (!node) return;
+  visitor(node);
+  for (const ch of node.children ?? []) {
+    walkAst(ch, visitor);
+  }
 }
 
 function parseAttrs(raw) {
@@ -89,11 +95,7 @@ function parseAttrs(raw) {
 function checkAntiXxeAndWellFormed(xml, fileLabel, errors) {
   if (typeof xml === 'string' && Buffer.byteLength(xml, 'utf8') > MAX_XML_BYTES) {
     errors.push({ code: 'XML_SIZE_LIMIT_EXCEEDED', file: fileLabel, detail: `XML exceeds ${MAX_XML_BYTES} byte cap` });
-    return false;
-  }
-  if (/<!DOCTYPE\b/i.test(xml) || /<!ENTITY\b/i.test(xml) || /<!NOTATION\b/i.test(xml)) {
-    errors.push({ code: 'XML_XXE_FORBIDDEN', file: fileLabel, detail: 'Forbidden <!DOCTYPE, <!ENTITY, or <!NOTATION declaration detected' });
-    return false;
+    return null;
   }
   try {
     return parseXmlStrict(xml, fileLabel);
@@ -215,9 +217,7 @@ const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*\.\.\s
 function isValidFeelUnaryAtom(atom) {
   const t = atom.trim();
   if (t === '-' || t === 'true' || t === 'false' || t === 'null') return true;
-  if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return true;
-  if (/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(t)) return true;
-  if (/^(<=|>=|<|>|=(?!=))\s*-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(t)) return true;
+  if (extractTopLevelNot(t) !== null) return false;
   const rm = ISO_INTERVAL_FULL_RE.exec(t);
   if (rm) {
     const lo = Number(rm[2]);
@@ -226,10 +226,28 @@ function isValidFeelUnaryAtom(atom) {
     const hiInc = rm[4] === ']';
     return lo < hi || (lo === hi && loInc && hiInc);
   }
-  return false;
+  const cmpMatch = /^(<=|>=|<|>|=(?!=))\s*(.+)$/.exec(t);
+  if (cmpMatch) {
+    const op = cmpMatch[1];
+    const rhsRaw = cmpMatch[2].trim();
+    if (op === '=') {
+      try {
+        parseFeelLiteral(rhsRaw);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    // Ordering (<, <=, >, >=) is valid on number or string literals (per dmn-evaluator.mjs)
+    return /^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(rhsRaw) || /^"(?:[^"\\]|\\.)*"$/.test(rhsRaw);
+  }
+  try {
+    parseFeelLiteral(t);
+    return true;
+  } catch {
+    return false;
+  }
 }
-
-const MAX_XML_ELEMENTS = 20000;
 
 /**
  * Validate FEEL 1.5 unary test syntax for DMN <inputEntry>.
@@ -241,7 +259,7 @@ export function isValidFeelUnaryTest(raw) {
   const notInner = extractTopLevelNot(t);
   if (notInner !== null) {
     const trimmedInner = notInner.trim();
-    if (trimmedInner === '' || trimmedInner === '-') return false;
+    if (trimmedInner === '' || trimmedInner === '-' || extractTopLevelNot(trimmedInner) !== null) return false;
     try {
       const innerParts = splitFeelList(trimmedInner);
       if (innerParts.length === 0) return false;
@@ -308,6 +326,63 @@ function intervalsOverlap(a, b) {
   return true;
 }
 
+function intersectTwoIntervals(a, b) {
+  let lo;
+  let loInc;
+  if (a.lo > b.lo) {
+    lo = a.lo;
+    loInc = a.loInc;
+  } else if (b.lo > a.lo) {
+    lo = b.lo;
+    loInc = b.loInc;
+  } else {
+    lo = a.lo;
+    loInc = a.loInc && b.loInc;
+  }
+  let hi;
+  let hiInc;
+  if (a.hi < b.hi) {
+    hi = a.hi;
+    hiInc = a.hiInc;
+  } else if (b.hi < a.hi) {
+    hi = b.hi;
+    hiInc = b.hiInc;
+  } else {
+    hi = a.hi;
+    hiInc = a.hiInc && b.hiInc;
+  }
+  if (lo > hi || (lo === hi && (!loInc || !hiInc))) return null;
+  return { lo, loInc, hi, hiInc };
+}
+
+function complementSingleInterval(iv) {
+  const out = [];
+  if (iv.lo > -Infinity) {
+    out.push({ lo: -Infinity, loInc: false, hi: iv.lo, hiInc: !iv.loInc });
+  }
+  if (iv.hi < Infinity) {
+    out.push({ lo: iv.hi, loInc: !iv.hiInc, hi: Infinity, hiInc: false });
+  }
+  return out;
+}
+
+function complementNumericIntervals(intervals) {
+  let current = [{ lo: -Infinity, loInc: false, hi: Infinity, hiInc: false }];
+  for (const iv of intervals) {
+    const comp = complementSingleInterval(iv);
+    const next = [];
+    for (const a of current) {
+      for (const b of comp) {
+        const inter = intersectTwoIntervals(a, b);
+        if (inter) next.push(inter);
+      }
+    }
+    current = next;
+    if (current.length === 0) break;
+  }
+  return current;
+}
+
 function normalizeFeelCellToken(token) {
   const trimmed = String(token ?? '').trim();
   const raw = trimmed.startsWith('=') && !trimmed.startsWith('==') ? trimmed.slice(1).trim() : trimmed;
@@ -350,14 +425,10 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     return errors;
   }
   const xml = stripComments(rawXml);
-  const elemCount = (xml.match(/<[A-Za-z_]/g) ?? []).length;
-  if (elemCount > MAX_XML_ELEMENTS) {
-    errors.push({ code: 'BPMN_ELEMENT_CAP_EXCEEDED', file: fileLabel, detail: `XML element count (${elemCount}) exceeds cap (${MAX_XML_ELEMENTS})` });
-    return errors;
-  }
 
-  // OMG BPMN 2.0.2 §8.3.1: global xsd:ID uniqueness + global event definition targets
+  // OMG BPMN 2.0.2 §8.3.1: global xsd:ID uniqueness + global event definition targets + AST node index
   const seenXmlIds = new Set();
+  const astNodesById = new Map();
   const definedErrorIds = new Set();
   const definedMessageIds = new Set();
   const definedEscalationIds = new Set();
@@ -368,6 +439,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         errors.push({ code: 'BPMN_DUPLICATE_ID', file: fileLabel, detail: `Duplicate xsd:ID '${id}' violates OMG BPMN 2.0.2 §8.3.1` });
       } else {
         seenXmlIds.add(id);
+        astNodesById.set(id, node);
       }
     }
     if (node.localName === 'error' && id) definedErrorIds.add(id);
@@ -626,9 +698,66 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       }
     }
 
-    // Gateway rules: XOR default & no condition on default, Event-Based Gateway targets (§10.5.5)
+    // Gateway rules: XOR default & no condition on default, Event-Based Gateway targets (§10.5.5),
+    // Start in==0, End out==0, Mixed gateways, and <incoming>/<outgoing> consistency
+    const GATEWAY_TAGS = new Set([
+      'exclusiveGateway',
+      'parallelGateway',
+      'inclusiveGateway',
+      'eventBasedGateway',
+      'complexGateway',
+    ]);
     for (const [id, info] of flowNodes.entries()) {
+      const ins = inMap.get(id) ?? [];
       const outs = outMap.get(id) ?? [];
+      if (info.tag === 'startEvent' && ins.length > 0) {
+        errors.push({
+          code: 'BPMN_START_HAS_INCOMING',
+          file: fileLabel,
+          detail: `StartEvent '${id}' must not have incoming sequenceFlow (OMG BPMN 2.0.2 §10.4.2)`,
+        });
+      }
+      if (info.tag === 'endEvent' && outs.length > 0) {
+        errors.push({
+          code: 'BPMN_END_HAS_OUTGOING',
+          file: fileLabel,
+          detail: `EndEvent '${id}' must not have outgoing sequenceFlow (OMG BPMN 2.0.2 §10.4.3)`,
+        });
+      }
+      if (GATEWAY_TAGS.has(info.tag) && ins.length >= 2 && outs.length >= 2) {
+        errors.push({
+          code: 'BPMN_MIXED_GATEWAY',
+          file: fileLabel,
+          detail: `Gateway '${id}' (${info.tag}) mixes convergence (in=${ins.length}) and divergence (out=${outs.length}); split into dedicated join and split gateways`,
+        });
+      }
+      const astNode = astNodesById.get(id);
+      if (astNode) {
+        const declaredIn = astNode.children.filter((c) => c.localName === 'incoming').map((c) => c.text.trim()).filter(Boolean);
+        const declaredOut = astNode.children.filter((c) => c.localName === 'outgoing').map((c) => c.text.trim()).filter(Boolean);
+        if (declaredIn.length > 0) {
+          const actualIn = new Set(ins.map((e) => e.id).filter(Boolean));
+          const declInSet = new Set(declaredIn);
+          if (declInSet.size !== actualIn.size || [...declInSet].some((fid) => !actualIn.has(fid))) {
+            errors.push({
+              code: 'BPMN_INCOMING_OUTGOING_MISMATCH',
+              file: fileLabel,
+              detail: `FlowNode '${id}' <incoming> declarations [${[...declInSet].join(', ')}] do not match sequenceFlow targets [${[...actualIn].join(', ')}]`,
+            });
+          }
+        }
+        if (declaredOut.length > 0) {
+          const actualOut = new Set(outs.map((e) => e.id).filter(Boolean));
+          const declOutSet = new Set(declaredOut);
+          if (declOutSet.size !== actualOut.size || [...declOutSet].some((fid) => !actualOut.has(fid))) {
+            errors.push({
+              code: 'BPMN_INCOMING_OUTGOING_MISMATCH',
+              file: fileLabel,
+              detail: `FlowNode '${id}' <outgoing> declarations [${[...declOutSet].join(', ')}] do not match sequenceFlow sources [${[...actualOut].join(', ')}]`,
+            });
+          }
+        }
+      }
       if (info.tag === 'exclusiveGateway' || info.tag === 'inclusiveGateway') {
         if (outs.length >= 2) {
           const defId = info.attrs.default;
@@ -681,17 +810,19 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       return false;
     };
 
-    for (const [gwId, gwInfo] of flowNodes.entries()) {
-      if (gwInfo.tag !== 'parallelGateway' && gwInfo.tag !== 'exclusiveGateway') continue;
-      const ins = inMap.get(gwId) ?? [];
+    for (const [nodeId, nodeInfo] of flowNodes.entries()) {
+      if (nodeInfo.tag === 'inclusiveGateway' || nodeInfo.tag === 'complexGateway') continue;
+      const ins = inMap.get(nodeId) ?? [];
       if (ins.length < 2) continue;
       const upstreamSplits = new Set();
+      const splitBranchCount = new Map();
       let sawParallelSplit = false;
       let sawExclusiveOrEbgSplit = false;
       let sawInclusiveSplit = false;
       let hasLeakyExclusiveBeforeAnd = false;
       for (const inEdge of ins) {
-        const seen = new Set([gwId]);
+        const seen = new Set([nodeId]);
+        const branchSplits = new Set();
         const bfsQ = [inEdge.sourceRef];
         while (bfsQ.length > 0) {
           const cur = bfsQ.shift();
@@ -706,14 +837,16 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
               curInfo?.tag === 'eventBasedGateway' ||
               curInfo?.tag === 'inclusiveGateway')
           ) {
-            upstreamSplits.add(`${curInfo.tag}:${cur}`);
+            const splitKey = `${curInfo.tag}:${cur}`;
+            upstreamSplits.add(splitKey);
+            branchSplits.add(splitKey);
             if (curInfo.tag === 'parallelGateway') {
               sawParallelSplit = true;
             } else if (curInfo.tag === 'inclusiveGateway') {
               sawInclusiveSplit = true;
             } else {
               sawExclusiveOrEbgSplit = true;
-              if (gwInfo.tag === 'parallelGateway' && curOuts.some((o) => !canReachTarget(o.targetRef, gwId))) {
+              if (nodeInfo.tag === 'parallelGateway' && curOuts.some((o) => !canReachTarget(o.targetRef, nodeId))) {
                 hasLeakyExclusiveBeforeAnd = true;
               }
             }
@@ -723,20 +856,32 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
             if (!seen.has(prev.sourceRef)) bfsQ.push(prev.sourceRef);
           }
         }
+        for (const sk of branchSplits) {
+          splitBranchCount.set(sk, (splitBranchCount.get(sk) ?? 0) + 1);
+        }
       }
-      if (gwInfo.tag === 'parallelGateway' && (hasLeakyExclusiveBeforeAnd || sawInclusiveSplit || (sawExclusiveOrEbgSplit && !sawParallelSplit))) {
+      const hasSharedXorOrEbgAcrossBranches = [...splitBranchCount.entries()].some(
+        ([k, cnt]) => cnt >= 2 && (k.startsWith('exclusiveGateway:') || k.startsWith('eventBasedGateway:')),
+      );
+      if (
+        nodeInfo.tag === 'parallelGateway' &&
+        (hasSharedXorOrEbgAcrossBranches || hasLeakyExclusiveBeforeAnd || sawInclusiveSplit || (sawExclusiveOrEbgSplit && !sawParallelSplit))
+      ) {
         errors.push({
           code: 'BPMN_GATEWAY_DEADLOCK_XOR_TO_AND',
           file: fileLabel,
-          detail: `Structural deadlock: non-parallel/leaky split(s) [${[...upstreamSplits].join(', ')}] merge into parallelGateway ${gwId}`,
+          detail: `Structural deadlock: non-parallel/leaky split(s) [${[...upstreamSplits].join(', ')}] merge into parallelGateway ${nodeId}`,
         });
-      } else if (gwInfo.tag === 'exclusiveGateway' && sawParallelSplit) {
+      } else if (nodeInfo.tag !== 'parallelGateway' && sawParallelSplit) {
         const parallelSplits = [...upstreamSplits].filter((s) => s.startsWith('parallelGateway:'));
-        errors.push({
-          code: 'BPMN_GATEWAY_LACK_OF_SYNC_AND_TO_XOR',
-          file: fileLabel,
-          detail: `Lack of synchronization: AND-split(s) [${parallelSplits.join(', ')}] merge into exclusiveGateway ${gwId}`,
-        });
+        const sharedParallel = parallelSplits.some((k) => (splitBranchCount.get(k) ?? 0) >= 2);
+        if (nodeInfo.tag === 'exclusiveGateway' || sharedParallel) {
+          errors.push({
+            code: 'BPMN_GATEWAY_LACK_OF_SYNC_AND_TO_XOR',
+            file: fileLabel,
+            detail: `Lack of synchronization: AND-split(s) [${parallelSplits.join(', ')}] merge into <${nodeInfo.tag}> ${nodeId}`,
+          });
+        }
       }
     }
 
@@ -898,6 +1043,30 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         detail: `MessageFlow ${id ?? '?'} cannot target <${tgtNode.tag}> '${targetRef}' (OMG BPMN 2.0.2 Table 9.1)`,
       });
     }
+    const srcAst = astNodesById.get(sourceRef);
+    const tgtAst = astNodesById.get(targetRef);
+    if (
+      srcNode &&
+      (srcNode.tag === 'endEvent' || srcNode.tag === 'intermediateThrowEvent') &&
+      !(srcAst?.children ?? []).some((c) => c.localName === 'messageEventDefinition')
+    ) {
+      errors.push({
+        code: 'BPMN_MESSAGE_FLOW_EVENT_DEF',
+        file: fileLabel,
+        detail: `MessageFlow ${id ?? '?'} source <${srcNode.tag}> '${sourceRef}' must declare <messageEventDefinition> (OMG BPMN 2.0.2 Table 9.1)`,
+      });
+    }
+    if (
+      tgtNode &&
+      (tgtNode.tag === 'startEvent' || tgtNode.tag === 'intermediateCatchEvent' || tgtNode.tag === 'boundaryEvent') &&
+      !(tgtAst?.children ?? []).some((c) => c.localName === 'messageEventDefinition')
+    ) {
+      errors.push({
+        code: 'BPMN_MESSAGE_FLOW_EVENT_DEF',
+        file: fileLabel,
+        detail: `MessageFlow ${id ?? '?'} target <${tgtNode.tag}> '${targetRef}' must declare <messageEventDefinition> (OMG BPMN 2.0.2 Table 9.1)`,
+      });
+    }
   }
 
   // BPMN DI coverage, plane target, geometry, z-order, containment, anchoring, Liang-Barsky crossings & BPMNLabel
@@ -917,6 +1086,13 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   for (const sh of extractTags(xml, 'BPMNShape')) {
     const elId = sh.attrs.bpmnElement;
     if (!elId) continue;
+    if (!seenXmlIds.has(elId)) {
+      errors.push({
+        code: 'BPMN_DI_ORPHAN_ELEMENT',
+        file: fileLabel,
+        detail: `BPMNShape '${sh.attrs.id ?? '?'}' references non-existent bpmnElement '${elId}'`,
+      });
+    }
     const boundsTags = extractOpenTags(sh.body, 'Bounds');
     const b = boundsTags[0]?.attrs;
     const bounds = b
@@ -929,9 +1105,9 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         detail: `BPMNShape '${elId}' has non-finite or non-positive dc:Bounds`,
       });
     }
-    const hasLabel = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_-]+:)?Bounds\b/.test(sh.body);
+    const hasLabel = /<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_.-]+:)?Bounds\b/.test(sh.body);
     let labelBounds = null;
-    const lblMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(sh.body);
+    const lblMatch = /<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_.-]+:)?BPMNLabel>/.exec(sh.body);
     if (lblMatch) {
       const lb = extractOpenTags(lblMatch[1], 'Bounds')[0]?.attrs;
       if (lb) labelBounds = { x: Number(lb.x), y: Number(lb.y), w: Number(lb.width), h: Number(lb.height) };
@@ -997,13 +1173,20 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   for (const edge of extractTags(xml, 'BPMNEdge')) {
     const elId = edge.attrs.bpmnElement;
     if (!elId) continue;
+    if (!seenXmlIds.has(elId)) {
+      errors.push({
+        code: 'BPMN_DI_ORPHAN_ELEMENT',
+        file: fileLabel,
+        detail: `BPMNEdge '${edge.attrs.id ?? '?'}' references non-existent bpmnElement '${elId}'`,
+      });
+    }
     const waypoints = extractOpenTags(edge.body, 'waypoint').map((wp) => ({
       x: Number(wp.attrs.x),
       y: Number(wp.attrs.y),
     }));
-    const hasLabel = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_-]+:)?Bounds\b/.test(edge.body);
+    const hasLabel = /<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_.-]+:)?Bounds\b/.test(edge.body);
     let labelBounds = null;
-    const lblMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(edge.body);
+    const lblMatch = /<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_.-]+:)?BPMNLabel>/.exec(edge.body);
     if (lblMatch) {
       const lb = extractOpenTags(lblMatch[1], 'Bounds')[0]?.attrs;
       if (lb) labelBounds = { x: Number(lb.x), y: Number(lb.y), w: Number(lb.width), h: Number(lb.height) };
@@ -1116,15 +1299,17 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
  */
 export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
   const errors = [];
-  if (!checkAntiXxeAndWellFormed(rawXml, fileLabel, errors)) {
+  const astRoot = checkAntiXxeAndWellFormed(rawXml, fileLabel, errors);
+  if (!astRoot) {
     return errors;
   }
   const xml = stripComments(rawXml);
-  const elemCount = (xml.match(/<[A-Za-z_]/g) ?? []).length;
-  if (elemCount > MAX_XML_ELEMENTS) {
-    errors.push({ code: 'DMN_ELEMENT_CAP_EXCEEDED', file: fileLabel, detail: `XML element count (${elemCount}) exceeds cap (${MAX_XML_ELEMENTS})` });
-    return errors;
-  }
+  const dmnAstOutputsById = new Map();
+  walkAst(astRoot, (node) => {
+    if (node.localName === 'output' && node.attrs?.id) {
+      dmnAstOutputsById.set(node.attrs.id, node);
+    }
+  });
 
   const defTag = extractOpenTags(xml, 'definitions')[0];
   const hasDmnNs = defTag && Object.values(defTag.attrs).includes(DMN15_NS);
@@ -1254,6 +1439,15 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     const inputs = extractTags(tbl.body, 'input');
     const outputs = extractTags(tbl.body, 'output');
     const rules = extractTags(tbl.body, 'rule');
+    const aggregation = (tbl.attrs.aggregation ?? '').trim().toUpperCase();
+
+    if (hp === 'COLLECT' && aggregation && outputs.length > 1) {
+      errors.push({
+        code: 'DMN_COLLECT_MULTI_OUTPUT',
+        file: fileLabel,
+        detail: `COLLECT decisionTable '${tblId}' with aggregation '${aggregation}' is forbidden when outputs.length > 1 (OMG DMN 1.5 §8.2.11)`,
+      });
+    }
 
     if (outputs.length === 0) {
       errors.push({ code: 'DMN_NO_OUTPUTS', file: fileLabel, detail: `Table ${tblId} has no <output> columns` });
@@ -1277,7 +1471,14 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     });
 
     const hasCatchAllRule = parsedRules.some((r) => r.isCatchAll);
-    const hasAnyDefaultOutput = outputs.some((o) => /<(?:[A-Za-z0-9_-]+:)?defaultOutputEntry\b/.test(o.body));
+    const outputHasDefault = (o) => {
+      const astOut = o.attrs?.id ? dmnAstOutputsById.get(o.attrs.id) : null;
+      if (astOut) {
+        return astOut.children.some((c) => c.localName === 'defaultOutputEntry');
+      }
+      return extractTags(o.body, 'defaultOutputEntry').length > 0;
+    };
+    const hasAnyDefaultOutput = outputs.some(outputHasDefault);
 
     if ((hp === 'FIRST' || hp === 'UNIQUE') && hasCatchAllRule && hasAnyDefaultOutput) {
       errors.push({
@@ -1290,7 +1491,7 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
     const outputAllowedSets = [];
     for (const out of outputs) {
       const outId = out.attrs.id ?? '<unnamed>';
-      const hasDef = /<(?:[A-Za-z0-9_-]+:)?defaultOutputEntry\b/.test(out.body);
+      const hasDef = outputHasDefault(out);
       if (!hasDef && !hasCatchAllRule) {
         errors.push({ code: 'DMN_MISSING_DEFAULT_OUTPUT', file: fileLabel, detail: `Output ${outId} in ${tblId} lacks fail-closed <defaultOutputEntry> or catch-all rule` });
       }
@@ -1370,7 +1571,20 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
         if (name && tr) itemDefBaseType.set(name, unescapeXml(tr.body).trim());
       }
       const parseNumericIntervalList = (expr) => {
-        const parts = splitFeelList(expr);
+        const trimmed = (expr ?? '').trim();
+        const notInner = extractTopLevelNot(trimmed);
+        if (notInner !== null) {
+          const innerParts = splitFeelList(notInner.trim());
+          if (innerParts.length === 0) return null;
+          const innerIntervals = [];
+          for (const p of innerParts) {
+            const iv = parseNumericInterval(p);
+            if (!iv) return null;
+            innerIntervals.push(iv);
+          }
+          return complementNumericIntervals(innerIntervals);
+        }
+        const parts = splitFeelList(trimmed);
         if (parts.length === 0) return null;
         const intervals = [];
         for (const p of parts) {
@@ -1418,7 +1632,7 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
               allColsOverlap = false;
               break;
             }
-            if (colTypes[k] === 'number' && parseNumericInterval(rA.inEntries[k]) && parseNumericInterval(rB.inEntries[k])) {
+            if (colTypes[k] === 'number' && parseNumericIntervalList(rA.inEntries[k]) && parseNumericIntervalList(rB.inEntries[k])) {
               hasNumericOverlap = true;
             }
           }
@@ -1466,33 +1680,47 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
   const errors = [];
   const warnings = [];
   const allXmlIds = new Set();
+  const modelIdsByKey = new Map();
+  const modelKeyFromFile = (label) => {
+    const m = /^([A-Z]+-\d+)\b/.exec(label);
+    return m ? m[1] : label;
+  };
 
   const bpmnDocs = [];
   for (const file of bpmnFiles) {
     const raw = fs.readFileSync(file, 'utf8');
     const label = path.basename(file);
+    const mKey = modelKeyFromFile(label);
+    if (!modelIdsByKey.has(mKey)) modelIdsByKey.set(mKey, new Set());
     errors.push(...validateBpmnXml(raw, label));
-    const cleaned = stripComments(raw);
-    for (const m of cleaned.matchAll(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/g)) {
-      allXmlIds.add(m[1] ?? m[2]);
+    let ast = null;
+    try {
+      ast = parseXmlStrict(raw, label);
+      walkAst(ast, (node) => {
+        if (node.attrs?.id) {
+          allXmlIds.add(node.attrs.id);
+          modelIdsByKey.get(mKey).add(node.attrs.id);
+        }
+      });
+    } catch {
+      // Already reported by validateBpmnXml
     }
-    bpmnDocs.push({ label, xml: cleaned });
+    bpmnDocs.push({ label, xml: stripComments(raw), ast });
   }
 
   // Cross-file CallActivity contract check (OMG BPMN 2.0.2 §10.2.5):
   // requires <bpmn:import>, namespace-qualified QName, and a None Start Event in target process.
   const processIndex = new Map();
   for (const doc of bpmnDocs) {
-    const defs = extractOpenTags(doc.xml, 'definitions')[0]?.attrs ?? {};
-    const tns = defs.targetNamespace ?? '';
-    for (const proc of extractTags(doc.xml, 'process')) {
-      const pid = proc.attrs.id;
+    if (!doc.ast) continue;
+    const tns = doc.ast.attrs?.targetNamespace ?? '';
+    for (const proc of doc.ast.children.filter((c) => c.localName === 'process')) {
+      const pid = proc.attrs?.id;
       if (!pid) continue;
-      // Exclude nested <subProcess> bodies so internal subProcess startEvents cannot mask a missing top-level None Start Event
-      const topLevelBody = proc.body.replace(/<(?:[A-Za-z0-9_-]+:)?subProcess\b[\s\S]*?<\/(?:[A-Za-z0-9_-]+:)?subProcess>/g, '');
-      const hasNoneStart = extractTags(topLevelBody, 'startEvent').some(
-        (se) => !/<(?:[A-Za-z0-9_-]+:)?(?:message|timer|signal|conditional|error|escalation|compensate)EventDefinition\b/.test(se.body),
-      );
+      // Only inspect direct child <startEvent>s of <process> via AST (safe against nested & self-closing <subProcess/>)
+      const hasNoneStart = proc.children
+        .filter((c) => c.localName === 'startEvent')
+        .some((se) => !se.children.some((evDef) => /EventDefinition$/.test(evDef.localName)));
       processIndex.set(`${tns}#${pid}`, { label: doc.label, pid, hasNoneStart });
       processIndex.set(pid, { label: doc.label, pid, hasNoneStart, tns });
     }
@@ -1557,11 +1785,21 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
   }
   for (const file of dmnFiles) {
     const raw = fs.readFileSync(file, 'utf8');
-    const cleaned = stripComments(raw);
-    for (const m of cleaned.matchAll(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/g)) {
-      allXmlIds.add(m[1] ?? m[2]);
+    const label = path.basename(file);
+    const mKey = modelKeyFromFile(label);
+    if (!modelIdsByKey.has(mKey)) modelIdsByKey.set(mKey, new Set());
+    try {
+      const ast = parseXmlStrict(raw, label);
+      walkAst(ast, (node) => {
+        if (node.attrs?.id) {
+          allXmlIds.add(node.attrs.id);
+          modelIdsByKey.get(mKey).add(node.attrs.id);
+        }
+      });
+    } catch {
+      // Already reported by validateDmnXml
     }
-    errors.push(...validateDmnXml(raw, path.basename(file)));
+    errors.push(...validateDmnXml(raw, label));
   }
 
   let rcmAnchorsChecked = 0;
@@ -1579,23 +1817,74 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
     if (rcmStat.size > MAX_XML_BYTES) {
       throw new Error(`RCM file exceeds ${MAX_XML_BYTES} byte cap: ${rcmPath}`);
     }
+    const expandRcmAnchorToken = (tok) => {
+      const rangeMatch = /^([A-Za-z]+_R)(\d+)\.\.R?(\d+)$/.exec(tok);
+      if (rangeMatch) {
+        const [, prefix, startRaw, endRaw] = rangeMatch;
+        const start = Number(startRaw);
+        const end = Number(endRaw);
+        if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= 100) {
+          const expanded = [];
+          for (let n = start; n <= end; n += 1) {
+            expanded.push(`${prefix}${n}`);
+          }
+          return expanded;
+        }
+      }
+      return [tok];
+    };
     const rcmText = fs.readFileSync(resolvedRcm, 'utf8');
     for (const line of rcmText.split('\n')) {
-      if (!/^\|\s*\*\*`RCM-\d+`\*\*/.test(line)) continue;
+      const rowMatch = /^\|\s*\*\*`(RCM-\d+)`\*\*/.exec(line);
+      if (!rowMatch) continue;
+      const rcmId = rowMatch[1];
       const cols = line.split('|').map((c) => c.trim());
       // Column 9 is "BPMN / DMN Anchor"
       const anchorCol = cols[9] ?? '';
-      for (const m of anchorCol.matchAll(/`([A-Za-z][A-Za-z0-9_]+)`/g)) {
-        const anchorId = m[1];
-        if (!/^(?:Start|Task|GW|Lane|Boundary|Throw|Call|End|Table|Sub|CHG_R|INC_R)/.test(anchorId)) continue;
-        rcmAnchorsChecked += 1;
-        if (!allXmlIds.has(anchorId)) {
-          errors.push({
-            code: 'RCM_ANCHOR_MISSING',
-            file: path.basename(resolvedRcm),
-            detail: `RCM anchor '${anchorId}' not found in canonical BPMN/DMN XML models`,
-          });
+      let rowVerifiedCount = 0;
+      let currentModelKey = null;
+      const tokenRe = /`([A-Za-z][A-Za-z0-9_.-]+)`/g;
+      let m;
+      while ((m = tokenRe.exec(anchorCol)) !== null) {
+        const rawTok = m[1];
+        if (/^(?:CHG|INC|DMN)-\d+$/.test(rawTok)) {
+          currentModelKey = rawTok;
+          rcmAnchorsChecked += 1;
+          if (!modelIdsByKey.has(rawTok)) {
+            errors.push({
+              code: 'RCM_ANCHOR_MISSING',
+              file: path.basename(resolvedRcm),
+              detail: `${rcmId}: model anchor '${rawTok}' not found in canonical BPMN/DMN directories`,
+            });
+          } else {
+            rowVerifiedCount += 1;
+          }
+          continue;
         }
+        const expandedTokens = expandRcmAnchorToken(rawTok);
+        for (const anchorId of expandedTokens) {
+          if (!/^(?:Start|Task|GW|Lane|Boundary|Throw|Call|End|Table|Sub|CHG_R|INC_R)/.test(anchorId)) continue;
+          rcmAnchorsChecked += 1;
+          const targetSet = currentModelKey && modelIdsByKey.has(currentModelKey)
+            ? modelIdsByKey.get(currentModelKey)
+            : allXmlIds;
+          if (!targetSet.has(anchorId)) {
+            errors.push({
+              code: 'RCM_ANCHOR_MISSING',
+              file: path.basename(resolvedRcm),
+              detail: `${rcmId}: RCM anchor '${anchorId}' not found in ${currentModelKey ?? 'canonical BPMN/DMN XML models'}`,
+            });
+          } else {
+            rowVerifiedCount += 1;
+          }
+        }
+      }
+      if (rowVerifiedCount === 0) {
+        errors.push({
+          code: 'RCM_ROW_NO_ANCHORS',
+          file: path.basename(resolvedRcm),
+          detail: `${rcmId}: RCM row has zero verified BPMN/DMN anchors`,
+        });
       }
     }
   }

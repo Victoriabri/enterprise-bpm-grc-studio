@@ -58,6 +58,19 @@ const VALID_ACTIVITIES = new Set([
 ]);
 const CASE_ID_RE = /^(CHG|INC)-[A-Za-z0-9._-]{1,60}$/;
 const LINKED_CHG_RE = /^CHG-[A-Za-z0-9._-]{1,60}$/;
+const ACTOR_ID_RE = /^[a-z0-9._-]+$/;
+const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+const DMN01_RESTRICTIVENESS = Object.freeze({
+  'DMN-01 DEFAULT': 9,
+  'DMN-01 R1': 8,
+  'DMN-01 R2': 7,
+  'DMN-01 R3': 6,
+  'DMN-01 R4': 5,
+  'DMN-01 R5': 4,
+  'DMN-01 R6': 3,
+  'DMN-01 R7': 2,
+  'DMN-01 R8': 1,
+});
 
 /**
  * Compute SHA-256 hex digest of an event log payload (string, Buffer, or dataset object).
@@ -89,6 +102,94 @@ export function verifyEventLogIntegrity(rawOrDataset, expectedSha256) {
   };
 }
 
+function canonicalizeValue(val) {
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalizeValue);
+  const out = {};
+  for (const k of Object.keys(val).sort()) {
+    out[k] = canonicalizeValue(val[k]);
+  }
+  return out;
+}
+
+/**
+ * Produce canonical deterministic JSON payload for Ed25519 manifest signing/verification (IPE-01).
+ * Excludes signature fields so the signature binds all manifest metadata & sha256.
+ */
+export function canonicalizeManifestPayload(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new TypeError('manifest must be a JSON object');
+  }
+  const clone = {};
+  for (const k of Object.keys(manifest).sort()) {
+    if (k === 'signature' || k === 'signature_algorithm') continue;
+    clone[k] = canonicalizeValue(manifest[k]);
+  }
+  return JSON.stringify(clone);
+}
+
+/**
+ * Verify Ed25519 detached signature on an IPE-01 manifest using Node.js native node:crypto (0 deps).
+ */
+export function verifyManifestSignature(manifest, publicKeyPem) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { valid: false, reason: 'invalid_manifest' };
+  }
+  if (typeof manifest.signature !== 'string' || manifest.signature.trim().length === 0) {
+    return { valid: false, reason: 'missing_signature' };
+  }
+  if (typeof publicKeyPem !== 'string' || publicKeyPem.trim().length === 0) {
+    return { valid: false, reason: 'missing_public_key' };
+  }
+  try {
+    const payload = Buffer.from(canonicalizeManifestPayload(manifest), 'utf8');
+    const sigBuf = Buffer.from(manifest.signature.trim(), 'base64');
+    if (sigBuf.length === 0) {
+      return { valid: false, reason: 'invalid_signature_encoding' };
+    }
+    const ok = crypto.verify(null, payload, publicKeyPem, sigBuf);
+    return { valid: ok, reason: ok ? null : 'signature_mismatch' };
+  } catch (err) {
+    return { valid: false, reason: `signature_error:${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Reconcile distinct case_ids in an event log against an external source ledger (IPE-01 C&A: delta == 0).
+ */
+export function reconcileEventLogCaseIds(events, expectedCaseIds) {
+  if (!Array.isArray(events)) {
+    throw new TypeError('events must be an array');
+  }
+  if (!Array.isArray(expectedCaseIds)) {
+    throw new TypeError('expectedCaseIds must be an array');
+  }
+  const logIds = new Set();
+  for (const ev of events) {
+    if (ev && typeof ev.case_id === 'string' && ev.case_id.length > 0) {
+      logIds.add(ev.case_id);
+    }
+  }
+  const ledgerIds = new Set();
+  for (const id of expectedCaseIds) {
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new Error('Reconciliation ledger contains invalid non-string or empty case_id');
+    }
+    ledgerIds.add(id);
+  }
+  const missingFromLog = [...ledgerIds].filter((id) => !logIds.has(id)).sort();
+  const extraInLog = [...logIds].filter((id) => !ledgerIds.has(id)).sort();
+  const delta = missingFromLog.length + extraInLog.length;
+  return {
+    valid: delta === 0,
+    delta,
+    ledger_count: ledgerIds.size,
+    log_count: logIds.size,
+    missing_from_log: missingFromLog,
+    extra_in_log: extraInLog,
+  };
+}
+
 /**
  * Validate a dual-timestamp event log dataset against automation/schemas/event-log.schema.json (IPE-01).
  */
@@ -104,18 +205,24 @@ export function validateEventLogDataset(dataset) {
   if (typeof dataset.dataset_version !== 'string' || !/^\d+\.\d+\.\d+$/.test(dataset.dataset_version)) {
     errors.push('dataset_version must be semver string');
   }
-  if (typeof dataset.generator !== 'string' || dataset.generator.length === 0) {
-    errors.push('generator must be a non-empty string');
+  if (typeof dataset.generator !== 'string' || dataset.generator.length === 0 || dataset.generator.length > 128) {
+    errors.push('generator must be a non-empty string (<= 128 chars)');
   }
   if (!Number.isInteger(dataset.seed) || dataset.seed < 0) {
     errors.push('seed must be a non-negative integer');
   }
-  if (typeof dataset.origin !== 'string' || dataset.origin.length === 0) {
-    errors.push('origin must be a non-empty string');
+  if (typeof dataset.origin !== 'string' || dataset.origin.length === 0 || dataset.origin.length > 240) {
+    errors.push('origin must be a non-empty string (<= 240 chars)');
   }
   if (!dataset.cases_summary || typeof dataset.cases_summary !== 'object' || Array.isArray(dataset.cases_summary)) {
     errors.push('cases_summary must be an object');
   } else {
+    const allowedSummaryKeys = new Set(['total', 'CHG-01', 'INC-01']);
+    for (const k of Object.keys(dataset.cases_summary)) {
+      if (!allowedSummaryKeys.has(k)) {
+        errors.push(`cases_summary: unexpected property '${k}'`);
+      }
+    }
     for (const k of ['total', 'CHG-01', 'INC-01']) {
       if (!Number.isInteger(dataset.cases_summary[k]) || dataset.cases_summary[k] < 0) {
         errors.push(`cases_summary.${k} must be a non-negative integer`);
@@ -139,9 +246,11 @@ export function validateEventLogDataset(dataset) {
     'linked_change_id',
     'requester_id',
     'approver_id',
+    'secondary_approver_id',
   ]);
   const chgCases = new Set();
   const incCases = new Set();
+  const caseToProcess = new Map();
 
   for (let i = 0; i < dataset.events.length; i += 1) {
     const ev = dataset.events[i];
@@ -157,24 +266,36 @@ export function validateEventLogDataset(dataset) {
     }
     if (!VALID_PROCESS_IDS.has(ev.process_id)) {
       errors.push(`events[${i}]: invalid process_id`);
-    } else if (ev.process_id === 'CHG-01') {
-      chgCases.add(ev.case_id);
     } else {
-      incCases.add(ev.case_id);
+      if (typeof ev.case_id === 'string' && ev.case_id.length > 0) {
+        const prevProc = caseToProcess.get(ev.case_id);
+        if (prevProc && prevProc !== ev.process_id) {
+          errors.push(`events[${i}]: case_id '${ev.case_id}' bound to multiple process_ids (${prevProc}, ${ev.process_id})`);
+        } else {
+          caseToProcess.set(ev.case_id, ev.process_id);
+        }
+      }
+      if (ev.process_id === 'CHG-01') {
+        chgCases.add(ev.case_id);
+      } else {
+        incCases.add(ev.case_id);
+      }
     }
     if (!VALID_ACTIVITIES.has(ev.activity)) {
       errors.push(`events[${i}]: invalid activity '${ev.activity}'`);
     }
-    const startMs = typeof ev.start_ts === 'string' ? Date.parse(ev.start_ts) : Number.NaN;
-    const completeMs = typeof ev.complete_ts === 'string' ? Date.parse(ev.complete_ts) : Number.NaN;
-    if (!Number.isFinite(startMs) || !Number.isFinite(completeMs) || completeMs < startMs) {
+    const validStartIso = typeof ev.start_ts === 'string' && STRICT_ISO_UTC_RE.test(ev.start_ts);
+    const validCompleteIso = typeof ev.complete_ts === 'string' && STRICT_ISO_UTC_RE.test(ev.complete_ts);
+    const startMs = validStartIso ? Date.parse(ev.start_ts) : Number.NaN;
+    const completeMs = validCompleteIso ? Date.parse(ev.complete_ts) : Number.NaN;
+    if (!validStartIso || !validCompleteIso || !Number.isFinite(startMs) || !Number.isFinite(completeMs) || completeMs < startMs) {
       errors.push(`events[${i}]: invalid or inverted dual timestamps`);
     }
-    if (typeof ev.resource !== 'string' || ev.resource.length === 0 || ev.resource.length > 64) {
+    if (typeof ev.resource !== 'string' || ev.resource.length === 0 || ev.resource.length > 64 || !ACTOR_ID_RE.test(ev.resource)) {
       errors.push(`events[${i}]: invalid resource`);
     }
-    if (ev.dmn_rule !== null && typeof ev.dmn_rule !== 'string') {
-      errors.push(`events[${i}]: dmn_rule must be string or null`);
+    if (ev.dmn_rule !== null && (typeof ev.dmn_rule !== 'string' || ev.dmn_rule.length > 64)) {
+      errors.push(`events[${i}]: dmn_rule must be string (<= 64 chars) or null`);
     }
     if (typeof ev.outcome !== 'string' || ev.outcome.length === 0 || ev.outcome.length > 64) {
       errors.push(`events[${i}]: invalid outcome`);
@@ -184,9 +305,14 @@ export function validateEventLogDataset(dataset) {
         errors.push(`events[${i}]: invalid linked_change_id`);
       }
     }
-    for (const actorField of ['requester_id', 'approver_id']) {
+    for (const actorField of ['requester_id', 'approver_id', 'secondary_approver_id']) {
       if (ev[actorField] !== undefined && ev[actorField] !== null) {
-        if (typeof ev[actorField] !== 'string' || ev[actorField].length === 0 || ev[actorField].length > 64) {
+        if (
+          typeof ev[actorField] !== 'string' ||
+          ev[actorField].length === 0 ||
+          ev[actorField].length > 64 ||
+          !ACTOR_ID_RE.test(ev[actorField])
+        ) {
           errors.push(`events[${i}]: invalid ${actorField}`);
         }
       }
@@ -447,18 +573,25 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     violations.push(`invalid_start:${trace[0]}`);
   }
   // Non-interrupting boundary milestones (SLA_UPDATE_SENT from Boundary_SlaUpdate_02)
-  // are attached exclusively to Sub_RootCauseFix_02 (REMEDIATED) in INC-01.
+  // are valid during active SEV-2 remediation (REMEDIATED) or post-escalation SEV-1 containment (CONTAINED).
   let mainPrev = trace[0];
   for (let i = 1; i < trace.length; i += 1) {
     const to = trace[i];
     if (NON_INTERRUPTING_MILESTONES.has(to)) {
-      if (mainPrev !== 'REMEDIATED') {
+      if (mainPrev !== 'REMEDIATED' && mainPrev !== 'CONTAINED') {
         violations.push(`illegal_transition:${mainPrev}->${to}`);
       }
       continue;
     }
+    // CHG-01 legal 24h CAB SLA timeout (Boundary_CabSlaTimeout_01): RISK_EVALUATED -> CLOSED when sla_escalated & >= 24h
+    const isLegalChg01SlaTimeout =
+      options.processId === 'CHG-01' &&
+      mainPrev === 'RISK_EVALUATED' &&
+      to === 'CLOSED' &&
+      options.lastOutcome === 'sla_escalated' &&
+      (options.caseLeadMs ?? 0) >= SLA_THRESHOLDS_MS['CHG-01'];
     const allowedNext = graph.transitions.get(mainPrev);
-    if (!allowedNext || !allowedNext.has(to)) {
+    if (!isLegalChg01SlaTimeout && (!allowedNext || !allowedNext.has(to))) {
       violations.push(`illegal_transition:${mainPrev}->${to}`);
     }
     mainPrev = to;
@@ -615,6 +748,7 @@ export function mineEventLog(events, options = {}) {
       resource: ev.resource ?? ev.actor_role ?? 'unknown',
       _startMs: startMs,
       _completeMs: completeMs,
+      _seq: validEventsCount,
     });
     if (typeof ev.dmn_rule === 'string' && ev.dmn_rule.length > 0) {
       dmnCounts[ev.dmn_rule] = (dmnCounts[ev.dmn_rule] ?? 0) + 1;
@@ -701,7 +835,7 @@ export function mineEventLog(events, options = {}) {
   let sodUnapprovedDeployBypasses = 0;
 
   for (const c of casesMap.values()) {
-    c.events.sort((a, b) => a._startMs - b._startMs || a._completeMs - b._completeMs || cmpAscii(a.activity, b.activity));
+    c.events.sort((a, b) => a._startMs - b._startMs || a._completeMs - b._completeMs || a._seq - b._seq);
 
     const trace = c.events.map((e) => e.activity);
     const variantKey = `${c.process_id}: ${trace.join(' -> ')}`;
@@ -762,28 +896,78 @@ export function mineEventLog(events, options = {}) {
     if (c.process_id === 'CHG-01') {
       const normActor = (v) => (typeof v === 'string' && v.trim().length > 0 ? v.trim().toLowerCase() : null);
       const submitEv = c.events.find((e) => e.activity === 'REQUEST_SUBMITTED');
-      const riskEv = c.events.find((e) => e.activity === 'RISK_EVALUATED');
+      const riskEvents = c.events.filter((e) => e.activity === 'RISK_EVALUATED');
+      let riskEv = null;
+      let maxRestrictiveness = -1;
+      for (const re of riskEvents) {
+        const rank = DMN01_RESTRICTIVENESS[re.dmn_rule] ?? 9;
+        if (rank >= maxRestrictiveness) {
+          maxRestrictiveness = rank;
+          riskEv = re;
+        }
+      }
       const approveEvents = c.events.filter((e) => e.activity === 'APPROVAL_GRANTED');
       const deployEvents = c.events.filter((e) => e.activity === 'CHANGE_DEPLOYED');
-      if (deployEvents.length > 0 && approveEvents.length === 0) {
-        sodUnapprovedDeployBypasses += 1;
+
+      // Temporal check: every CHANGE_DEPLOYED must be preceded by an APPROVAL_GRANTED (closes retroactive & same-ts bypasses)
+      if (deployEvents.length > 0) {
+        const hasUnapprovedDeploy = deployEvents.some(
+          (dep) =>
+            !approveEvents.some(
+              (app) => app._completeMs < dep._startMs || (app._completeMs === dep._startMs && app._seq < dep._seq),
+            ),
+        );
+        if (hasUnapprovedDeploy) {
+          sodUnapprovedDeployBypasses += 1;
+        }
       }
-      if (submitEv && approveEvents.length > 0) {
-        // Only exclude AUTO_STANDARD when RISK_EVALUATED actually classified the change as DMN-01 R8 (prevents resource:'auto-gate' spoofing on CRITICAL changes)
-        const isAutoStandard = riskEv?.dmn_rule === 'DMN-01 R8' && approveEvents.every((e) => normActor(e.resource) === 'auto-gate' || e.dmn_rule === 'DMN-01 R8');
+
+      if (approveEvents.length > 0) {
+        if (!submitEv) {
+          sodAuditViolations.push({
+            case_id: c.case_id,
+            reason: 'missing_request_submitted',
+          });
+        }
+        // Exclude AUTO_STANDARD ONLY if RISK_EVALUATED is DMN-01 R8 AND every APPROVAL_GRANTED is strictly automated (no human approver_id)
+        const isAutoStandard =
+          Boolean(submitEv) &&
+          riskEv?.dmn_rule === 'DMN-01 R8' &&
+          approveEvents.every((e) => normActor(e.resource) === 'auto-gate' && normActor(e.approver_id) === null);
         if (isAutoStandard) {
           sodAutoStandardExcluded += 1;
         } else {
           sodAuditChecked += 1;
-          const reqActor = normActor(submitEv.requester_id ?? submitEv.resource);
+          const reqActor = submitEv ? normActor(submitEv.requester_id ?? submitEv.resource) : null;
+          const distinctApprovers = new Set();
           for (const approveEv of approveEvents) {
             const appActor = normActor(approveEv.approver_id ?? approveEv.resource);
+            const secActor = normActor(approveEv.secondary_approver_id);
+            if (appActor) distinctApprovers.add(appActor);
+            if (secActor) distinctApprovers.add(secActor);
+
             if (reqActor && appActor && reqActor === appActor) {
               sodAuditViolations.push({
                 case_id: c.case_id,
                 requester_actor: reqActor,
                 approver_actor: appActor,
                 reason: 'requester_equals_approver',
+              });
+            }
+            if (reqActor && secActor && reqActor === secActor) {
+              sodAuditViolations.push({
+                case_id: c.case_id,
+                requester_actor: reqActor,
+                approver_actor: secActor,
+                reason: 'requester_equals_secondary_approver',
+              });
+            }
+            if (appActor && secActor && appActor === secActor) {
+              sodAuditViolations.push({
+                case_id: c.case_id,
+                approver_actor: appActor,
+                secondary_approver_actor: secActor,
+                reason: 'duplicate_secondary_approver',
               });
             }
             for (const deployEv of deployEvents) {
@@ -796,17 +980,34 @@ export function mineEventLog(events, options = {}) {
                   reason: 'approver_equals_deployer',
                 });
               }
+              if (secActor && depActor && depActor === secActor) {
+                sodAuditViolations.push({
+                  case_id: c.case_id,
+                  approver_actor: secActor,
+                  deployer_actor: depActor,
+                  reason: 'approver_equals_deployer',
+                });
+              }
             }
           }
-          for (const deployEv of deployEvents) {
-            const depActor = normActor(deployEv.resource);
-            if (reqActor && depActor && reqActor === depActor) {
-              sodAuditViolations.push({
-                case_id: c.case_id,
-                requester_actor: reqActor,
-                deployer_actor: depActor,
-                reason: 'requester_equals_deployer',
-              });
+          if (riskEv?.dmn_rule === 'DMN-01 R1' && distinctApprovers.size < 2) {
+            sodAuditViolations.push({
+              case_id: c.case_id,
+              approvers: [...distinctApprovers],
+              reason: 'missing_dual_approval_for_dmn01_r1',
+            });
+          }
+          if (reqActor) {
+            for (const deployEv of deployEvents) {
+              const depActor = normActor(deployEv.resource);
+              if (depActor && reqActor === depActor) {
+                sodAuditViolations.push({
+                  case_id: c.case_id,
+                  requester_actor: reqActor,
+                  deployer_actor: depActor,
+                  reason: 'requester_equals_deployer',
+                });
+              }
             }
           }
         }
@@ -1122,6 +1323,8 @@ function parseCliArgs(argv) {
     incBpmnFile: null,
     manifestFile: null,
     expectedSha256: null,
+    pubkeyFile: null,
+    reconcileIdsFile: null,
     allowUnverified: false,
     processId: null,
     minCases: 5,
@@ -1140,6 +1343,10 @@ function parseCliArgs(argv) {
       args.manifestFile = argv[++i];
     } else if (token === '--expected-sha256' && argv[i + 1]) {
       args.expectedSha256 = argv[++i];
+    } else if (token === '--pubkey' && argv[i + 1]) {
+      args.pubkeyFile = argv[++i];
+    } else if (token === '--reconcile-ids' && argv[i + 1]) {
+      args.reconcileIdsFile = argv[++i];
     } else if (token === '--allow-unverified') {
       args.allowUnverified = true;
     } else if (token === '--process-id' && argv[i + 1]) {
@@ -1161,13 +1368,28 @@ function parseCliArgs(argv) {
   return args;
 }
 
+function readSafeCliFile(filePath, label, maxBytes) {
+  const resolved = path.resolve(filePath);
+  const st = fs.lstatSync(resolved);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Unsafe or symlinked path rejected for ${label}: ${resolved}`);
+  }
+  if (fs.realpathSync(resolved) !== resolved) {
+    throw new Error(`Symlinked ancestor directory rejected for ${label}: ${resolved}`);
+  }
+  if (st.size > maxBytes) {
+    throw new Error(`${label} exceeds ${maxBytes} byte cap: ${resolved}`);
+  }
+  return fs.readFileSync(resolved, 'utf8');
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   try {
     const cli = parseCliArgs(process.argv.slice(2));
     if (cli.help) {
       console.log(
-        'Usage: node automation/event-log-miner.mjs --in <file.json> [--manifest <manifest.json>] [--expected-sha256 <hex64>] [--bpmn <CHG-01.bpmn>] [--inc-bpmn <INC-01.bpmn>] [--process-id CHG-01|INC-01] [--min-cases 5] [--json]',
+        'Usage: node automation/event-log-miner.mjs --in <file.json> [--manifest <manifest.json>] [--pubkey <ed25519.pem>] [--reconcile-ids <ledger.json>] [--expected-sha256 <hex64>] [--bpmn <CHG-01.bpmn>] [--inc-bpmn <INC-01.bpmn>] [--process-id CHG-01|INC-01] [--min-cases 5] [--json]',
       );
       process.exit(0);
     }
@@ -1209,6 +1431,16 @@ if (isMain) {
       }
       expectedSha = parsedManifest.sha256;
     }
+    if (cli.pubkeyFile) {
+      if (!parsedManifest) {
+        throw new Error('IPE-01 fail-closed: --pubkey requires --manifest');
+      }
+      const pubPem = readSafeCliFile(cli.pubkeyFile, 'Ed25519 public key', 65_536);
+      const sigRes = verifyManifestSignature(parsedManifest, pubPem);
+      if (!sigRes.valid) {
+        throw new Error(`IPE-01 Ed25519 signature verification failed (${sigRes.reason})`);
+      }
+    }
     if ((expectedSha === null || expectedSha === undefined) && !cli.allowUnverified) {
       throw new Error('IPE-01 fail-closed: --manifest or --expected-sha256 is required (pass --allow-unverified only for ad-hoc local runs)');
     }
@@ -1237,6 +1469,17 @@ if (isMain) {
       }
     }
     const events = parsed.events;
+    if (cli.reconcileIdsFile) {
+      const ledgerRaw = readSafeCliFile(cli.reconcileIdsFile, 'reconciliation ledger', MAX_LOG_BYTES);
+      const ledgerParsed = JSON.parse(ledgerRaw);
+      const expectedIds = Array.isArray(ledgerParsed) ? ledgerParsed : ledgerParsed?.case_ids;
+      const rec = reconcileEventLogCaseIds(events, expectedIds);
+      if (!rec.valid) {
+        throw new Error(
+          `IPE-01 population reconciliation failed (delta=${rec.delta}, missing=${rec.missing_from_log.length}, extra=${rec.extra_in_log.length})`,
+        );
+      }
+    }
     const report = mineEventLog(events, {
       processId: cli.processId,
       minCases: cli.minCases,

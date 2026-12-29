@@ -185,7 +185,7 @@
     </bpmn:exclusiveGateway>
 
     <bpmn:userTask id="Task_PublishPIR_02" name="Publish blameless PIR &amp; update RCM controls">
-      <bpmn:documentation>Documents blameless Post-Incident Review and updates Risk &amp; Control Matrix controls (RCM-05).</bpmn:documentation>
+      <bpmn:documentation>Documents blameless Post-Incident Review, records post-hoc Emergency Change Review approval for break-glass containment/remediation (RCM-02 detective SoD), and updates Risk &amp; Control Matrix controls (RCM-05).</bpmn:documentation>
       <bpmn:incoming>SF_I09</bpmn:incoming>
       <bpmn:outgoing>SF_I10</bpmn:outgoing>
     </bpmn:userTask>

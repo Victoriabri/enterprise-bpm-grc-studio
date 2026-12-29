@@ -402,11 +402,9 @@ function evalSingleFeelAtom(testExpr, value, depth = 0) {
   const t = testExpr.trim();
   if (t === '-' || t === '') return true;
 
-  // Negation: not(...) — non-greedy balanced parenthesis check
-  const notInner = extractTopLevelNot(t);
-  if (notInner !== null) {
-    const inner = evalFeelUnaryTest(notInner, value, depth + 1);
-    return inner === null ? null : !inner;
+  // Per OMG DMN 1.5 §10.3.1.2 rule 15, not(...) is only permitted at top-level unary tests
+  if (extractTopLevelNot(t) !== null) {
+    throw new Error(`Invalid FEEL unary test: nested or list-item not(...) is forbidden per DMN 1.5 §10.3.1.2 ('${t}')`);
   }
 
   // Numeric interval: [a..b], (a..b), ]a..b[, [a..b), (a..b], ]a..b], [a..b[
@@ -482,8 +480,24 @@ export function evalFeelUnaryTest(expr, value, depth = 0) {
     if (innerTrimmed === '' || innerTrimmed === '-') {
       throw new Error(`Invalid FEEL not() expression: '${trimmed}' requires a non-empty unary test`);
     }
-    const inner = evalFeelUnaryTest(innerTrimmed, value, depth + 1);
-    return inner === null ? null : !inner;
+    if (extractTopLevelNot(innerTrimmed) !== null) {
+      throw new Error(`Invalid FEEL not() expression: nested not(...) is forbidden per DMN 1.5 §10.3.1.2 ('${trimmed}')`);
+    }
+    const innerParts = splitFeelList(innerTrimmed);
+    if (innerParts.length === 0) {
+      throw new Error(`Invalid FEEL not() expression: '${trimmed}' requires a non-empty unary test`);
+    }
+    let sawNull = false;
+    for (const part of innerParts) {
+      const p = part.trim();
+      if (p === '' || p === '-') {
+        throw new Error(`Invalid FEEL not() expression: '${trimmed}' cannot contain '-'`);
+      }
+      const res = evalSingleFeelAtom(p, value, depth + 1);
+      if (res === true) return false;
+      if (res === null) sawNull = true;
+    }
+    return sawNull ? null : true;
   }
 
   const parts = splitFeelList(trimmed);
