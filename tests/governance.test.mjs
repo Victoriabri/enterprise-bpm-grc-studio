@@ -2271,11 +2271,12 @@ test('Round 4 Audit Remediation Regressions (AUD-01..AUD-11 / CE-1..CE-6): XML C
     const signedManPath = path.join(tmpDir, 'signed.manifest.json');
     const ledgerPath = path.join(tmpDir, 'ledger.json');
     const badLedgerPath = path.join(tmpDir, 'bad-ledger.json');
-    const validLedger = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.ledger.json'), 'utf8'));
+    const validLedgerRaw = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.ledger.json'), 'utf8');
+    const validLedger = JSON.parse(validLedgerRaw);
     const badLedger = { ...validLedger, case_ids: validLedger.case_ids.slice(1), cases_count: validLedger.cases_count - 1 };
     fs.writeFileSync(pubPath, pubPem, 'utf8');
     fs.writeFileSync(signedManPath, JSON.stringify(signedManifest, null, 2), 'utf8');
-    fs.writeFileSync(ledgerPath, JSON.stringify(validLedger), 'utf8');
+    fs.writeFileSync(ledgerPath, validLedgerRaw, 'utf8');
     fs.writeFileSync(badLedgerPath, JSON.stringify(badLedger), 'utf8');
 
     const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
@@ -3456,4 +3457,102 @@ test('Audit-R4 WP-2 (AUD-01, AUD-02, AUD-03, AUD-09): extensionElements pruning,
   });
   assert.equal(parRes.conformant, false);
   assert.ok(parRes.violations.some((v) => v.includes('causal_overlap:A1->A2')));
+});
+
+test('Audit-R4 Polish: ledger_sha256, --trusted-keys keyring, parseStrictIsoUtc in-memory, boundary temporal window & un-IDd messageFlow deadlock', () => {
+  // 1. Committed manifest includes ledger_sha256 and ledger includes period_start/period_end/source_system
+  const man = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), 'utf8'));
+  const led = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.ledger.json'), 'utf8'));
+  assert.match(man.ledger_sha256, /^[0-9a-f]{64}$/);
+  assert.ok(led.period_start && led.period_end && led.source_system);
+
+  // 2. --trusted-keys keyring pins key_id -> SPKI SHA-256 fingerprint fail-closed
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-keyring-'));
+  try {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const spkiFp = crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+    const signedMan = { ...man, signature_algorithm: 'ed25519', key_id: 'sox-hsm-k1' };
+    signedMan.signature = crypto.sign(null, Buffer.from(canonicalizeManifestPayload(signedMan), 'utf8'), privateKey).toString('base64');
+    const pubPath = path.join(tmpDir, 'pub.pem');
+    const manPath = path.join(tmpDir, 'signed.manifest.json');
+    const okKeyringPath = path.join(tmpDir, 'keyring-ok.json');
+    const badKeyringPath = path.join(tmpDir, 'keyring-bad.json');
+    fs.writeFileSync(pubPath, pubPem);
+    fs.writeFileSync(manPath, JSON.stringify(signedMan, null, 2));
+    fs.writeFileSync(okKeyringPath, JSON.stringify({ 'sox-hsm-k1': spkiFp }));
+    fs.writeFileSync(badKeyringPath, JSON.stringify({ 'sox-hsm-k1': '0'.repeat(64) }));
+    const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
+    const logPath = path.join(REPO_ROOT, 'automation', 'sample-event-log.json');
+    const ledgerPath = path.join(REPO_ROOT, 'automation', 'sample-event-log.ledger.json');
+    const okOut = JSON.parse(
+      execFileSync(process.execPath, [
+        minerScript, '--in', logPath, '--manifest', manPath, '--pubkey', pubPath, '--trusted-keys', okKeyringPath,
+        '--reconcile-ids', ledgerPath, '--max-non-conformant', '17', '--max-sod-violations', '17', '--json',
+      ], { encoding: 'utf8' }),
+    );
+    assert.equal(okOut.ipe_provenance.pubkey_pinned, true);
+    assert.throws(
+      () => execFileSync(process.execPath, [
+        minerScript, '--in', logPath, '--manifest', manPath, '--pubkey', pubPath, '--trusted-keys', badKeyringPath,
+        '--reconcile-ids', ledgerPath, '--max-non-conformant', '17', '--max-sod-violations', '17', '--json',
+      ], { stdio: 'pipe' }),
+      (err) => err.status === 2 && /trusted-keys/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. In-memory mineEventLog rejects impossible calendar rollover dates (2026-02-31)
+  assert.throws(
+    () => mineEventLog([
+      { case_id: 'CHG-2026-9901', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-02-31T10:00:00.000Z', complete_ts: '2026-02-31T10:05:00.000Z', resource: 'eng.alice' },
+    ], { minCases: 1 }),
+    /Unparseable dual timestamp/i,
+  );
+
+  // 4. Non-interrupting boundary SLA_UPDATE_SENT fired AFTER REMEDIATED completed is flagged
+  const incBpmn = fs.readFileSync(path.join(REPO_ROOT, 'models', 'bpmn', 'INC-01-incident-triage-escalation.bpmn'), 'utf8');
+  const incGraph = extractBpmnTransitionGraph(incBpmn, INC01_MILESTONE_NODE_MAP);
+  const lateBoundary = checkTraceConformanceAgainstBpmn(
+    ['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'REMEDIATED', 'SLA_UPDATE_SENT', 'PIR_PUBLISHED', 'CLOSED'],
+    incGraph,
+    {
+      processId: 'INC-01',
+      events: [
+        { activity: 'ALERT_RECEIVED', _startMs: 0, _completeMs: 10 },
+        { activity: 'SEVERITY_CLASSIFIED', _startMs: 20, _completeMs: 30 },
+        { activity: 'REMEDIATED', _startMs: 40, _completeMs: 100 },
+        { activity: 'SLA_UPDATE_SENT', _startMs: 200, _completeMs: 210 }, // AFTER REMEDIATED finished at 100!
+        { activity: 'PIR_PUBLISHED', _startMs: 220, _completeMs: 250 },
+        { activity: 'CLOSED', _startMs: 260, _completeMs: 270 },
+      ],
+    },
+  );
+  assert.equal(lateBoundary.conformant, false);
+  assert.ok(lateBoundary.violations.some((v) => v.includes('boundary_after_activity_complete:REMEDIATED->SLA_UPDATE_SENT')));
+
+  // 5. <bpmn:messageFlow> without optional @id still caught by BPMN_COLLAB_INTERPOOL_DEADLOCK
+  const noIdMfDeadlock = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/mf" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:tns="https://example.org/mf" id="D_MF" targetNamespace="https://example.org/mf">
+  <bpmn:collaboration id="Col_MF">
+    <bpmn:participant id="Pool_A" name="A" processRef="tns:Proc_A"/>
+    <bpmn:participant id="Pool_B" name="B" processRef="tns:Proc_B"/>
+    <bpmn:messageFlow sourceRef="tns:Send_A" targetRef="tns:Catch_B"/>
+    <bpmn:messageFlow sourceRef="tns:Send_B" targetRef="tns:Catch_A"/>
+  </bpmn:collaboration>
+  <bpmn:process id="Proc_A" isExecutable="false">
+    <bpmn:startEvent id="SA"/><bpmn:intermediateCatchEvent id="Catch_A"><bpmn:messageEventDefinition id="M1"/></bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="Send_A"/><bpmn:endEvent id="EA"/>
+    <bpmn:sequenceFlow id="a1" sourceRef="SA" targetRef="Catch_A"/><bpmn:sequenceFlow id="a2" sourceRef="Catch_A" targetRef="Send_A"/><bpmn:sequenceFlow id="a3" sourceRef="Send_A" targetRef="EA"/>
+  </bpmn:process>
+  <bpmn:process id="Proc_B" isExecutable="false">
+    <bpmn:startEvent id="SB"/><bpmn:intermediateCatchEvent id="Catch_B"><bpmn:messageEventDefinition id="M2"/></bpmn:intermediateCatchEvent>
+    <bpmn:sendTask id="Send_B"/><bpmn:endEvent id="EB"/>
+    <bpmn:sequenceFlow id="b1" sourceRef="SB" targetRef="Catch_B"/><bpmn:sequenceFlow id="b2" sourceRef="Catch_B" targetRef="Send_B"/><bpmn:sequenceFlow id="b3" sourceRef="Send_B" targetRef="EB"/>
+  </bpmn:process>
+</bpmn:definitions>`;
+  assert.ok(validateBpmnXml(noIdMfDeadlock, 'noid-mf.bpmn').some((e) => e.code === 'BPMN_COLLAB_INTERPOOL_DEADLOCK'));
 });

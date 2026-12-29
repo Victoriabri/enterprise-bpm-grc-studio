@@ -268,6 +268,9 @@ export function buildEventLogLedger(dataset) {
     origin: 'SYNTHETIC / ILLUSTRATIVE (IPE-01 offline CI reconciliation fixture)',
     dataset_version: dataset.dataset_version ?? null,
     seed: dataset.seed ?? null,
+    period_start: dataset.period_start ?? null,
+    period_end: dataset.period_end ?? null,
+    source_system: dataset.source_system ?? null,
     cases_count: caseIds.length,
     events_count: dataset.events.length,
     hash_algorithm: 'sha256',
@@ -1069,6 +1072,16 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
         pushViolation(`illegal_transition:${mainPrev}->${to}`);
         missingTokens += 1;
         remainingTokens += 1;
+      } else if (
+        curEv &&
+        prevMainEvent &&
+        Number.isFinite(curEv._startMs) &&
+        Number.isFinite(prevMainEvent._completeMs) &&
+        curEv._startMs > prevMainEvent._completeMs
+      ) {
+        pushViolation(`boundary_after_activity_complete:${mainPrev}->${to}`);
+        missingTokens += 1;
+        remainingTokens += 1;
       }
       continue;
     }
@@ -1283,8 +1296,8 @@ function parseEventTimestamps(ev) {
     if (typeof ev.start_ts !== 'string' || typeof ev.complete_ts !== 'string') {
       throw new Error(`Invalid dual timestamp: both start_ts and complete_ts strings are required (case=${ev.case_id}, activity=${ev.activity})`);
     }
-    const startMs = Date.parse(ev.start_ts);
-    const completeMs = Date.parse(ev.complete_ts);
+    const startMs = parseStrictIsoUtc(ev.start_ts);
+    const completeMs = parseStrictIsoUtc(ev.complete_ts);
     if (!Number.isFinite(startMs) || !Number.isFinite(completeMs)) {
       throw new Error(`Unparseable dual timestamp (case=${ev.case_id}, activity=${ev.activity})`);
     }
@@ -1295,7 +1308,7 @@ function parseEventTimestamps(ev) {
   }
 
   if (typeof ev.timestamp === 'string') {
-    const tsMs = Date.parse(ev.timestamp);
+    const tsMs = parseStrictIsoUtc(ev.timestamp);
     if (!Number.isFinite(tsMs)) {
       throw new Error(`Unparseable legacy timestamp (case=${ev.case_id}, activity=${ev.activity})`);
     }
@@ -2502,6 +2515,8 @@ function parseCliArgs(argv) {
       args.pubkeyFile = argv[++i];
     } else if (token === '--trusted-pubkey-sha256' && argv[i + 1]) {
       args.trustedPubkeySha256 = argv[++i];
+    } else if (token === '--trusted-keys' && argv[i + 1]) {
+      args.trustedKeysFile = argv[++i];
     } else if (token === '--reconcile-ids' && argv[i + 1]) {
       args.reconcileIdsFile = argv[++i];
     } else if (token === '--allow-unverified') {
@@ -2710,6 +2725,27 @@ if (isMain) {
         }
         pubkeyPinned = true;
       }
+      if (cli.trustedKeysFile) {
+        const keyringRaw = readSafeCliFile(cli.trustedKeysFile, 'trusted keyring', 65_536);
+        const keyring = JSON.parse(keyringRaw);
+        if (!keyring || typeof keyring !== 'object' || Array.isArray(keyring)) {
+          throw new Error('IPE-01 fail-closed: --trusted-keys must be a JSON object mapping key_id -> spki_sha256');
+        }
+        const kid = parsedManifest.key_id;
+        if (!kid || !Object.prototype.hasOwnProperty.call(keyring, kid)) {
+          throw new Error(`IPE-01 fail-closed: manifest key_id '${kid ?? ''}' not found in --trusted-keys keyring`);
+        }
+        const expectedFp = keyring[kid];
+        if (typeof expectedFp !== 'string' || !HEX64_RE.test(expectedFp)) {
+          throw new Error(`IPE-01 fail-closed: invalid SPKI SHA-256 fingerprint for key_id '${kid}' in --trusted-keys`);
+        }
+        const aBuf = Buffer.from(expectedFp.toLowerCase(), 'hex');
+        const bBuf = Buffer.from(pubkeySpkiSha256, 'hex');
+        if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+          throw new Error(`IPE-01 fail-closed: --pubkey SPKI SHA-256 fingerprint does not match --trusted-keys['${kid}']`);
+        }
+        pubkeyPinned = true;
+      }
       const sigRes = verifyManifestSignature(parsedManifest, pubPem);
       if (!sigRes.valid) {
         throw new Error(`IPE-01 Ed25519 signature verification failed (${sigRes.reason})`);
@@ -2774,7 +2810,7 @@ if (isMain) {
         const aBuf = Buffer.from(parsedManifest.ledger_sha256.toLowerCase(), 'hex');
         const bBuf = Buffer.from(actualLedgerSha, 'hex');
         if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
-          throw new Error('IPE-01 manifest fail-closed: reconciliation ledger SHA-256 does not match manifest ledger_sha256');
+          throw new Error('IPE-01 population reconciliation failed: ledger SHA-256 does not match manifest ledger_sha256');
         }
       }
       const ledgerParsed = JSON.parse(ledgerRaw);
@@ -2801,6 +2837,11 @@ if (isMain) {
       }
       if (ledgerParsed.seed !== parsed.seed) {
         throw new Error(`IPE-01 population reconciliation failed: ledger seed (${ledgerParsed.seed}) != dataset (${parsed.seed})`);
+      }
+      for (const lField of ['period_start', 'period_end', 'source_system']) {
+        if (ledgerParsed[lField] !== undefined && ledgerParsed[lField] !== null && ledgerParsed[lField] !== parsed[lField]) {
+          throw new Error(`IPE-01 population reconciliation failed: ledger ${lField} (${ledgerParsed[lField]}) != dataset (${parsed[lField]})`);
+        }
       }
       if (ledgerParsed.cases_count !== undefined && ledgerParsed.cases_count !== ledgerParsed.case_ids.length) {
         throw new Error(

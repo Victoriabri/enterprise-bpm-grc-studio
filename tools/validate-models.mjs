@@ -2756,8 +2756,9 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         }
       }
     }
-    if (id && srcPool && tgtPool && srcPool !== tgtPool) {
-      parsedMessageFlows.push({ id, sourceRef, targetRef, srcPool, tgtPool });
+    if (srcPool && tgtPool && srcPool !== tgtPool) {
+      const mfKey = id || `__mf_${parsedMessageFlows.length}`;
+      parsedMessageFlows.push({ id: mfKey, sourceRef, targetRef, srcPool, tgtPool });
     }
   }
 
