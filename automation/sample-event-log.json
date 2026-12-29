@@ -319,16 +319,26 @@
       "complete_ts": "2026-10-03T02:39:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "cab-reviewer-01"
+    },
+    {
+      "case_id": "CHG-2026-0006",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-03T02:44:00.000Z",
+      "complete_ts": "2026-10-03T02:54:00.000Z",
+      "resource": "service-owner-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "cab-reviewer-01",
-      "secondary_approver_id": "service-owner-01"
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0006",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-03T03:03:00.000Z",
-      "complete_ts": "2026-10-03T03:19:00.000Z",
+      "start_ts": "2026-10-03T03:18:00.000Z",
+      "complete_ts": "2026-10-03T03:34:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -337,8 +347,8 @@
       "case_id": "CHG-2026-0006",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-03T03:25:00.000Z",
-      "complete_ts": "2026-10-03T03:30:00.000Z",
+      "start_ts": "2026-10-03T03:40:00.000Z",
+      "complete_ts": "2026-10-03T03:45:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -1049,16 +1059,26 @@
       "complete_ts": "2026-10-04T03:44:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "service-owner-01"
+    },
+    {
+      "case_id": "CHG-2026-0020",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-04T03:49:00.000Z",
+      "complete_ts": "2026-10-04T03:59:00.000Z",
+      "resource": "cab-reviewer-02",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "service-owner-01",
-      "secondary_approver_id": "cab-reviewer-02"
+      "approver_id": "cab-reviewer-02"
     },
     {
       "case_id": "CHG-2026-0020",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-04T04:01:00.000Z",
-      "complete_ts": "2026-10-04T04:18:00.000Z",
+      "start_ts": "2026-10-04T04:16:00.000Z",
+      "complete_ts": "2026-10-04T04:33:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -1067,8 +1087,8 @@
       "case_id": "CHG-2026-0020",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-04T04:26:00.000Z",
-      "complete_ts": "2026-10-04T04:30:00.000Z",
+      "start_ts": "2026-10-04T04:41:00.000Z",
+      "complete_ts": "2026-10-04T04:45:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -2218,16 +2238,26 @@
       "complete_ts": "2026-10-06T20:36:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "cab-reviewer-01"
+    },
+    {
+      "case_id": "CHG-2026-0041",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-06T20:41:00.000Z",
+      "complete_ts": "2026-10-06T20:51:00.000Z",
+      "resource": "service-owner-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "cab-reviewer-01",
-      "secondary_approver_id": "service-owner-01"
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0041",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-06T21:04:00.000Z",
-      "complete_ts": "2026-10-06T21:24:00.000Z",
+      "start_ts": "2026-10-06T21:19:00.000Z",
+      "complete_ts": "2026-10-06T21:39:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -2236,8 +2266,8 @@
       "case_id": "CHG-2026-0041",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-06T21:31:00.000Z",
-      "complete_ts": "2026-10-06T21:33:00.000Z",
+      "start_ts": "2026-10-06T21:46:00.000Z",
+      "complete_ts": "2026-10-06T21:48:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -2855,16 +2885,26 @@
       "complete_ts": "2026-10-08T17:37:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "cab-reviewer-01"
+    },
+    {
+      "case_id": "CHG-2026-0054",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-08T17:42:00.000Z",
+      "complete_ts": "2026-10-08T17:52:00.000Z",
+      "resource": "service-owner-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "cab-reviewer-01",
-      "secondary_approver_id": "service-owner-01"
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0054",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-08T18:14:00.000Z",
-      "complete_ts": "2026-10-08T18:25:00.000Z",
+      "start_ts": "2026-10-08T18:29:00.000Z",
+      "complete_ts": "2026-10-08T18:40:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -2873,8 +2913,8 @@
       "case_id": "CHG-2026-0054",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-08T18:28:00.000Z",
-      "complete_ts": "2026-10-08T18:31:00.000Z",
+      "start_ts": "2026-10-08T18:43:00.000Z",
+      "complete_ts": "2026-10-08T18:46:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -3307,16 +3347,26 @@
       "complete_ts": "2026-10-11T03:04:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "service-owner-01"
+    },
+    {
+      "case_id": "CHG-2026-0063",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-11T03:09:00.000Z",
+      "complete_ts": "2026-10-11T03:19:00.000Z",
+      "resource": "cab-reviewer-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "service-owner-01",
-      "secondary_approver_id": "cab-reviewer-01"
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0063",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-11T03:42:00.000Z",
-      "complete_ts": "2026-10-11T03:58:00.000Z",
+      "start_ts": "2026-10-11T03:57:00.000Z",
+      "complete_ts": "2026-10-11T04:13:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -3325,8 +3375,8 @@
       "case_id": "CHG-2026-0063",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-11T04:06:00.000Z",
-      "complete_ts": "2026-10-11T04:08:00.000Z",
+      "start_ts": "2026-10-11T04:21:00.000Z",
+      "complete_ts": "2026-10-11T04:23:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -4371,16 +4421,26 @@
       "complete_ts": "2026-10-12T14:52:00.000Z",
       "resource": "service-owner-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "service-owner-01"
+    },
+    {
+      "case_id": "CHG-2026-0083",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-12T14:57:00.000Z",
+      "complete_ts": "2026-10-12T15:07:00.000Z",
+      "resource": "cab-reviewer-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "service-owner-01",
-      "secondary_approver_id": "cab-reviewer-01"
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0083",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-12T15:09:00.000Z",
-      "complete_ts": "2026-10-12T15:25:00.000Z",
+      "start_ts": "2026-10-12T15:24:00.000Z",
+      "complete_ts": "2026-10-12T15:40:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -4389,8 +4449,8 @@
       "case_id": "CHG-2026-0083",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-12T15:33:00.000Z",
-      "complete_ts": "2026-10-12T15:37:00.000Z",
+      "start_ts": "2026-10-12T15:48:00.000Z",
+      "complete_ts": "2026-10-12T15:52:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -6782,16 +6842,26 @@
       "complete_ts": "2026-10-18T13:26:00.000Z",
       "resource": "cab-reviewer-02",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "cab-reviewer-02"
+    },
+    {
+      "case_id": "CHG-2026-0127",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-18T13:31:00.000Z",
+      "complete_ts": "2026-10-18T13:41:00.000Z",
+      "resource": "cab-reviewer-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "cab-reviewer-02",
-      "secondary_approver_id": "cab-reviewer-01"
+      "approver_id": "cab-reviewer-01"
     },
     {
       "case_id": "CHG-2026-0127",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-18T14:01:00.000Z",
-      "complete_ts": "2026-10-18T14:23:00.000Z",
+      "start_ts": "2026-10-18T14:16:00.000Z",
+      "complete_ts": "2026-10-18T14:38:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -6800,8 +6870,8 @@
       "case_id": "CHG-2026-0127",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-18T14:31:00.000Z",
-      "complete_ts": "2026-10-18T14:35:00.000Z",
+      "start_ts": "2026-10-18T14:46:00.000Z",
+      "complete_ts": "2026-10-18T14:50:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"
@@ -10945,16 +11015,26 @@
       "complete_ts": "2026-10-30T00:02:00.000Z",
       "resource": "cab-reviewer-01",
       "dmn_rule": null,
+      "outcome": "PRIMARY_APPROVED",
+      "approver_id": "cab-reviewer-01"
+    },
+    {
+      "case_id": "CHG-2026-0204",
+      "process_id": "CHG-01",
+      "activity": "APPROVAL_GRANTED",
+      "start_ts": "2026-10-30T00:07:00.000Z",
+      "complete_ts": "2026-10-30T00:17:00.000Z",
+      "resource": "service-owner-01",
+      "dmn_rule": null,
       "outcome": "APPROVED",
-      "approver_id": "cab-reviewer-01",
-      "secondary_approver_id": "service-owner-01"
+      "approver_id": "service-owner-01"
     },
     {
       "case_id": "CHG-2026-0204",
       "process_id": "CHG-01",
       "activity": "CHANGE_DEPLOYED",
-      "start_ts": "2026-10-30T00:19:00.000Z",
-      "complete_ts": "2026-10-30T00:32:00.000Z",
+      "start_ts": "2026-10-30T00:34:00.000Z",
+      "complete_ts": "2026-10-30T00:47:00.000Z",
       "resource": "release-pipeline",
       "dmn_rule": null,
       "outcome": "ok"
@@ -10963,8 +11043,8 @@
       "case_id": "CHG-2026-0204",
       "process_id": "CHG-01",
       "activity": "CLOSED",
-      "start_ts": "2026-10-30T00:39:00.000Z",
-      "complete_ts": "2026-10-30T00:43:00.000Z",
+      "start_ts": "2026-10-30T00:54:00.000Z",
+      "complete_ts": "2026-10-30T00:58:00.000Z",
       "resource": "auto-gate",
       "dmn_rule": null,
       "outcome": "success"

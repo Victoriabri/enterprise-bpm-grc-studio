@@ -1,6 +1,6 @@
 # Business Redesign Case Study: As-Is → To-Be Change & Incident Governance
 
-> **Scope:** End-to-end Lean BPM redesign case study for synthetic enterprise Change & Incident Governance (`CHG-01` + `INC-01`), demonstrating **SIPOC**, **Value-Added (`VA` / `BVA` / `NVA`)** time-motion analysis, and **Devil's Quadrangle** trade-off evaluation — 100% original synthetic benchmark with zero PII or proprietary customer data. *(See [Trademarks & Originality Notice](../README.md#trademarks--originality-notice) for strictly nominative trademark attribution.)*
+> **Scope:** End-to-end Lean BPM redesign case study for synthetic enterprise Change & Incident Governance (`CHG-01` + `INC-01`), demonstrating **SIPOC**, **Value-Added (`VA` / `BVA` / `NVA`)** time-motion analysis, and **Devil's Quadrangle** trade-off evaluation — 100% original synthetic benchmark with zero PII or proprietary customer data. *(Nominative Trademarks: `OMG®`, `BPMN™`, `DMN™`, `COSO®`, `COBIT®`, `ISO®`, `Jira®`, `GitHub®`, and `n8n®` belong to their respective owners and are cited strictly nominatively without endorsement; see [Trademarks & Originality Notice](../README.md#trademarks--originality-notice).)*
 
 ---
 
@@ -31,7 +31,7 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 - **`BVA` (Business Value-Adding):** Required by security, compliance, or SOX ITGC governance (`RCM-01..06`, HMAC, SoD, PIR) even though the end customer does not pay for it directly.
 - **`NVA` (Non-Value-Adding / *Muda*):** Waiting queues, manual re-keying, clarification rework, redundant approvals, or manual audit chasing.
 
-*SYNTHETIC / ILLUSTRATIVE baseline vs. deterministic PRNG `To-Be` simulation (`automation/sample-event-log.json`, `seed=20260301`, `320` synthetic cases: `220 CHG-01` + `100 INC-01`, verified with `IPE-01` SHA-256 manifest via `npm run mine` / `node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):*
+*SYNTHETIC / ILLUSTRATIVE baseline vs. deterministic PRNG `To-Be` simulation (`automation/sample-event-log.json`, `seed=20260301`, `320` synthetic cases: `220 CHG-01` + `100 INC-01`, verified with `IPE-01` SHA-256 manifest + ledger via `npm run mine:synthetic-fixture`):*
 
 | # | Process Step | Class | As-Is Service Time | As-Is Waiting Time | Lean Action (To-Be Redesign) | To-Be Simulated Avg (PRNG · Service / Wait) | Canonical Anchor |
 | :-: | :--- | :---: | :---: | :---: | :--- | :---: | :--- |
@@ -46,9 +46,9 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 
 > **Arithmetic Scope Note (Row 7):** The `As-Is` baseline sum (`145.0 min` service / `3,150.0 min` waiting) sums unconditional steps 1–6 and 8, **excluding** conditional Row 7 (`45 min` / `90 min` if fail), whereas the `To-Be` averages below include all `23` rollback/failure cases across the `n=220` `CHG-01` synthetic population.
 
-### Quantitative Summary — Synthetic PRNG `event-log-miner.mjs` Calibration (`320` Synthetic Cases, `1,527` Events, `11` Variants)
+### Quantitative Summary — Synthetic PRNG `event-log-miner.mjs` Calibration (`320` Synthetic Cases, `1,535` Events, `12` Variants)
 
-All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production operational evidence) and reproduced **verbatim** from `npm run mine` (`node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):
+All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production operational evidence) and reproduced **verbatim** from `npm run mine:synthetic-fixture` (`node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --reconcile-ids automation/sample-event-log.ledger.json --allow-unsigned-manifest --max-non-conformant 17 --max-sod-violations 17 --json`):
 
 | Metric | As-Is Baseline (`CHG-01`) | To-Be Simulated (PRNG · `CHG-01`, `n=220`) | Delta (`CHG-01`) | To-Be Simulated (PRNG · `INC-01`, `n=100`) | To-Be Overall (`n=320`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -58,7 +58,7 @@ All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production opera
 | **Aggregate Flow Efficiency (`Avg Service / Avg Lead`)** | `4.40%` (`145 / 3,295`) | **`8.65%`** (`32.29 / 373.31`) | **`1.97×` improvement** | **`40.47%`** (`41.90 / 103.54`) | **`12.21%`** (`35.29 / 289.01`) |
 | **Strict Lean `VA`-Only PCE (`VA / Avg Lead`)** | `0.46%` (`15 / 3,295`) | **`3.64%`** (`13.60 / 373.31`) *(deploy `VA`)* | **`7.91×` improvement** | `N/A` *(containment/fix mix)* | — |
 | **SLA Breaches** | Unmeasured | **`29 / 220` (`13.18%`)** *(> 24h CAB SLA)* | Detectable via `IPE-01` | **`30 / 100` (`30.0%`)** *(`DMN-02`: `15m`/`2h`/`1BD`)* | **`59 / 320` (`18.44%`)** |
-| **BPMN Milestone-Graph Replay Fitness** | Unmeasured | **`94.09%`** (`207 / 220`, `avg_fitness: 0.9867`) | `13` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9880`) | **`94.69%`** (`303 / 320`, `avg_fitness: 0.9871`) |
+| **BPMN Milestone-Graph Replay Fitness** | Unmeasured | **`94.09%`** (`207 / 220`, `avg_fitness: 0.9663`) | `13` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9800`) | **`94.69%`** (`303 / 320`, `avg_fitness: 0.9706`) |
 | **First-Pass Yield / `CHG↔INC` Correlation** | Unmeasured | **`66.36%` FPY** (`146 / 220`); **`23` rollbacks (`10.45%`)** | `100%` linked (`0` orphans) | `4` missing-`PIR` violations caught (`RCM-05`) | `time_to_incident`: `3–12 min` from `CHANGE_DEPLOYED` |
 
 > **Synthetic Benchmark Reading:** Even after automating intake and `DMN-01 R8` standard changes (`93` cases), the `CHG-01` `p95` waiting time (`1,670 min` / `27.83 h`) and `29` CAB SLA breaches (`13.18%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 271.80 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `30.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`). *(Design Policy Note on `DMN-02 INC_R2`: non-security Tier-1 service degradation intentionally routes to `SEV-2` On-Call SRE with 30m SLA updates and `Boundary_SecEscalation_02`, keeping `SEV-1` dedicated to Security/Data Exposure and fail-closed `DEFAULT`.)*

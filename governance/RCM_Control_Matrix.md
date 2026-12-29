@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Risk & Control Matrix (RCM) — Change & Incident Governance (SOX / ITGC-Aligned Reference)
 
-> **Scope:** Synthetic enterprise IT General Controls (ITGC) reference matrix mapped 1:1 to canonical `CHG-01` / `INC-01` BPMN™ 2.0.2 processes, `DMN-01` / `DMN-02` decision tables, framework controls (COSO 2013, COBIT 2019, ISO/IEC 27001:2022), Information Produced by Entity (IPE) controls, and separated **Test of Design (ToD)** vs. **Test of Operating Effectiveness (ToE)** audit procedures. *(See [Trademarks & Originality Notice](../README.md#trademarks--originality-notice) for strictly nominative trademark attribution.)*
+> **Scope:** Synthetic enterprise IT General Controls (ITGC) reference matrix mapped 1:1 to canonical `CHG-01` / `INC-01` OMG BPMN™ 2.0.2 processes, `DMN-01` / `DMN-02` OMG DMN™ 1.5 decision tables, framework controls (COSO 2013, COBIT 2019, ISO/IEC 27001:2022), Information Produced by Entity (IPE) controls, and separated **Test of Design (ToD)** vs. **Test of Operating Effectiveness (ToE)** audit procedures. *(Nominative Trademarks: `OMG®`, `BPMN™`, `DMN™`, `COSO®`, `COBIT®`, `ISO®`, `AICPA®`, `Jira®`, `GitHub®`, and `n8n®` are trademarks of their respective owners, used strictly nominatively without endorsement; see [Trademarks & Originality Notice](../README.md#trademarks--originality-notice).)*
 
 ---
 

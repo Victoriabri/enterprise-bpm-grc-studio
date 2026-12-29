@@ -2,9 +2,12 @@
 // WP-1: Security Boundaries, Crypto/Replay Skew, XML DoS/NS, SoD Unicode/Causal & IPE-01 Temporal Tests
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -21,7 +24,18 @@ import {
   validateChangeRequest,
   verifyHmacSignature,
 } from '../automation/webhook-handler.mjs';
-import { mineEventLog, validateEventLogDataset } from '../automation/event-log-miner.mjs';
+import {
+  CHG01_MILESTONE_NODE_MAP,
+  INC01_MILESTONE_NODE_MAP,
+  canonicalizeManifestPayload,
+  checkTraceConformanceAgainstBpmn,
+  extractBpmnTransitionGraph,
+  loadBpmnTransitionGraph,
+  mineEventLog,
+  reconcileEventLogCaseIds,
+  validateEventLogDataset,
+  verifyManifestSignature,
+} from '../automation/event-log-miner.mjs';
 
 const TEST_SECRET = 'synthetic-security-boundary-hmac-key-01';
 const NOW_MS = 1_770_000_000_000;
@@ -387,4 +401,128 @@ test('Audit-R2 WP-3 (F-17, F-18): replayCache fail-closed without timestamp, n8n
   assert.equal(summaryRe.test('bad\u0085summary'), false);
   assert.equal(summaryRe.test('bad\u202Esummary'), false);
   assert.equal(summaryRe.test('bad\u2066summary'), false);
+});
+
+
+test('Audit-R3 WP-2 & WP-3 (F-01, F-02, F-05..F-08, F-15..F-19): IPE-01, SoD, Ed25519, O(D+A), Mining, Webhook & Summary Cf', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+  // F-01: --expected-sha256 mismatch against --manifest fails closed (exit 2)
+  assert.throws(
+    () =>
+      execFileSync(process.execPath, [
+        path.join(repoRoot, 'automation/event-log-miner.mjs'),
+        '--in', path.join(repoRoot, 'automation/sample-event-log.json'),
+        '--expected-sha256', '0'.repeat(64),
+        '--manifest', path.join(repoRoot, 'automation/sample-event-log.manifest.json'),
+        '--allow-unsigned-manifest',
+        '--max-non-conformant', '17',
+        '--max-sod-violations', '17',
+        '--json',
+      ], { encoding: 'utf8', stdio: 'pipe' }),
+    (err) => err.status === 2 && /--expected-sha256 does not match manifest sha256/i.test(String(err.stderr)),
+  );
+
+  // F-02: APPROVAL_REJECTED on timestamp tie after CHANGE_DEPLOYED in JSON array still revokes
+  const revTie = [
+    { case_id: 'CHG-REV-TIE', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'eng-alice', requester_id: 'eng-alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-REV-TIE', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:01:00.000Z', complete_ts: '2026-10-01T10:02:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R5', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-1' }, outcome: 'HIGH' },
+    { case_id: 'CHG-REV-TIE', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:03:00.000Z', resource: 'cab-bob', approver_id: 'cab-bob', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-REV-TIE', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:04:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-REV-TIE', process_id: 'CHG-01', activity: 'APPROVAL_REJECTED', start_ts: '2026-10-01T10:03:30.000Z', complete_ts: '2026-10-01T10:04:00.000Z', resource: 'cab-bob', approver_id: 'cab-bob', dmn_rule: null, outcome: 'REVOKED' },
+    { case_id: 'CHG-REV-TIE', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:05:00.000Z', complete_ts: '2026-10-01T10:06:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  const revRep = mineEventLog(revTie, { minCases: 1 });
+  assert.ok(revRep.sod_audit.violations.some((v) => v.reason === 'deployed_after_approval_revocation'));
+
+  // F-05: INC-01 missing SEVERITY_CLASSIFIED fails closed
+  const incNoSev = [
+    { case_id: 'INC-NOSEV', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'alert-router', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'INC-NOSEV', process_id: 'INC-01', activity: 'MINOR_LOGGED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'sre-01', dmn_rule: null, outcome: 'logged' },
+    { case_id: 'INC-NOSEV', process_id: 'INC-01', activity: 'CLOSED', start_ts: '2026-10-01T10:06:00.000Z', complete_ts: '2026-10-01T10:07:00.000Z', resource: 'sre-01', dmn_rule: null, outcome: 'success' },
+  ];
+  const noSevRep = mineEventLog(incNoSev, { minCases: 1 });
+  assert.ok(noSevRep.sod_audit.violations.some((v) => v.reason === 'inc01_missing_severity_classification'));
+  assert.ok(noSevRep.sod_audit.violations.some((v) => v.reason === 'inc01_missing_pir_review'));
+
+  // F-06: INC-01 PIR reviewer with Greek confusable \u03b5 fails ASCII & self-review checks
+  const incUni = [
+    { case_id: 'INC-UNI', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'alert-router', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'INC-UNI', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: '2026-10-01T10:01:00.000Z', complete_ts: '2026-10-01T10:02:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-02 R1', dmn_inputs: { security_or_data_exposure: true, service_outage_tier1: false, recurrence_7d: 0 }, outcome: 'SEV-1' },
+    { case_id: 'INC-UNI', process_id: 'INC-01', activity: 'CONTAINED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:10:00.000Z', resource: 'sre-01', dmn_rule: null, outcome: 'contained' },
+    { case_id: 'INC-UNI', process_id: 'INC-01', activity: 'PIR_PUBLISHED', start_ts: '2026-10-01T10:15:00.000Z', complete_ts: '2026-10-01T10:25:00.000Z', resource: 'sr\u03b5-01', approver_id: 'sr\u03b5-01', dmn_rule: null, outcome: 'pir_published' },
+    { case_id: 'INC-UNI', process_id: 'INC-01', activity: 'CLOSED', start_ts: '2026-10-01T10:26:00.000Z', complete_ts: '2026-10-01T10:27:00.000Z', resource: 'sre-01', dmn_rule: null, outcome: 'success' },
+  ];
+  const uniRep = mineEventLog(incUni, { minCases: 1 });
+  assert.ok(uniRep.sod_audit.violations.some((v) => v.reason === 'invalid_actor_identifier'));
+
+  // F-07a/b: Single-event Dual CAB spoofing fails closed; bot names outside 6-item list blocked
+  const dualSpoof = [
+    { case_id: 'CHG-DUAL-1EV', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'eng-alice', requester_id: 'eng-alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-DUAL-1EV', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:01:00.000Z', complete_ts: '2026-10-01T10:02:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: { change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: false, service_tier: 'tier-1' }, outcome: 'CRITICAL' },
+    { case_id: 'CHG-DUAL-1EV', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:03:00.000Z', resource: 'cab-bob', approver_id: 'cab-bob', secondary_approver_id: 'phantom-bot-01', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-DUAL-1EV', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:03:00.000Z', complete_ts: '2026-10-01T10:04:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-DUAL-1EV', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:04:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  assert.ok(mineEventLog(dualSpoof, { minCases: 1 }).sod_audit.violations.some((v) => v.reason === 'missing_dual_approval_for_dmn01_r1'));
+
+  // F-08: Ed25519 strict Base64 (rejects sig + "!!!") & extra keys in ledger case_digests
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
+  const baseMan = { sha256: 'a'.repeat(64), signature_algorithm: 'ed25519' };
+  const sigB64 = crypto.sign(null, Buffer.from(canonicalizeManifestPayload(baseMan), 'utf8'), privateKey).toString('base64');
+  assert.equal(verifyManifestSignature({ ...baseMan, signature: sigB64 }, pubPem).valid, true);
+  assert.equal(verifyManifestSignature({ ...baseMan, signature: `${sigB64}!!!` }, pubPem).valid, false);
+  const recExtra = reconcileEventLogCaseIds(incNoSev, {
+    schema_version: '2.0.0',
+    hash_algorithm: 'sha256',
+    events_count: incNoSev.length,
+    case_ids: ['INC-NOSEV'],
+    case_digests: { 'INC-NOSEV': { events_count: 3, events_sha256: '0'.repeat(64) }, 'GHOST-1': { events_count: 1, events_sha256: '0'.repeat(64) } },
+  });
+  assert.equal(recExtra.valid, false);
+  assert.deepEqual(recExtra.extra_digest_keys, ['GHOST-1']);
+
+  // F-15 (miner): extractBpmnTransitionGraph rejects non-definitions root
+  assert.throws(() => extractBpmnTransitionGraph('<notBpmn/>'), /root must be <definitions>/i);
+
+  // F-16: O(D + A) sweep completes 1500 approvals x 1500 deploys well under 250ms
+  const dosEv = [
+    { case_id: 'CHG-DOS', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:00:10.000Z', resource: 'eng-alice', requester_id: 'eng-alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-DOS', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:01:00.000Z', complete_ts: '2026-10-01T10:01:10.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: { change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: false, service_tier: 'tier-1' }, outcome: 'CRITICAL' },
+  ];
+  for (let i = 0; i < 1500; i += 1) {
+    dosEv.push({ case_id: 'CHG-DOS', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:02:01.000Z', resource: `bob-${i}`, approver_id: `bob-${i}`, dmn_rule: null, outcome: 'APPROVED' });
+  }
+  for (let i = 0; i < 1500; i += 1) {
+    dosEv.push({ case_id: 'CHG-DOS', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:03:00.000Z', complete_ts: '2026-10-01T10:03:01.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' });
+  }
+  dosEv.push({ case_id: 'CHG-DOS', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:04:00.000Z', complete_ts: '2026-10-01T10:04:01.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' });
+  const t0 = performance.now();
+  mineEventLog(dosEv, { minCases: 1 });
+  assert.ok(performance.now() - t0 < 250);
+
+  // F-17: Causal overlap flagged; total bypass fitness <= 0.30; 50 illegal SLA_UPDATE_SENT -> fitness === 0
+  const chgGraph = loadBpmnTransitionGraph(path.join(repoRoot, 'models/bpmn/CHG-01-change-approval-collaboration.bpmn'), CHG01_MILESTONE_NODE_MAP);
+  const incGraph = loadBpmnTransitionGraph(path.join(repoRoot, 'models/bpmn/INC-01-incident-triage-escalation.bpmn'), INC01_MILESTONE_NODE_MAP);
+  assert.ok(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'CHANGE_DEPLOYED', 'CLOSED'], chgGraph, { processId: 'CHG-01' }).fitness <= 0.30);
+  assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'CONTAINED', ...Array(50).fill('SLA_UPDATE_SENT'), 'PIR_PUBLISHED', 'CLOSED'], incGraph, { processId: 'INC-01' }).fitness, 0);
+
+  // F-18: Invisible ZWSP (U+200B) and BiDi RLM (U+200F) rejected by webhook-handler & JSON schema
+  const schema = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation/schemas/change-request.schema.json'), 'utf8'));
+  const schemaRe = new RegExp(schema.properties.summary.pattern);
+  for (const badSummary of ['\u200B\u200B\u200B\u200B\u200B', 'Safe \u200F reversed']) {
+    const res = validateChangeRequest({
+      change_id: 'CHG-2026-9901',
+      requester_id: 'eng.alice',
+      approver_id: 'cab.bob',
+      change_scope: 'standard_config',
+      touches_regulated_data: false,
+      has_automated_rollback: true,
+      service_tier: 'tier-2',
+      summary: badSummary,
+    });
+    assert.equal(res.valid, false);
+    assert.equal(schemaRe.test(badSummary), false);
+  }
 });

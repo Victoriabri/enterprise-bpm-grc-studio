@@ -248,11 +248,12 @@ export function validateChangeRequest(payload) {
   if (!ALLOWED_SERVICE_TIERS.includes(payload.service_tier)) {
     errors.push(`service_tier must be one of: ${ALLOWED_SERVICE_TIERS.join(', ')}`);
   }
+  const FORBIDDEN_SUMMARY_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180e\ufffe\uffff]/u;
   if (
     typeof payload.summary !== 'string' ||
     payload.summary.trim().length < 5 ||
     payload.summary.length > 240 ||
-    /[\x00-\x1f\x7f-\x9f\u202A-\u202E\u2066-\u2069]/.test(payload.summary)
+    FORBIDDEN_SUMMARY_RE.test(payload.summary)
   ) {
     errors.push('summary must be a string of 5-240 printable characters without control characters');
   }
@@ -363,6 +364,8 @@ function canonicalJsonStringify(value) {
  *   3. Evaluate DMN-01 Change Risk directly from canonical XML fail-closed (RCM-03)
  *   4. Persist idempotently in Jira store using canonicalized JSON digest
  */
+const DEFAULT_REPLAY_CACHE = createInMemoryReplayCache();
+
 export function processJiraWebhook({
   rawBody,
   signatureHeader,
@@ -382,6 +385,7 @@ export function processJiraWebhook({
       errors: [`Request body exceeds ${MAX_WEBHOOK_BYTES} byte cap`],
     };
   }
+  const effectiveReplayCache = replayCache === undefined ? DEFAULT_REPLAY_CACHE : replayCache;
   if (
     !verifyHmacSignature(rawBody, signatureHeader, secret, {
       timestampHeader,
@@ -389,7 +393,7 @@ export function processJiraWebhook({
       requireTimestamp,
       maxPastSkewSec,
       maxFutureSkewSec,
-      replayCache,
+      replayCache: effectiveReplayCache,
     })
   ) {
     return { status: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] };

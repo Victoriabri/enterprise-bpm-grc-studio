@@ -7,43 +7,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseXmlStrict } from './dmn-evaluator.mjs';
+import { parseXmlStrict, resolveXmlQName } from './dmn-evaluator.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_XML_BYTES = 1_048_576;
 const MAX_SVG_BYTES = 8 * 1024 * 1024; // 8 MiB output cap against reference amplification DoS (CWE-400/776)
 const MAX_SVG_LABEL_CHARS = 240;
 
-function resolveDiQName(node, rawRef, expectedTargetNs, modelNs, attrName = 'bpmnElement') {
-  const s = String(rawRef ?? '').trim();
-  if (!s) {
-    throw new Error(`Missing or empty ${attrName} reference on <${node.name}>`);
-  }
-  const idx = s.indexOf(':');
-  if (idx === -1) {
-    const defNs = node?.inScopeNs?.[''] ?? '';
-    if (defNs && defNs !== expectedTargetNs && defNs !== modelNs) {
-      throw new Error(`Unprefixed ${attrName} '${s}' resolves to foreign default namespace '${defNs}'`);
+function resolveDiQName(node, rawRef, expectedTargetNs, modelNs, attrName = 'bpmnElement', { allowModelNsForUnprefixed = null } = {}) {
+  const res = resolveXmlQName(node, rawRef, { expectedTargetNs, allowModelNsForUnprefixed });
+  if (!res.ok) {
+    if (res.reason === 'wrong_namespace' || res.reason === 'wrong_default_namespace') {
+      throw new Error(`QName '${rawRef ?? ''}' in ${attrName} on <${node.name}> resolves to foreign namespace '${res.uri}'`);
     }
-    return s;
+    throw new Error(`Invalid ${attrName} '${rawRef ?? ''}' on <${node.name}> (${res.reason})`);
   }
-  const prefix = s.slice(0, idx);
-  const local = s.slice(idx + 1);
-  if (!prefix || !local || local.includes(':')) {
-    throw new Error(`Malformed QName '${s}' in ${attrName}`);
+  if (!expectedTargetNs && res.prefix && res.uri !== modelNs) {
+    throw new Error(`QName '${rawRef}' in ${attrName} resolves to foreign namespace '${res.uri}'`);
   }
-  const uri = node?.inScopeNs?.[prefix];
-  if (!uri) {
-    throw new Error(`Undeclared QName prefix '${prefix}' in ${attrName}='${s}'`);
-  }
-  if (expectedTargetNs) {
-    if (uri !== expectedTargetNs) {
-      throw new Error(`QName '${s}' in ${attrName} resolves to foreign namespace '${uri}' (expected '${expectedTargetNs}')`);
-    }
-  } else if (uri !== modelNs) {
-    throw new Error(`QName '${s}' in ${attrName} resolves to foreign namespace '${uri}'`);
-  }
-  return local;
+  return res.local;
 }
 
 function truncateLabel(str, maxLen = MAX_SVG_LABEL_CHARS) {
@@ -334,10 +316,19 @@ export function renderBpmnToSvg(rawXml) {
   const defaultFlowIds = new Set();
   const shapes = [];
   const edges = [];
+  const seenIds = new Set();
   const seenShapeRefs = new Set();
   const seenEdgeRefs = new Set();
 
-  walkAst(astRoot, (node) => {
+  const walkSemantic = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;
+    if (node.attrs?.id) {
+      if (seenIds.has(node.attrs.id)) {
+        throw new Error(`Duplicate XML id '${node.attrs.id}' in BPMN model`);
+      }
+      seenIds.add(node.attrs.id);
+    }
     if (node.namespaceUri === BPMN_NS && semanticTags.has(node.localName)) {
       if (node.attrs?.id) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs, node });
@@ -345,47 +336,61 @@ export function renderBpmnToSvg(rawXml) {
       if (node.attrs?.default) {
         defaultFlowIds.add(resolveDiQName(node, node.attrs.default, targetNs, BPMN_NS, 'default'));
       }
-    } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNShape') {
-      const bounds = parseBoundsFromAst(node, BPMN_DC_NS);
-      if (!bounds) return;
-      const ref = resolveDiQName(node, node.attrs?.bpmnElement ?? '', targetNs, BPMN_NS, 'bpmnElement');
-      if (seenShapeRefs.has(ref)) {
-        throw new Error(`Duplicate <bpmndi:BPMNShape> for bpmnElement '${ref}'`);
-      }
-      seenShapeRefs.add(ref);
-      const labelNode = (node.children ?? []).find(
-        (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
-      );
-      const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
-      shapes.push({
-        id: node.attrs?.id ?? '',
-        ref,
-        isHorizontal: node.attrs?.isHorizontal === 'true',
-        isExpanded: node.attrs?.isExpanded === 'false' ? false : true,
-        isMarkerVisible: node.attrs?.isMarkerVisible === 'false' ? false : true,
-        bounds,
-        labelBounds,
-      });
-    } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNEdge') {
-      const waypoints = parseWaypointsFromAst(node, BPMN_DI_NS);
-      if (waypoints.length < 2) return;
-      const ref = resolveDiQName(node, node.attrs?.bpmnElement ?? '', targetNs, BPMN_NS, 'bpmnElement');
-      if (seenEdgeRefs.has(ref)) {
-        throw new Error(`Duplicate <bpmndi:BPMNEdge> for bpmnElement '${ref}'`);
-      }
-      seenEdgeRefs.add(ref);
-      const labelNode = (node.children ?? []).find(
-        (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
-      );
-      const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
-      edges.push({
-        id: node.attrs?.id ?? '',
-        ref,
-        waypoints,
-        labelBounds,
-      });
     }
-  });
+    for (const ch of node.children ?? []) {
+      walkSemantic(ch);
+    }
+  };
+  walkSemantic(astRoot);
+
+  for (const diag of astRoot.children ?? []) {
+    if (diag.namespaceUri !== BPMNDI_NS || diag.localName !== 'BPMNDiagram') continue;
+    for (const plane of diag.children ?? []) {
+      if (plane.namespaceUri !== BPMNDI_NS || plane.localName !== 'BPMNPlane') continue;
+      for (const node of plane.children ?? []) {
+        if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNShape') {
+          const bounds = parseBoundsFromAst(node, BPMN_DC_NS);
+          if (!bounds) continue;
+          const ref = resolveDiQName(node, node.attrs?.bpmnElement ?? '', targetNs, BPMN_NS, 'bpmnElement');
+          if (seenShapeRefs.has(ref)) {
+            throw new Error(`Duplicate <bpmndi:BPMNShape> for bpmnElement '${ref}'`);
+          }
+          seenShapeRefs.add(ref);
+          const labelNode = (node.children ?? []).find(
+            (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
+          );
+          const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
+          shapes.push({
+            id: node.attrs?.id ?? '',
+            ref,
+            isHorizontal: node.attrs?.isHorizontal === 'true',
+            isExpanded: node.attrs?.isExpanded === 'false' ? false : true,
+            isMarkerVisible: node.attrs?.isMarkerVisible === 'false' ? false : true,
+            bounds,
+            labelBounds,
+          });
+        } else if (node.namespaceUri === BPMNDI_NS && node.localName === 'BPMNEdge') {
+          const waypoints = parseWaypointsFromAst(node, BPMN_DI_NS);
+          if (waypoints.length < 2) continue;
+          const ref = resolveDiQName(node, node.attrs?.bpmnElement ?? '', targetNs, BPMN_NS, 'bpmnElement');
+          if (seenEdgeRefs.has(ref)) {
+            throw new Error(`Duplicate <bpmndi:BPMNEdge> for bpmnElement '${ref}'`);
+          }
+          seenEdgeRefs.add(ref);
+          const labelNode = (node.children ?? []).find(
+            (c) => c.localName === 'BPMNLabel' && c.namespaceUri === BPMNDI_NS,
+          );
+          const labelBounds = labelNode ? parseBoundsFromAst(labelNode, BPMN_DC_NS) : null;
+          edges.push({
+            id: node.attrs?.id ?? '',
+            ref,
+            waypoints,
+            labelBounds,
+          });
+        }
+      }
+    }
+  }
 
   if (shapes.length === 0) {
     throw new Error('BPMN XML contains no <bpmndi:BPMNShape> elements');
@@ -763,45 +768,69 @@ export function renderDmnToSvg(rawXml) {
   const elements = new Map();
   const shapes = [];
   const edges = [];
+  const seenIds = new Set();
   const seenShapeRefs = new Set();
   const seenEdgeRefs = new Set();
   let diagName = null;
 
-  walkAst(astRoot, (node) => {
+  const walkDmnSemantic = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.namespaceUri === DMN15_NS && node.localName === 'extensionElements') return;
+    if (node.attrs?.id) {
+      if (seenIds.has(node.attrs.id)) {
+        throw new Error(`Duplicate XML id '${node.attrs.id}' in DMN model`);
+      }
+      seenIds.add(node.attrs.id);
+    }
     if (node.namespaceUri === DMN15_NS && dmnSemanticTags.has(node.localName)) {
       if (node.attrs?.id) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs });
       }
-    } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNDiagram' && diagName === null && node.attrs?.name) {
-      diagName = node.attrs.name;
-    } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNShape') {
-      const bounds = parseBoundsFromAst(node, DMN_DC_NS);
-      if (!bounds) return;
-      const ref = resolveDiQName(node, node.attrs?.dmnElementRef ?? '', targetNs, DMN15_NS, 'dmnElementRef');
-      if (seenShapeRefs.has(ref)) {
-        throw new Error(`Duplicate <dmndi:DMNShape> for dmnElementRef '${ref}'`);
-      }
-      seenShapeRefs.add(ref);
-      shapes.push({
-        id: node.attrs?.id ?? '',
-        ref,
-        bounds,
-      });
-    } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNEdge') {
-      const waypoints = parseWaypointsFromAst(node, DMN_DI_NS);
-      if (waypoints.length < 2) return;
-      const ref = resolveDiQName(node, node.attrs?.dmnElementRef ?? '', targetNs, DMN15_NS, 'dmnElementRef');
-      if (seenEdgeRefs.has(ref)) {
-        throw new Error(`Duplicate <dmndi:DMNEdge> for dmnElementRef '${ref}'`);
-      }
-      seenEdgeRefs.add(ref);
-      edges.push({
-        id: node.attrs?.id ?? '',
-        ref,
-        waypoints,
-      });
     }
-  });
+    for (const ch of node.children ?? []) {
+      walkDmnSemantic(ch);
+    }
+  };
+  walkDmnSemantic(astRoot);
+
+  for (const dmndi of astRoot.children ?? []) {
+    if (dmndi.namespaceUri !== DMNDI_NS || dmndi.localName !== 'DMNDI') continue;
+    for (const diag of dmndi.children ?? []) {
+      if (diag.namespaceUri !== DMNDI_NS || diag.localName !== 'DMNDiagram') continue;
+      if (diagName === null && diag.attrs?.name) {
+        diagName = diag.attrs.name;
+      }
+      for (const node of diag.children ?? []) {
+        if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNShape') {
+          const bounds = parseBoundsFromAst(node, DMN_DC_NS);
+          if (!bounds) continue;
+          const ref = resolveDiQName(node, node.attrs?.dmnElementRef ?? '', targetNs, DMN15_NS, 'dmnElementRef', { allowModelNsForUnprefixed: DMN15_NS });
+          if (seenShapeRefs.has(ref)) {
+            throw new Error(`Duplicate <dmndi:DMNShape> for dmnElementRef '${ref}'`);
+          }
+          seenShapeRefs.add(ref);
+          shapes.push({
+            id: node.attrs?.id ?? '',
+            ref,
+            bounds,
+          });
+        } else if (node.namespaceUri === DMNDI_NS && node.localName === 'DMNEdge') {
+          const waypoints = parseWaypointsFromAst(node, DMN_DI_NS);
+          if (waypoints.length < 2) continue;
+          const ref = resolveDiQName(node, node.attrs?.dmnElementRef ?? '', targetNs, DMN15_NS, 'dmnElementRef', { allowModelNsForUnprefixed: DMN15_NS });
+          if (seenEdgeRefs.has(ref)) {
+            throw new Error(`Duplicate <dmndi:DMNEdge> for dmnElementRef '${ref}'`);
+          }
+          seenEdgeRefs.add(ref);
+          edges.push({
+            id: node.attrs?.id ?? '',
+            ref,
+            waypoints,
+          });
+        }
+      }
+    }
+  }
 
   if (shapes.length === 0) {
     throw new Error('DMN XML contains no <dmndi:DMNShape> elements');
