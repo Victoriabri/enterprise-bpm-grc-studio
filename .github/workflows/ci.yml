@@ -46,3 +46,6 @@ jobs:
 
       - name: Run full governance, security & conformance test suite
         run: npm test
+
+      - name: Run directed mutation testing
+        run: npm run test:mutate
