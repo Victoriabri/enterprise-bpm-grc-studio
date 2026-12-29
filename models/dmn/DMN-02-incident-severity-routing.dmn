@@ -2,7 +2,7 @@
 <!--
   SPDX-License-Identifier: MIT
   Decision: DMN-02 · Enterprise Incident Severity & SLA Routing (OMG DMN 1.5 + DMNDI)
-  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+  Origin: 100% synthetic enterprise reference architecture
 -->
 <definitions
   xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
@@ -115,10 +115,10 @@
       </rule>
 
       <rule id="INC_R4">
-        <description>Isolated non-blocking defect (1-2 occurrences in 7 days) routes to SEV-3</description>
+        <description>Isolated non-blocking defect (0 to &lt; 3 occurrences in 7 days) routes to SEV-3</description>
         <inputEntry id="IR4_I1"><text>false</text></inputEntry>
         <inputEntry id="IR4_I2"><text>false</text></inputEntry>
-        <inputEntry id="IR4_I3"><text>[1..2]</text></inputEntry>
+        <inputEntry id="IR4_I3"><text>[0..3)</text></inputEntry>
         <outputEntry id="IR4_O1"><text>"SEV-3"</text></outputEntry>
         <outputEntry id="IR4_O2"><text>"1BD_QUEUE"</text></outputEntry>
         <outputEntry id="IR4_O3"><text>"LOG_AND_TREND"</text></outputEntry>

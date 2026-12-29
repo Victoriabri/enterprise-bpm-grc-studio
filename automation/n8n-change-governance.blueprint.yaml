@@ -108,6 +108,6 @@ connections:
           index: 0
   Notify CAB Review Channel (Disabled in Template):
     main:
-      - - node: Respond Governance Receipt
+      - - node: Create Auditable Jira Change Ticket (Disabled in Template)
           type: main
           index: 0

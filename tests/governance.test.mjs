@@ -9,9 +9,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  evalFeelUnaryTest,
   evaluateDmnTable,
   loadDmnTableFromFile,
+  matchesFeelUnaryTest,
   parseDmnDecisionTable,
+  splitFeelList,
 } from '../automation/dmn-evaluator.mjs';
 import {
   ALLOWED_CHANGE_SCOPES,
@@ -153,14 +156,14 @@ test('RCM-04: BPMN strict validator catches XSD tProcess order, generic task, no
   assert.ok(codes.has('BPMN_DI_MISSING_LABEL'));
 });
 
-test('RCM-05: BPMN boundary rules, CHG-01 -> INC-01 CallActivity link, and sanitized n8n blueprint', () => {
+test('RCM-05: BPMN boundary rules, CHG-01 -> INC-01 CallActivity contract, and sanitized n8n blueprint', () => {
   const badBoundaries = `<?xml version="1.0"?>
   <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
     <bpmn:process id="P_Bad">
       <bpmn:startEvent id="S_B"/>
       <bpmn:serviceTask id="T_B"/>
       <bpmn:boundaryEvent id="BE_Err" attachedToRef="T_B" cancelActivity="false"><bpmn:errorEventDefinition/></bpmn:boundaryEvent>
-      <bpmn:boundaryEvent id="BE_Comp" attachedToRef="T_B" cancelActivity="true"><bpmn:compensateEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:boundaryEvent id="BE_Comp" attachedToRef="T_B" cancelActivity="false"><bpmn:compensateEventDefinition activityRef="T_B"/></bpmn:boundaryEvent>
       <bpmn:endEvent id="E_B"/>
       <bpmn:sequenceFlow id="SF_B1" sourceRef="S_B" targetRef="T_B"/>
       <bpmn:sequenceFlow id="SF_B2" sourceRef="T_B" targetRef="E_B"/>
@@ -169,44 +172,73 @@ test('RCM-05: BPMN boundary rules, CHG-01 -> INC-01 CallActivity link, and sanit
   </bpmn:definitions>`;
   const codes = new Set(validateBpmnXml(badBoundaries, 'bad-bound.bpmn').map((e) => e.code));
   assert.ok(codes.has('BPMN_ERROR_BOUNDARY_NON_INTERRUPTING'));
-  assert.ok(codes.has('BPMN_COMPENSATION_BOUNDARY_INTERRUPTING'));
+  assert.ok(codes.has('BPMN_COMPENSATION_BOUNDARY_NON_INTERRUPTING'));
+  assert.ok(codes.has('BPMN_COMPENSATION_CATCH_ACTIVITY_REF'));
   assert.ok(codes.has('BPMN_COMPENSATION_MISSING_ASSOC'));
 
-  // Cross-file CallActivity -> INC-01 process ID integrity
+  // Cross-file CallActivity -> INC-01 <bpmn:import> + QName + None Start Event + OMG §13.3.1 compensation
   const chgXml = fs.readFileSync(path.join(BPMN_DIR, 'CHG-01-change-approval-collaboration.bpmn'), 'utf8');
   const incXml = fs.readFileSync(path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'), 'utf8');
-  assert.match(chgXml, /calledElement="Process_SRE_02"/);
+  assert.match(chgXml, /<bpmn:import[^>]*location="INC-01-incident-triage-escalation\.bpmn"/);
+  assert.match(chgXml, /calledElement="inc01:Process_SRE_02"/);
   assert.match(incXml, /<bpmn:process id="Process_SRE_02"/);
+  assert.match(incXml, /id="Start_EscalatedCall_02"/);
+  assert.match(chgXml, /id="Task_VerifyReleaseHealth_01"/);
   assert.match(chgXml, /id="Throw_CompRollback_01"/);
 
-  // Sanitized n8n blueprint guarantees
+  // Sanitized n8n blueprint guarantees (including Jira ticket creation for both AUTO_STANDARD and CAB paths)
   const n8nYaml = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.yaml'), 'utf8');
   assert.match(n8nYaml, /^active:\s*false$/m);
   assert.match(n8nYaml, /errorWorkflow:\s*REPLACE_ME_/);
   assert.match(n8nYaml, /throw new Error\('REPLACE_ME_IMPLEMENT_HMAC_SOD_DMN_BEFORE_ACTIVATION'\)/);
   assert.equal((n8nYaml.match(/type:\s*n8n-nodes-base\.httpRequest/g) ?? []).length, 2);
   assert.equal((n8nYaml.match(/disabled:\s*true/g) ?? []).length, 2);
+  assert.match(n8nYaml, /Notify CAB Review Channel \(Disabled in Template\):\n\s+main:\n\s+- - node: Create Auditable Jira Change Ticket/);
 });
 
-test('RCM-03: DMN strict validator rejects missing DMNDI, missing defaultOutputEntry, PRIORITY without outputValues, unreachable default, bad FEEL, and numeric range overlap', () => {
-  const badDmn = `<?xml version="1.0"?>
+test('RCM-03: DMN strict validator rejects missing DMNDI, missing defaultOutputEntry, PRIORITY without outputValues, bad defaultOutputEntry, UNIQUE overlaps, and allows legal PRIORITY overlaps', () => {
+  const badUniqueDmn = `<?xml version="1.0"?>
   <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
     <decision id="D1">
-      <decisionTable id="T1" hitPolicy="PRIORITY">
+      <decisionTable id="T1" hitPolicy="UNIQUE">
         <input id="I1"><inputExpression typeRef="number"><text>n</text></inputExpression></input>
-        <output id="O1" name="sev" typeRef="string"/>
-        <rule id="R1"><inputEntry><text>[1..3]</text></inputEntry><outputEntry><text>"SEV-1"</text></outputEntry></rule>
-        <rule id="R2"><inputEntry><text>&gt;= 3</text></inputEntry><outputEntry><text>"SEV-2"</text></outputEntry></rule>
-        <rule id="R3"><inputEntry><text>n == 0</text></inputEntry><outputEntry><text>"SEV-3"</text></outputEntry></rule>
+        <input id="I2"><inputExpression typeRef="string"><text>s</text></inputExpression></input>
+        <output id="O1" name="sev" typeRef="string">
+          <outputValues><text>"SEV-1","SEV-2","SEV-3"</text></outputValues>
+          <defaultOutputEntry><text>"INVALID_SEV"</text></defaultOutputEntry>
+        </output>
+        <rule id="R1"><inputEntry><text>[1..3]</text></inputEntry><inputEntry><text>"A"</text></inputEntry><outputEntry><text>"SEV-1"</text></outputEntry></rule>
+        <rule id="R2"><inputEntry><text>&gt;= 3</text></inputEntry><inputEntry><text>-</text></inputEntry><outputEntry><text>"SEV-2"</text></outputEntry></rule>
+        <rule id="R3"><inputEntry><text>-</text></inputEntry><inputEntry><text>"B"</text></inputEntry><outputEntry><text>"SEV-3"</text></outputEntry></rule>
+        <rule id="R4"><inputEntry><text>-</text></inputEntry><inputEntry><text>"B","C"</text></inputEntry><outputEntry><text>"SEV-3"</text></outputEntry></rule>
+        <rule id="R5"><inputEntry><text>n == 0</text></inputEntry><inputEntry><text>"D"</text></inputEntry><outputEntry><text>"SEV-3"</text></outputEntry></rule>
       </decisionTable>
     </decision>
   </definitions>`;
-  const codes = new Set(validateDmnXml(badDmn, 'bad.dmn').map((e) => e.code));
+  const codes = new Set(validateDmnXml(badUniqueDmn, 'bad-unique.dmn').map((e) => e.code));
   assert.ok(codes.has('DMN_MISSING_DMNDI'));
-  assert.ok(codes.has('DMN_MISSING_DEFAULT_OUTPUT'));
-  assert.ok(codes.has('DMN_PRIORITY_MISSING_OUTPUT_VALUES'));
+  assert.ok(codes.has('DMN_DEFAULT_OUTPUT_NOT_ALLOWED'));
   assert.ok(codes.has('DMN_NUMERIC_RANGE_OVERLAP'));
+  assert.ok(codes.has('DMN_UNIQUE_RULE_OVERLAP'));
   assert.ok(codes.has('DMN_FEEL_SYNTAX_ERROR'));
+
+  // Legal PRIORITY overlap (DMN 1.5 §8.2.11) must NOT trigger overlap error
+  const validPriorityOverlapDmn = `<?xml version="1.0"?>
+  <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
+    <decision id="D_Prio">
+      <decisionTable id="T_Prio" hitPolicy="PRIORITY">
+        <input id="I1"><inputExpression typeRef="number"><text>n</text></inputExpression></input>
+        <output id="O1" name="sev" typeRef="string">
+          <outputValues><text>"SEV-1","SEV-2"</text></outputValues>
+          <defaultOutputEntry><text>"SEV-1"</text></defaultOutputEntry>
+        </output>
+        <rule id="P1"><inputEntry><text>[1..5]</text></inputEntry><outputEntry><text>"SEV-2"</text></outputEntry></rule>
+        <rule id="P2"><inputEntry><text>&gt;= 3</text></inputEntry><outputEntry><text>"SEV-1"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <dmndi:DMNDI><dmndi:DMNDiagram id="DiagP"><dmndi:DMNShape id="SP" dmnElementRef="D_Prio"><dc:Bounds x="0" y="0" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+  </definitions>`;
+  assert.deepEqual(validateDmnXml(validPriorityOverlapDmn, 'prio-overlap.dmn'), []);
 
   const unreachableDefaultDmn = `<?xml version="1.0"?>
   <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
@@ -276,98 +308,233 @@ test('RCM-02: validateChangeRequest blocks self-approval (403 SOD_VIOLATION) and
   assert.equal(validateChangeRequest(inherited).status, 400);
 });
 
-test('RCM-03: DMN-01 Change Risk evaluator matches all 6 rules + fail-closed unknown input', () => {
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: true, service_tier: 'tier-2' }),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R1' },
-  );
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'documentation', touches_regulated_data: false, has_automated_rollback: false, service_tier: 'tier-3' }),
-    { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R2' },
-  );
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-1' }),
-    { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R3' },
-  );
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'workflow_automation', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' }),
-    { risk_level: 'MEDIUM', approval_gate: 'PEER_AND_OWNER_APPROVAL', dmn_rule: 'DMN-01 R4' },
-  );
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'standard_config', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-3' }),
-    { risk_level: 'LOW', approval_gate: 'AUTO_STANDARD', dmn_rule: 'DMN-01 R5' },
-  );
-  // Fail-closed R6 for unknown or incomplete standalone inputs
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'unknown_scope', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-3' }),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R6' },
-  );
-  assert.deepEqual(
-    evaluateChangeRisk({ change_scope: 'database_schema', touches_regulated_data: undefined, has_automated_rollback: true, service_tier: 'tier-1' }),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R6' },
-  );
-  assert.deepEqual(
-    evaluateChangeRisk(null),
-    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R6' },
-  );
-});
+test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis monotonicity + fail-closed R9)', () => {
+  const RISK_RANK = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+  const expectedDmn01 = ({ change_scope, touches_regulated_data, has_automated_rollback, service_tier }) => {
+    const isCriticalScope = change_scope === 'iam_security_policy' || change_scope === 'database_schema';
+    const isAppScope = change_scope === 'application_code' || change_scope === 'workflow_automation';
+    if (isCriticalScope && touches_regulated_data) {
+      return { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R1' };
+    }
+    if (!has_automated_rollback) {
+      return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R2' };
+    }
+    if (isCriticalScope) {
+      return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R3' };
+    }
+    if (touches_regulated_data) {
+      return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R4' };
+    }
+    if (isAppScope && service_tier === 'tier-1') {
+      return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R5' };
+    }
+    if (isAppScope) {
+      return { risk_level: 'MEDIUM', approval_gate: 'PEER_AND_OWNER_APPROVAL', dmn_rule: 'DMN-01 R6' };
+    }
+    if (service_tier === 'tier-1') {
+      return { risk_level: 'MEDIUM', approval_gate: 'PEER_AND_OWNER_APPROVAL', dmn_rule: 'DMN-01 R7' };
+    }
+    return { risk_level: 'LOW', approval_gate: 'AUTO_STANDARD', dmn_rule: 'DMN-01 R8' };
+  };
 
-test('RCM-03: DMN-02 Incident Severity evaluator matches R1..R4 + fail-closed SEV-1 default', () => {
-  assert.equal(evaluateIncidentSeverity({ security_or_data_exposure: true, service_outage_tier1: false, recurrence_7d: 1 }).severity, 'SEV-1');
-  assert.equal(evaluateIncidentSeverity({ security_or_data_exposure: false, service_outage_tier1: true, recurrence_7d: 1 }).severity, 'SEV-2');
-  assert.equal(evaluateIncidentSeverity({ security_or_data_exposure: false, service_outage_tier1: false, recurrence_7d: 4 }).severity, 'SEV-2');
-  assert.equal(evaluateIncidentSeverity({ security_or_data_exposure: false, service_outage_tier1: false, recurrence_7d: 1 }).severity, 'SEV-3');
-  // Fail-closed on missing or invalid recurrence
-  assert.equal(evaluateIncidentSeverity({ security_or_data_exposure: false, service_outage_tier1: false, recurrence_7d: 0 }).severity, 'SEV-1');
-  assert.equal(evaluateIncidentSeverity(undefined).severity, 'SEV-1');
-});
-
-test('RCM-03 (F-11): 100% exhaustive 1:1 XML parity between canonical DMN-01/DMN-02 files and webhook-handler', () => {
-  const dmn01Xml = fs.readFileSync(path.join(DMN_DIR, 'DMN-01-change-risk-matrix.dmn'), 'utf8');
-  const dmn02Xml = fs.readFileSync(path.join(DMN_DIR, 'DMN-02-incident-severity-routing.dmn'), 'utf8');
-  const table01 = parseDmnDecisionTable(dmn01Xml, 'DMN-01');
-  const table02 = parseDmnDecisionTable(dmn02Xml, 'DMN-02');
-
-  let checked01 = 0;
+  let checked = 0;
   for (const scope of ALLOWED_CHANGE_SCOPES) {
     for (const reg of [true, false]) {
       for (const rb of [true, false]) {
         for (const tier of ALLOWED_SERVICE_TIERS) {
-          const input = {
-            change_scope: scope,
-            touches_regulated_data: reg,
-            has_automated_rollback: rb,
-            service_tier: tier,
-          };
-          const xmlRes = evaluateDmnTable(table01, input, { enforceCompleteDomain: true }).output;
-          const handlerRes = evaluateChangeRisk(input);
-          assert.deepEqual(handlerRes, xmlRes, `DMN-01 drift for ${JSON.stringify(input)}`);
-          checked01 += 1;
+          const input = { change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier };
+          const actual = evaluateChangeRisk(input);
+          const expected = expectedDmn01(input);
+          assert.deepEqual(actual, expected, `DMN-01 mismatch for ${JSON.stringify(input)}`);
+          assert.notEqual(actual.dmn_rule, 'DMN-01 R9', `Valid input must not hit catch-all R9: ${JSON.stringify(input)}`);
+          checked += 1;
         }
       }
     }
   }
-  assert.equal(checked01, 72);
+  assert.equal(checked, 72);
 
-  let checked02 = 0;
-  for (const sec of [true, false]) {
-    for (const outage of [true, false]) {
-      for (const rec of [-1, 0, 1, 2, 3, 5]) {
-        const input = {
-          security_or_data_exposure: sec,
-          service_outage_tier1: outage,
-          recurrence_7d: rec,
-        };
-        const xmlRes = evaluateDmnTable(table02, input, { enforceCompleteDomain: true }).output;
-        const handlerRes = evaluateIncidentSeverity(input);
-        assert.equal(handlerRes.severity, xmlRes.severity, `DMN-02 severity drift for ${JSON.stringify(input)}`);
-        assert.equal(handlerRes.response_sla, xmlRes.response_sla);
-        assert.equal(handlerRes.pir_requirement, xmlRes.pir_requirement);
-        checked02 += 1;
+  // Exhaustive 4-axis monotonicity proof across all 72 valid states
+  for (const scope of ALLOWED_CHANGE_SCOPES) {
+    for (const tier of ALLOWED_SERVICE_TIERS) {
+      for (const rb of [true, false]) {
+        const rNoReg = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: false, has_automated_rollback: rb, service_tier: tier }).risk_level];
+        const rReg = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: true, has_automated_rollback: rb, service_tier: tier }).risk_level];
+        assert.ok(rReg >= rNoReg, `Monotonicity violated on regulated data for ${scope}/${tier}/rb=${rb}`);
+      }
+      for (const reg of [true, false]) {
+        const rWithRb = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: reg, has_automated_rollback: true, service_tier: tier }).risk_level];
+        const rNoRb = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: reg, has_automated_rollback: false, service_tier: tier }).risk_level];
+        assert.ok(rNoRb >= rWithRb, `Monotonicity violated on rollback for ${scope}/${tier}/reg=${reg}`);
+      }
+    }
+    for (const reg of [true, false]) {
+      for (const rb of [true, false]) {
+        const rT3 = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: 'tier-3' }).risk_level];
+        const rT2 = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: 'tier-2' }).risk_level];
+        const rT1 = RISK_RANK[evaluateChangeRisk({ change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: 'tier-1' }).risk_level];
+        assert.ok(rT1 >= rT2 && rT2 >= rT3, `Monotonicity violated on tier for ${scope}/reg=${reg}/rb=${rb}`);
       }
     }
   }
-  assert.equal(checked02, 24);
+  // 4th axis: change_scope sensitivity (critical >= app/workflow >= config/docs)
+  for (const reg of [true, false]) {
+    for (const rb of [true, false]) {
+      for (const tier of ALLOWED_SERVICE_TIERS) {
+        for (const critScope of ['iam_security_policy', 'database_schema']) {
+          for (const appScope of ['application_code', 'workflow_automation']) {
+            for (const lowScope of ['standard_config', 'documentation']) {
+              const rCrit = RISK_RANK[evaluateChangeRisk({ change_scope: critScope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier }).risk_level];
+              const rApp = RISK_RANK[evaluateChangeRisk({ change_scope: appScope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier }).risk_level];
+              const rLow = RISK_RANK[evaluateChangeRisk({ change_scope: lowScope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier }).risk_level];
+              assert.ok(rCrit >= rApp && rApp >= rLow, `Monotonicity violated on scope for reg=${reg}/rb=${rb}/${tier}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Fail-closed R9 for unknown, missing, or null inputs
+  assert.deepEqual(
+    evaluateChangeRisk({ change_scope: 'unknown_scope', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-3' }),
+    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R9' },
+  );
+  assert.deepEqual(
+    evaluateChangeRisk({ change_scope: 'database_schema', touches_regulated_data: undefined, has_automated_rollback: true, service_tier: 'tier-1' }),
+    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R9' },
+  );
+  assert.deepEqual(
+    evaluateChangeRisk(null),
+    { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R9' },
+  );
+});
+
+test('RCM-03: DMN-02 Incident Severity independent golden oracle (complete [0..inf) domain + fail-closed SEV-1)', () => {
+  const expectedDmn02 = ({ security_or_data_exposure, service_outage_tier1, recurrence_7d }) => {
+    if (
+      typeof security_or_data_exposure !== 'boolean' ||
+      typeof service_outage_tier1 !== 'boolean' ||
+      typeof recurrence_7d !== 'number' ||
+      !Number.isFinite(recurrence_7d)
+    ) {
+      return { severity: 'SEV-1', response_sla: '15m_SECURITY_COMMANDER', pir_requirement: 'MANDATORY_PIR_AND_RCM_UPDATE', dmn_rule: 'DMN-02 DEFAULT' };
+    }
+    if (security_or_data_exposure) {
+      return { severity: 'SEV-1', response_sla: '15m_SECURITY_COMMANDER', pir_requirement: 'MANDATORY_PIR_AND_RCM_UPDATE', dmn_rule: 'DMN-02 R1' };
+    }
+    if (service_outage_tier1) {
+      return { severity: 'SEV-2', response_sla: '2h_ONCALL_SRE', pir_requirement: 'MANDATORY_PIR_AND_TEST', dmn_rule: 'DMN-02 R2' };
+    }
+    if (recurrence_7d >= 3) {
+      return { severity: 'SEV-2', response_sla: '2h_ONCALL_SRE', pir_requirement: 'MANDATORY_PIR_AND_TEST', dmn_rule: 'DMN-02 R3' };
+    }
+    if (recurrence_7d >= 0 && recurrence_7d < 3) {
+      return { severity: 'SEV-3', response_sla: '1BD_QUEUE', pir_requirement: 'LOG_AND_TREND', dmn_rule: 'DMN-02 R4' };
+    }
+    return { severity: 'SEV-1', response_sla: '15m_SECURITY_COMMANDER', pir_requirement: 'MANDATORY_PIR_AND_RCM_UPDATE', dmn_rule: 'DMN-02 DEFAULT' };
+  };
+
+  for (const sec of [true, false]) {
+    for (const outage of [true, false]) {
+      for (const rec of [-1, 0, 0.5, 1, 2, 2.5, 3, 5, Number.NaN]) {
+        const input = { security_or_data_exposure: sec, service_outage_tier1: outage, recurrence_7d: rec };
+        assert.deepEqual(evaluateIncidentSeverity(input), expectedDmn02(input), `DMN-02 mismatch for ${JSON.stringify(input)}`);
+      }
+    }
+  }
+  // Corrupted fields with security_or_data_exposure=true must still fail closed via DEFAULT (no input fabrication)
+  assert.equal(evaluateIncidentSeverity({ security_or_data_exposure: true, service_outage_tier1: 'bad', recurrence_7d: 'bad' }).dmn_rule, 'DMN-02 DEFAULT');
+  assert.equal(evaluateIncidentSeverity(undefined).severity, 'SEV-1');
+});
+
+test('RCM-03: S-FEEL 1.5 trivalent logic, ISO-31-11 intervals, and all 7 DMN 1.5 hit policies conformance', () => {
+  // Trivalent FEEL §10.3.2.15: not(> 5) on null or NaN must return null (NOT true / fail-open)
+  assert.equal(evalFeelUnaryTest('not(> 5)', null), null);
+  assert.equal(matchesFeelUnaryTest('not(> 5)', null), false);
+  assert.equal(evalFeelUnaryTest('not(> 5)', Number.NaN), null);
+  assert.equal(matchesFeelUnaryTest('not(> 5)', Number.NaN), false);
+  assert.equal(matchesFeelUnaryTest('not(> 5)', 3), true);
+  assert.equal(matchesFeelUnaryTest('not(> 5)', 7), false);
+
+  // ISO-31-11 open/half-open interval list splitting
+  assert.deepEqual(splitFeelList(']1..5[, [10..20]'), [']1..5[', '[10..20]']);
+  assert.deepEqual(splitFeelList('[1..5[, [10..20]'), ['[1..5[', '[10..20]']);
+  assert.equal(matchesFeelUnaryTest(']1..5[, [10..20]', 1), false);
+  assert.equal(matchesFeelUnaryTest(']1..5[, [10..20]', 3), true);
+  assert.equal(matchesFeelUnaryTest(']1..5[, [10..20]', 5), false);
+  assert.equal(matchesFeelUnaryTest(']1..5[, [10..20]', 10), true);
+
+  // UNIQUE throws on multi-match
+  const uniqueMulti = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_U"><decisionTable id="T_U" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="out" typeRef="string"/>
+        <rule id="U1"><inputEntry><text>[1..5]</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+        <rule id="U2"><inputEntry><text>[3..8]</text></inputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.throws(() => evaluateDmnTable(uniqueMulti, { x: 4 }), /DMN_UNIQUE_MULTI_MATCH/);
+
+  // PRIORITY multi-column lexicographic tie-break
+  const prioTable = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_P"><decisionTable id="T_P" hitPolicy="PRIORITY">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="tier" typeRef="string"><outputValues><text>"HIGH","LOW"</text></outputValues></output>
+        <output id="O2" name="sla" typeRef="string"><outputValues><text>"15m","2h"</text></outputValues></output>
+        <rule id="P1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry><outputEntry><text>"2h"</text></outputEntry></rule>
+        <rule id="P2"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry><outputEntry><text>"15m"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.deepEqual(evaluateDmnTable(prioTable, { x: 2 }).output, { tier: 'HIGH', sla: '15m' });
+
+  // ANY: matching identical outputs passes, conflicting outputs throws
+  const anyTable = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_A"><decisionTable id="T_A" hitPolicy="ANY">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="res" typeRef="string"/>
+        <rule id="A1"><inputEntry><text>[1..10]</text></inputEntry><outputEntry><text>"OK"</text></outputEntry></rule>
+        <rule id="A2"><inputEntry><text>[1..5]</text></inputEntry><outputEntry><text>"OK"</text></outputEntry></rule>
+        <rule id="A3"><inputEntry><text>[8..10]</text></inputEntry><outputEntry><text>"CONFLICT"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.equal(evaluateDmnTable(anyTable, { x: 3 }).output.res, 'OK');
+  assert.throws(() => evaluateDmnTable(anyTable, { x: 9 }), /DMN_ANY_CONFLICT/);
+
+  // COLLECT (plain, COUNT, SUM, MIN, MAX) incl. empty matches -> [] / 0 / null
+  const collectPlain = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_C"><decisionTable id="T_C" hitPolicy="COLLECT">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="score" typeRef="number"/>
+        <rule id="C1"><inputEntry><text>&gt;= 1</text></inputEntry><outputEntry><text>10</text></outputEntry></rule>
+        <rule id="C2"><inputEntry><text>&gt;= 5</text></inputEntry><outputEntry><text>25</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.deepEqual(evaluateDmnTable(collectPlain, { x: 0 }).output, []);
+  assert.deepEqual(evaluateDmnTable(collectPlain, { x: 6 }).output, [{ score: 10 }, { score: 25 }]);
+
+  const collectCount = { ...collectPlain, aggregation: 'COUNT' };
+  assert.equal(evaluateDmnTable(collectCount, { x: 0 }).output, 0);
+  assert.equal(evaluateDmnTable(collectCount, { x: 6 }).output, 2);
+
+  const collectSum = { ...collectPlain, aggregation: 'SUM' };
+  assert.equal(evaluateDmnTable(collectSum, { x: 0 }).output, null);
+  assert.equal(evaluateDmnTable(collectSum, { x: 6 }).output, 35);
+  assert.equal(evaluateDmnTable({ ...collectPlain, aggregation: 'MIN' }, { x: 6 }).output, 10);
+  assert.equal(evaluateDmnTable({ ...collectPlain, aggregation: 'MAX' }, { x: 6 }).output, 25);
+
+  // RULE ORDER & OUTPUT ORDER
+  const ruleOrder = { ...prioTable, hitPolicy: 'RULE ORDER' };
+  assert.deepEqual(evaluateDmnTable(ruleOrder, { x: 2 }).ruleId, ['P1', 'P2']);
+  assert.deepEqual(evaluateDmnTable(ruleOrder, { x: -1 }).output, []);
+
+  const outputOrder = { ...prioTable, hitPolicy: 'OUTPUT ORDER' };
+  assert.deepEqual(evaluateDmnTable(outputOrder, { x: 2 }).ruleId, ['P2', 'P1']);
+  assert.deepEqual(evaluateDmnTable(outputOrder, { x: -1 }).output, []);
 });
 
 test('RCM-01/02/03: processJiraWebhook enforces HMAC, SoD, DMN-01 and idempotent replay', () => {
@@ -393,7 +560,7 @@ test('RCM-01/02/03: processJiraWebhook enforces HMAC, SoD, DMN-01 and idempotent
   const first = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store });
   assert.equal(first.status, 201);
   assert.equal(first.duplicate, false);
-  assert.equal(first.decision.dmn_rule, 'DMN-01 R5');
+  assert.equal(first.decision.dmn_rule, 'DMN-01 R8');
   assert.equal(first.ticket.status, 'AUTO_APPROVED');
 
   // Replay same change_id -> 200 IDEMPOTENT_REPLAY without creating duplicate ticket
@@ -404,7 +571,7 @@ test('RCM-01/02/03: processJiraWebhook enforces HMAC, SoD, DMN-01 and idempotent
   assert.equal(store.size(), 1);
 });
 
-test('RCM-06 (F-20): event-log-miner derives CHG-01 transitions from BPMN XML graph and handles conformant, non-conformant, and explicit NULL cases', () => {
+test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and catches approval/rejection bypasses', () => {
   const chgXml = fs.readFileSync(path.join(BPMN_DIR, 'CHG-01-change-approval-collaboration.bpmn'), 'utf8');
   const graph = extractBpmnTransitionGraph(chgXml);
 
@@ -412,14 +579,20 @@ test('RCM-06 (F-20): event-log-miner derives CHG-01 transitions from BPMN XML gr
   assert.ok(graph.endMilestones.has('CLOSED'));
   assert.ok(graph.transitions.get('REQUEST_SUBMITTED').has('RISK_EVALUATED'));
   assert.equal(graph.transitions.get('REQUEST_SUBMITTED').has('CHANGE_DEPLOYED'), false, 'Bypassing approval must not be valid in BPMN graph');
+  assert.equal(graph.transitions.get('APPROVAL_REJECTED').has('CHANGE_DEPLOYED'), false, 'Rejected change must never transition to CHANGE_DEPLOYED');
 
   // Conformant traces derived from CHG-01 BPMN
-  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_DECIDED', 'CHANGE_DEPLOYED', 'CLOSED'], graph).conformant, true);
-  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_DECIDED', 'CHANGE_DEPLOYED', 'COMPENSATED_AND_ESCALATED', 'CLOSED'], graph).conformant, true);
-  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_DECIDED', 'CLOSED'], graph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_GRANTED', 'CHANGE_DEPLOYED', 'CLOSED'], graph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_GRANTED', 'CHANGE_DEPLOYED', 'COMPENSATED_AND_ESCALATED', 'CLOSED'], graph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_REJECTED', 'CLOSED'], graph).conformant, true);
+  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'APPROVAL_REJECTED', 'CLOSED'], graph).conformant, true); // HMAC/SoD rejection path
   assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'CLOSED'], graph).conformant, true); // 24h SLA timeout path
 
-  // Non-conformant traces
+  // Non-conformant traces (including rejected-then-deployed bypass!)
+  const rejectedThenDeployed = checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'APPROVAL_REJECTED', 'CHANGE_DEPLOYED', 'CLOSED'], graph);
+  assert.equal(rejectedThenDeployed.conformant, false);
+  assert.ok(rejectedThenDeployed.violations.includes('illegal_transition:APPROVAL_REJECTED->CHANGE_DEPLOYED'));
+
   const bypass = checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'CHANGE_DEPLOYED', 'CLOSED'], graph);
   assert.equal(bypass.conformant, false);
   assert.ok(bypass.violations.includes('illegal_transition:REQUEST_SUBMITTED->CHANGE_DEPLOYED'));
@@ -449,7 +622,7 @@ test('RCM-06 (F-20): event-log-miner derives CHG-01 transitions from BPMN XML gr
   assert.equal(full.chg01_first_pass_pct, 50);
   assert.equal(full.cycle_time_minutes.p50, 60);
   assert.equal(full.cycle_time_minutes.p90, 140);
-  assert.equal(full.dmn_rule_distribution['DMN-01 R5'], 2);
+  assert.equal(full.dmn_rule_distribution['DMN-01 R8'], 2);
 
   // Process filter for INC-01 (only 2 cases) triggers statistical SKIP guard with explicit NULLs
   const incOnly = mineEventLog(events, { processId: 'INC-01', minCases: 5 });

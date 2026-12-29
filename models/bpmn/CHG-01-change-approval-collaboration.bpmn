@@ -2,7 +2,7 @@
 <!--
   SPDX-License-Identifier: MIT
   Model: CHG-01 · Enterprise Change & CAB Approval Collaboration (OMG BPMN 2.0.2 + DI)
-  Origin: 100% synthetic enterprise reference architecture (ORIGINAL_SYNTHESIS)
+  Origin: 100% synthetic enterprise reference architecture
 -->
 <bpmn:definitions
   xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -10,10 +10,16 @@
   xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
   xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:inc01="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
   id="Defs_CHG_01"
   targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
   expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
   typeLanguage="http://www.w3.org/2001/XMLSchema">
+
+  <bpmn:import
+    importType="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    location="INC-01-incident-triage-escalation.bpmn"
+    namespace="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"/>
 
   <bpmn:message id="Msg_RFC_01" name="Signed Change Request (HMAC-SHA256)"/>
   <bpmn:message id="Msg_Approved_01" name="Approval Token &amp; Release Window"/>
@@ -42,6 +48,7 @@
         <bpmn:flowNodeRef>Catch_Rejected_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Catch_SlaTimeout_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Task_ExecuteRelease_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_VerifyReleaseHealth_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Boundary_DeployError_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Boundary_CompRollback_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Task_AutoRollback_01</bpmn:flowNodeRef>
@@ -61,7 +68,7 @@
       <bpmn:outgoing>SF_E01</bpmn:outgoing>
     </bpmn:startEvent>
 
-    <bpmn:sendTask id="Task_SubmitRFC_01" name="Submit RFC via HMAC-signed webhook">
+    <bpmn:sendTask id="Task_SubmitRFC_01" name="Submit RFC via HMAC-signed webhook" messageRef="Msg_RFC_01">
       <bpmn:documentation>Submits the structured change request payload signed with HMAC-SHA256 (RCM-01).</bpmn:documentation>
       <bpmn:incoming>SF_E01</bpmn:incoming>
       <bpmn:outgoing>SF_E02</bpmn:outgoing>
@@ -94,39 +101,45 @@
       <bpmn:incoming>SF_E05</bpmn:incoming>
       <bpmn:outgoing>SF_E12</bpmn:outgoing>
       <bpmn:timerEventDefinition id="TimerDef_Sla_01">
-        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT24H</bpmn:timeDuration>
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">duration("PT24H")</bpmn:timeDuration>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
 
     <bpmn:serviceTask id="Task_ExecuteRelease_01" name="Execute gated production release">
-      <bpmn:documentation>Executes the approved production deployment and runs automated smoke verification.</bpmn:documentation>
+      <bpmn:documentation>Executes the approved production deployment and records release artifacts for compensation if post-deploy verification fails.</bpmn:documentation>
       <bpmn:incoming>SF_E06</bpmn:incoming>
-      <bpmn:outgoing>SF_E07</bpmn:outgoing>
+      <bpmn:outgoing>SF_E06b</bpmn:outgoing>
     </bpmn:serviceTask>
 
-    <bpmn:boundaryEvent id="Boundary_DeployError_01" name="Smoke test / release failure" attachedToRef="Task_ExecuteRelease_01" cancelActivity="true">
-      <bpmn:documentation>Interrupts release execution on smoke test or deployment failure (RCM-05).</bpmn:documentation>
-      <bpmn:outgoing>SF_E08a</bpmn:outgoing>
-      <bpmn:errorEventDefinition id="ErrDef_Deploy_01" errorRef="Err_DeployFailure_01"/>
-    </bpmn:boundaryEvent>
-
-    <bpmn:boundaryEvent id="Boundary_CompRollback_01" name="Rollback triggered" attachedToRef="Task_ExecuteRelease_01" cancelActivity="false">
-      <bpmn:documentation>Non-interrupting compensation handler attached to production release execution.</bpmn:documentation>
-      <bpmn:compensateEventDefinition id="CompDef_Deploy_01" activityRef="Task_ExecuteRelease_01"/>
+    <bpmn:boundaryEvent id="Boundary_CompRollback_01" name="Rollback triggered" attachedToRef="Task_ExecuteRelease_01">
+      <bpmn:documentation>OMG BPMN 2.0.2 compensation boundary attached to completed production release execution.</bpmn:documentation>
+      <bpmn:compensateEventDefinition id="CompDef_Deploy_01"/>
     </bpmn:boundaryEvent>
 
     <bpmn:serviceTask id="Task_AutoRollback_01" name="Run automated deterministic rollback" isForCompensation="true">
       <bpmn:documentation>Executes deterministic automated rollback to restore last known good release.</bpmn:documentation>
     </bpmn:serviceTask>
 
+    <bpmn:serviceTask id="Task_VerifyReleaseHealth_01" name="Run post-deploy smoke &amp; health checks">
+      <bpmn:documentation>Verifies production service health after Task_ExecuteRelease_01 completes; throws ERR_DEPLOY_SMOKE_FAIL on failure.</bpmn:documentation>
+      <bpmn:incoming>SF_E06b</bpmn:incoming>
+      <bpmn:outgoing>SF_E07</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="Boundary_DeployError_01" name="Smoke test / health failure" attachedToRef="Task_VerifyReleaseHealth_01" cancelActivity="true">
+      <bpmn:documentation>Interrupts post-deploy verification on smoke test failure and triggers compensation of the completed release task (RCM-05).</bpmn:documentation>
+      <bpmn:outgoing>SF_E08a</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrDef_Deploy_01" errorRef="Err_DeployFailure_01"/>
+    </bpmn:boundaryEvent>
+
     <bpmn:intermediateThrowEvent id="Throw_CompRollback_01" name="Trigger automated rollback">
-      <bpmn:documentation>Throws compensation event targeting Task_ExecuteRelease_01 rollback handler.</bpmn:documentation>
+      <bpmn:documentation>Throws compensation event targeting completed Task_ExecuteRelease_01 rollback handler (OMG BPMN 2.0.2 §13.3.1).</bpmn:documentation>
       <bpmn:incoming>SF_E08a</bpmn:incoming>
       <bpmn:outgoing>SF_E08b</bpmn:outgoing>
       <bpmn:compensateEventDefinition id="CompThrowDef_01" activityRef="Task_ExecuteRelease_01"/>
     </bpmn:intermediateThrowEvent>
 
-    <bpmn:callActivity id="Call_OpenIncident_01" name="Escalate to Incident Triage (INC-01)" calledElement="Process_SRE_02">
+    <bpmn:callActivity id="Call_OpenIncident_01" name="Escalate to Incident Triage (INC-01)" calledElement="inc01:Process_SRE_02">
       <bpmn:documentation>Invokes INC-01 SRE Incident Triage &amp; Remediation following failed release rollback.</bpmn:documentation>
       <bpmn:incoming>SF_E08b</bpmn:incoming>
       <bpmn:outgoing>SF_E09</bpmn:outgoing>
@@ -171,7 +184,8 @@
     <bpmn:sequenceFlow id="SF_E04" sourceRef="GW_WaitCAB_01" targetRef="Catch_Rejected_01"/>
     <bpmn:sequenceFlow id="SF_E05" sourceRef="GW_WaitCAB_01" targetRef="Catch_SlaTimeout_01"/>
     <bpmn:sequenceFlow id="SF_E06" sourceRef="Catch_Approved_01" targetRef="Task_ExecuteRelease_01"/>
-    <bpmn:sequenceFlow id="SF_E07" sourceRef="Task_ExecuteRelease_01" targetRef="End_ChangeReleased_01"/>
+    <bpmn:sequenceFlow id="SF_E06b" sourceRef="Task_ExecuteRelease_01" targetRef="Task_VerifyReleaseHealth_01"/>
+    <bpmn:sequenceFlow id="SF_E07" sourceRef="Task_VerifyReleaseHealth_01" targetRef="End_ChangeReleased_01"/>
     <bpmn:sequenceFlow id="SF_E08a" sourceRef="Boundary_DeployError_01" targetRef="Throw_CompRollback_01"/>
     <bpmn:sequenceFlow id="SF_E08b" sourceRef="Throw_CompRollback_01" targetRef="Call_OpenIncident_01"/>
     <bpmn:sequenceFlow id="SF_E09" sourceRef="Call_OpenIncident_01" targetRef="End_IncidentOpened_01"/>
@@ -257,7 +271,7 @@
       <bpmn:outgoing>SF_G05</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:sendTask id="Task_SendApproval_01" name="Emit signed approval &amp; update ITSM ticket">
+    <bpmn:sendTask id="Task_SendApproval_01" name="Emit signed approval &amp; update ITSM ticket" messageRef="Msg_Approved_01">
       <bpmn:documentation>Emits signed approval token and updates the idempotent ITSM ticket record.</bpmn:documentation>
       <bpmn:incoming>SF_G05</bpmn:incoming>
       <bpmn:outgoing>SF_G06</bpmn:outgoing>
@@ -275,7 +289,7 @@
       <bpmn:outgoing>SF_G07</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:sendTask id="Task_SendRejection_01" name="Emit rejection &amp; audit trail entry">
+    <bpmn:sendTask id="Task_SendRejection_01" name="Emit rejection &amp; audit trail entry" messageRef="Msg_Rejected_01">
       <bpmn:documentation>Dispatches rejection notice and writes immutable audit trail record.</bpmn:documentation>
       <bpmn:incoming>SF_G07</bpmn:incoming>
       <bpmn:outgoing>SF_G08</bpmn:outgoing>
@@ -344,26 +358,29 @@
         <dc:Bounds x="600" y="70" width="170" height="80"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Boundary_CompRollback_01" bpmnElement="Boundary_CompRollback_01">
-        <dc:Bounds x="622" y="132" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="560" y="168" width="76" height="24"/></bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Shape_Boundary_DeployError_01" bpmnElement="Boundary_DeployError_01">
-        <dc:Bounds x="712" y="132" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="748" y="160" width="90" height="28"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="667" y="132" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="585" y="168" width="76" height="24"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Task_AutoRollback_01" bpmnElement="Task_AutoRollback_01">
-        <dc:Bounds x="560" y="200" width="160" height="80"/>
+        <dc:Bounds x="605" y="200" width="160" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_VerifyReleaseHealth_01" bpmnElement="Task_VerifyReleaseHealth_01">
+        <dc:Bounds x="830" y="70" width="170" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_DeployError_01" bpmnElement="Boundary_DeployError_01">
+        <dc:Bounds x="897" y="132" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="936" y="160" width="90" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Throw_CompRollback_01" bpmnElement="Throw_CompRollback_01">
-        <dc:Bounds x="800" y="222" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="774" y="262" width="88" height="28"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="960" y="222" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="934" y="262" width="88" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Call_OpenIncident_01" bpmnElement="Call_OpenIncident_01">
-        <dc:Bounds x="910" y="200" width="180" height="80"/>
+        <dc:Bounds x="1060" y="200" width="180" height="80"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_End_IncidentOpened_01" bpmnElement="End_IncidentOpened_01">
-        <dc:Bounds x="1160" y="222" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="1132" y="262" width="92" height="28"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="1300" y="222" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="1272" y="262" width="92" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_End_ChangeReleased_01" bpmnElement="End_ChangeReleased_01">
         <dc:Bounds x="1440" y="92" width="36" height="36"/>
@@ -445,21 +462,22 @@
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_MF_CHG_Approved" bpmnElement="MF_CHG_Approved">
         <di:waypoint x="1205" y="720"/>
-        <di:waypoint x="1205" y="530"/>
-        <di:waypoint x="1320" y="530"/>
-        <di:waypoint x="1320" y="58"/>
+        <di:waypoint x="1205" y="525"/>
+        <di:waypoint x="1510" y="525"/>
+        <di:waypoint x="1510" y="58"/>
         <di:waypoint x="518" y="58"/>
         <di:waypoint x="518" y="92"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="960" y="42" width="150" height="16"/></bpmndi:BPMNLabel>
+        <bpmndi:BPMNLabel><dc:Bounds x="960" y="40" width="150" height="16"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_MF_CHG_Rejected" bpmnElement="MF_CHG_Rejected">
-        <di:waypoint x="1290" y="870"/>
-        <di:waypoint x="1315" y="870"/>
-        <di:waypoint x="1315" y="545"/>
+        <di:waypoint x="1205" y="910"/>
+        <di:waypoint x="1205" y="928"/>
+        <di:waypoint x="1490" y="928"/>
+        <di:waypoint x="1490" y="545"/>
         <di:waypoint x="472" y="545"/>
         <di:waypoint x="472" y="355"/>
         <di:waypoint x="500" y="355"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="830" y="530" width="130" height="16"/></bpmndi:BPMNLabel>
+        <bpmndi:BPMNLabel><dc:Bounds x="830" y="528" width="130" height="16"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_E01" bpmnElement="SF_E01">
         <di:waypoint x="156" y="240"/>
@@ -488,26 +506,30 @@
         <di:waypoint x="536" y="110"/>
         <di:waypoint x="600" y="110"/>
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Edge_SF_E07" bpmnElement="SF_E07">
+      <bpmndi:BPMNEdge id="Edge_SF_E06b" bpmnElement="SF_E06b">
         <di:waypoint x="770" y="110"/>
+        <di:waypoint x="830" y="110"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_E07" bpmnElement="SF_E07">
+        <di:waypoint x="1000" y="110"/>
         <di:waypoint x="1440" y="110"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_Assoc_Rollback_01" bpmnElement="Assoc_Rollback_01">
-        <di:waypoint x="640" y="168"/>
-        <di:waypoint x="640" y="200"/>
+        <di:waypoint x="685" y="168"/>
+        <di:waypoint x="685" y="200"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_E08a" bpmnElement="SF_E08a">
-        <di:waypoint x="730" y="168"/>
-        <di:waypoint x="730" y="240"/>
-        <di:waypoint x="800" y="240"/>
+        <di:waypoint x="915" y="168"/>
+        <di:waypoint x="915" y="240"/>
+        <di:waypoint x="960" y="240"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_E08b" bpmnElement="SF_E08b">
-        <di:waypoint x="836" y="240"/>
-        <di:waypoint x="910" y="240"/>
+        <di:waypoint x="996" y="240"/>
+        <di:waypoint x="1060" y="240"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_E09" bpmnElement="SF_E09">
-        <di:waypoint x="1090" y="240"/>
-        <di:waypoint x="1160" y="240"/>
+        <di:waypoint x="1240" y="240"/>
+        <di:waypoint x="1300" y="240"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_E10" bpmnElement="SF_E10">
         <di:waypoint x="536" y="355"/>

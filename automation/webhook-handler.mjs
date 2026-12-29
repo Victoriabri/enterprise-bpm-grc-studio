@@ -149,7 +149,7 @@ export function validateChangeRequest(payload) {
 
 /**
  * Direct XML-backed evaluator for models/dmn/DMN-01-change-risk-matrix.dmn (Hit Policy: FIRST).
- * Enforces complete input domain fail-closed to DMN-01 R6 (CRITICAL / CAB_DUAL_APPROVAL).
+ * Enforces complete input domain fail-closed to DMN-01 R9 (CRITICAL / CAB_DUAL_APPROVAL).
  */
 export function evaluateChangeRisk(input) {
   const result = evaluateDmnTable(DMN01_TABLE, input, { enforceCompleteDomain: true });
@@ -165,20 +165,6 @@ export function evaluateChangeRisk(input) {
  * Any unknown, missing, or out-of-domain input fails closed via <defaultOutputEntry> to SEV-1.
  */
 export function evaluateIncidentSeverity(input) {
-  if (input && typeof input === 'object' && input.security_or_data_exposure === true) {
-    const r1 = evaluateDmnTable(DMN02_TABLE, {
-      security_or_data_exposure: true,
-      service_outage_tier1: false,
-      recurrence_7d: 1,
-    });
-    return {
-      severity: r1.output.severity,
-      response_sla: r1.output.response_sla,
-      pir_requirement: r1.output.pir_requirement,
-      dmn_rule: r1.ruleId ? r1.ruleId.replace(/^INC_/, 'DMN-02 ') : 'DMN-02 DEFAULT',
-    };
-  }
-
   const result = evaluateDmnTable(DMN02_TABLE, input, { enforceCompleteDomain: true });
   return {
     severity: result.output.severity,
