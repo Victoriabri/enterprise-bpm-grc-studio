@@ -8,7 +8,7 @@
 
 This studio implements the **Dual Standard** pattern for auditable Business Process Management:
 
-1. **Canonical Machine-Readable Models (`models/bpmn/`, `models/dmn/`):** Standards-compliant OMG BPMN 2.0.2 XML (with complete BPMN DI shapes and edge waypoints) and OMG DMN 1.5 XML (with DRD requirements and fail-closed defaults: catch-all `R9` in `DMN-01`, `<defaultOutputEntry>` in `DMN-02`).
+1. **Canonical Machine-Readable Models (`models/bpmn/`, `models/dmn/`):** Standards-compliant OMG BPMN 2.0.2 XML (with complete BPMN DI shapes and edge waypoints) and OMG DMN 1.5 XML (with DRD requirements and fail-closed `<defaultOutputEntry>` fallbacks in both `DMN-01` (`CHG_R1..R8`) and `DMN-02` (`INC_R1..R4`)).
 2. **Human-Readable Derived Views (Mermaid + RCM):** Accessible colorblind-safe (Okabe-Ito) Mermaid diagrams and concise GRC control matrices synchronized to the canonical XML IDs and continuously verified in CI.
 
 ```mermaid
@@ -39,14 +39,14 @@ flowchart LR
 | :--- | :--- | :--- |
 | `models/bpmn/CHG-01-change-approval-collaboration.bpmn` | OMG BPMN 2.0.2 XML | Multi-pool Change Management collaboration (`Event-Based Gateway`, `Boundary Error`, `Compensation`, `Call Activity` to `INC-01`, full BPMN DI). |
 | `models/bpmn/INC-01-incident-triage-escalation.bpmn` | OMG BPMN 2.0.2 XML | Incident Triage & Escalation (`Black-Box Pool`, `Embedded Sub-Process`, `Escalation` & `Non-Interrupting Timer` SLA boundary events, full BPMN DI). |
-| `models/dmn/DMN-01-change-risk-matrix.dmn` | OMG DMN 1.5 XML | `FIRST` hit-policy Change Risk & Approval Matrix (`9` rules: monotonic `R1..R8` covering all `72` valid input states + fail-closed `R9` catch-all `CRITICAL / CAB_DUAL_APPROVAL`). |
-| `models/dmn/DMN-02-incident-severity-routing.dmn` | OMG DMN 1.5 XML | `PRIORITY` hit-policy Incident Severity & SLA routing (`4` rules covering `recurrence_7d >= 0` + `<outputValues>` + fail-closed `<defaultOutputEntry>` `SEV-1`). |
+| `models/dmn/DMN-01-change-risk-matrix.dmn` | OMG DMN 1.5 XML | `FIRST` hit-policy Change Risk & Approval Matrix (`8` rules: monotonic `CHG_R1..R8` covering all `72` valid input states + fail-closed `<defaultOutputEntry>` `CRITICAL / CAB_DUAL_APPROVAL`). |
+| `models/dmn/DMN-02-incident-severity-routing.dmn` | OMG DMN 1.5 XML | `UNIQUE` hit-policy Incident Severity & SLA routing (`4` disjoint rules `INC_R1..R4` covering `recurrence_7d >= 0` + `<outputValues>` + fail-closed `<defaultOutputEntry>` `SEV-1`). |
 | `governance/RCM_Control_Matrix.md` | GRC Documentation | SOX / Big-4 ITGC Risk & Control Matrix (`RCM-01..06`) with Inherent/Residual Risk, ToD vs. ToE separation, IPE (`COSO P13`), and 7-year evidence retention. |
-| `governance/CASE_STUDY_AS_IS_TO_BE.md` | Lean BPM Case Study | End-to-end As-Is → To-Be redesign of Change & Incident Governance with SIPOC, VA/BVA/NVA time analysis, and Devil's Quadrangle trade-offs. |
-| `automation/webhook-handler.mjs` | Zero-Dep Node.js ESM | Fail-closed HMAC-SHA256 webhook verifier, JSON schema & Segregation of Duties enforcer, DMN-01/DMN-02 engine, and idempotent mock Jira store. |
-| `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing dual-timestamp Waiting vs. Service vs. Lead Time, DFG bottlenecks, SLA breaches (`24h`/`30m`), BPMN conformance (`CHG-01` & `INC-01`), and `CHG↔INC` correlation. |
-| `automation/generate-synthetic-log.mjs` | Zero-Dep PRNG Generator | Deterministic Mulberry32 generator (`seed=20260301`) producing 320 dual-timestamp synthetic cases (`220 CHG-01` + `100 INC-01`) in `automation/sample-event-log.json`. |
-| `automation/n8n-change-governance.blueprint.json` | Importable n8n D7 Blueprint | Inactive (`active: false`) n8n JSON workflow with `disabled: true` egress nodes, `meta.error_router_required: true`, and `$env.*` placeholders. |
+| `governance/CASE_STUDY_AS_IS_TO_BE.md` | Lean BPM Case Study | End-to-end As-Is → To-Be redesign of Change & Incident Governance with SIPOC, VA/BVA/NVA time analysis calibrated 1:1 to `event-log-miner.mjs`, and Devil's Quadrangle trade-offs. |
+| `automation/webhook-handler.mjs` | Zero-Dep Node.js ESM | Fail-closed HMAC-SHA256 webhook verifier, JSON schema & mandatory-`approver_id` Segregation of Duties enforcer, DMN-01/DMN-02 engine, and idempotent mock Jira store. |
+| `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing dual-timestamp Waiting vs. Service vs. Lead Time, union-interval flow efficiency, DFG bottlenecks, SLA breaches (`24h` CHG-01; DMN-02 severity-aligned `15m`/`2h`/`1BD` INC-01), BPMN XML conformance (`CHG-01` & `INC-01` incl. `PIR_PUBLISHED` milestone), `CHG↔INC` correlation, and `IPE-01` schema + SHA-256 verification. |
+| `automation/generate-synthetic-log.mjs` | Zero-Dep PRNG Generator | Deterministic Mulberry32 generator (`seed=20260301`) producing 320 dual-timestamp synthetic cases (`220 CHG-01` + `100 INC-01`) in `automation/sample-event-log.json` conforming to `automation/schemas/event-log.schema.json`. |
+| `automation/n8n-change-governance.blueprint.json` | Importable n8n Draft Blueprint | Inactive (`active: false`) n8n JSON workflow evaluating all `DMN-01` rules (`R1..R8`), with `disabled: true` egress nodes, `meta.error_router_required: true`, and `$env.*` placeholders. |
 | `automation/render-di-svg.mjs` | Zero-Dep SVG Renderer | Deterministic `<bpmndi:BPMNDiagram>` & `<dmndi:DMNDI>` to SVG renderer with accessible Okabe-Ito palette (`docs/diagrams/*.svg`). |
 | `tools/validate-models.mjs` | Zero-Dep XML Linter | Anti-XXE BPMN 2.0.2 & DMN 1.5 validator checking soundness, Pool/Message rules, BPMN DI coverage, hit policies, and fail-closed defaults. |
 | `tests/governance.test.mjs` | `node:test` Suite | Offline end-to-end tests covering XML validation (positive & negative fixtures), HMAC/SoD/DMN parity, and process mining KPIs. |
@@ -96,10 +96,20 @@ Generated deterministically from `<bpmndi:BPMNDiagram>` and `<dmndi:DMNDI>` via 
 
 ## Governance & Process Mining Highlights
 
-- **Formal BPMN 2.0.2 Patterns:** Multi-pool collaboration with strict `SequenceFlow` (intra-pool) vs. `MessageFlow` (inter-pool) isolation, `Event-Based Gateway` CAB timeout handling, post-deploy health check interrupting `Boundary Error` triggering OMG §13.3.1 `Compensation` on the completed release task, `Call Activity` invocation of `INC-01` via `<bpmn:import>` + None Start Event, and `Embedded Sub-Process` with non-interrupting 30-minute SLA timer updates.
-- **Deterministic DMN 1.5 & S-FEEL 1.5 Conformance:** Full 72-state golden truth-table and 4-axis monotonicity verification for `DMN-01` (`R1..R9`), complete `[0..∞)` domain coverage for `DMN-02` (`R1..R4` + `<defaultOutputEntry>`), and standalone S-FEEL 1.5 three-valued logic & 7 hit-policy conformance tests (`UNIQUE`, `FIRST`, `PRIORITY`, `ANY`, `COLLECT`, `RULE ORDER`, `OUTPUT ORDER`).
-- **GRC Traceability & Lean Redesign:** See [governance/RCM_Control_Matrix.md](governance/RCM_Control_Matrix.md) for the SOX/Big-4 ITGC `RCM-01..06` matrix (Inherent/Residual Risk, ToD vs. ToE, IPE, retention) and [governance/CASE_STUDY_AS_IS_TO_BE.md](governance/CASE_STUDY_AS_IS_TO_BE.md) for the As-Is → To-Be SIPOC, VA/BVA/NVA, and Devil's Quadrangle analysis.
-- **Security Posture:** See [SECURITY.md](SECURITY.md) for HMAC `timingSafeEqual`, SoD enforcement, anti-XXE XML validation, and pinned SHA-40 GitHub Actions.
+- **Formal BPMN 2.0.2 Patterns:** Multi-pool collaboration with strict `SequenceFlow` (intra-pool) vs. `MessageFlow` (inter-pool) isolation, `Event-Based Gateway` CAB timeout handling, post-deploy health check interrupting `Boundary Error` triggering OMG §13.3.1 `Compensation` on the completed `Task_ExecuteRelease_01` activity, `Call Activity` invocation of `INC-01` via `<bpmn:import>` + None Start Event, and `Embedded Sub-Process` with non-interrupting 30-minute SLA timer updates.
+- **Deterministic DMN 1.5 & S-FEEL 1.5 Subset Conformance:** Full 72-state golden truth-table and 4-axis monotonicity verification for `DMN-01` (`CHG_R1..R8` + `<defaultOutputEntry>`), complete `[0..∞)` domain coverage for `DMN-02` (`UNIQUE` `INC_R1..R4` + `<defaultOutputEntry>`), and standalone S-FEEL 1.5 subset three-valued logic & 7 hit-policy conformance tests (`UNIQUE`, `FIRST`, `PRIORITY`, `ANY`, `COLLECT`, `RULE ORDER`, `OUTPUT ORDER`).
+- **GRC Traceability & Lean Redesign:** See [governance/RCM_Control_Matrix.md](governance/RCM_Control_Matrix.md) for the SOX/Big-4 ITGC `RCM-01..06` matrix (Inherent/Residual Risk, ToD vs. ToE, `IPE-01..03`, retention) and [governance/CASE_STUDY_AS_IS_TO_BE.md](governance/CASE_STUDY_AS_IS_TO_BE.md) for the As-Is → To-Be SIPOC, live-calibrated VA/BVA/NVA metrics, and Devil's Quadrangle analysis.
+- **Security Posture:** See [SECURITY.md](SECURITY.md) for HMAC `timingSafeEqual`, mandatory-`approver_id` SoD enforcement, anti-XXE XML validation, and pinned SHA-40 GitHub Actions.
+
+---
+
+## Technical Scope & Buy-before-Build Boundaries
+
+To preserve zero runtime dependencies (`0` external packages, `MIT` license) and avoid diminishing-returns reimplementation of heavy international standards in pure JavaScript, this studio explicitly scopes its offline engines as follows:
+
+- **OMG BPMN 2.0.2 Validation (`tools/validate-models.mjs`):** Performs deterministic structural soundness, Pool/Message isolation, BPMN DI coverage, and anti-XXE checks offline. It does **not** vendor or validate against proprietary OMG `BPMN20.xsd` schemas or perform formal Petri-net / WF-net reachability (for formal XSD/MIWG certification in production CI, integrate standard tools such as `xmllint` against official XSDs or Camunda Modeler / `bpmn-moddle`).
+- **OMG DMN 1.5 / FEEL Engine (`automation/dmn-evaluator.mjs`):** Implements a deterministic **S-FEEL 1.5 subset** (unary tests, intervals, disjunctions, negation, DRD isolation, 7 hit policies, fail-closed `<defaultOutputEntry>`). It does **not** implement full FEEL 1.5 boxed expressions, ISO-8601 temporal arithmetic, or the full `dmn-tck` Level 2/3 suite (for full TCK certification, adopt standard engines such as Drools DMN or Feel-Scala).
+- **Process Mining (`automation/event-log-miner.mjs`):** Computes **DFG bottleneck analysis, dual-timestamp Waiting/Service/Lead decomposition, union-interval flow efficiency, SLA breach detection, and BPMN XML transition + mandatory-milestone conformance** over JSON logs (`automation/schemas/event-log.schema.json`). It does **not** implement IEEE 1849 XES / OCEL 2.0 ingestion or A* *Optimal Alignments* (for full academic mining, integrate dedicated engines in an isolated analytics pipeline).
 
 ---
 

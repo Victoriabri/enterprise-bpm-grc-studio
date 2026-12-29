@@ -60,7 +60,7 @@
     <informationRequirement id="IR_IS_3"><requiredInput href="#Input_Recurrence7d"/></informationRequirement>
     <authorityRequirement id="AR_IS_1"><requiredAuthority href="#KS_IncidentPolicy"/></authorityRequirement>
 
-    <decisionTable id="Table_DMN_02_IncidentSeverity" hitPolicy="PRIORITY">
+    <decisionTable id="Table_DMN_02_IncidentSeverity" hitPolicy="UNIQUE">
       <input id="In_SecExp" label="Security or Data Exposure">
         <inputExpression id="InExpr_SecExp" typeRef="boolean"><text>security_or_data_exposure</text></inputExpression>
       </input>
