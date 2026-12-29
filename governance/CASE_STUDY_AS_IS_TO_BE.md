@@ -31,7 +31,7 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 - **`BVA` (Business Value-Adding):** Required by security, compliance, or SOX ITGC governance (`RCM-01..06`, HMAC, SoD, PIR) even though the end customer does not pay for it directly.
 - **`NVA` (Non-Value-Adding / *Muda*):** Waiting queues, manual re-keying, clarification rework, redundant approvals, or manual audit chasing.
 
-*Synthetic baseline vs. live `To-Be` telemetry (`automation/sample-event-log.json`, deterministic `seed=20260301`, `320` cases: `220 CHG-01` + `100 INC-01`, measured directly by `node automation/event-log-miner.mjs --in automation/sample-event-log.json --json`):*
+*SYNTHETIC / ILLUSTRATIVE baseline vs. deterministic PRNG `To-Be` simulation (`automation/sample-event-log.json`, `seed=20260301`, `320` synthetic cases: `220 CHG-01` + `100 INC-01`, verified with `IPE-01` SHA-256 manifest via `npm run mine` / `node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):*
 
 | # | Process Step | Class | As-Is Service Time | As-Is Waiting Time | Lean Action (To-Be Redesign) | To-Be Measured Avg (Service / Wait) | Canonical Anchor |
 | :-: | :--- | :---: | :---: | :---: | :--- | :---: | :--- |
@@ -44,9 +44,9 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 | 7 | Manual rollback coordination & ad-hoc incident escalation *(conditional on failure)* | `NVA` / `VA` | `45 min` *(if fail)* | `90 min` *(if fail)* | **Automate Compensation:** OMG §13.3.1 `Throw_CompRollback_01` + `Call_OpenIncident_01` (`INC-01`) + `DMN-02` (`UNIQUE`) + 30m SLA timer (`RCM-05`) | `3–12 min` `time_to_incident` (`n=23` linked rollbacks) | `CHG-01#Throw_CompRollback_01`, `INC-01` |
 | 8 | Manual audit evidence collection & spreadsheet tracking | `NVA` | `30 min` | `480 min` | **Eliminate via Telemetry:** Immutable `IPE-01` event log (`event-log.schema.json` + SHA-256) + `event-log-miner.mjs` (`RCM-06`) | `2.98 min` avg `CLOSED` audit wrap-up (`n=320`) | `CHG-01#End_ChangeReleased_01` |
 
-### Quantitative Summary — Live `event-log-miner.mjs` Calibration (`320` Cases, `1,553` Events, `11` Variants)
+### Quantitative Summary — Synthetic PRNG `event-log-miner.mjs` Calibration (`320` Synthetic Cases, `1,553` Events, `11` Variants)
 
-All `To-Be` figures below are reproduced **verbatim** from `node automation/event-log-miner.mjs --in automation/sample-event-log.json --json`:
+All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production operational evidence) and reproduced **verbatim** from `npm run mine` (`node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):
 
 | Metric | As-Is Baseline (`CHG-01`) | To-Be Measured (`CHG-01`, `n=220`) | Delta (`CHG-01`) | To-Be Measured (`INC-01`, `n=100`) | To-Be Overall (`n=320`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
