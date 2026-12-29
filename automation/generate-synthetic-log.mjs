@@ -150,7 +150,7 @@ export function generateSyntheticLog({
       const dmnRule = pick(rng, ['DMN-01 R2', 'DMN-01 R4', 'DMN-01 R5']);
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', waitMin: 0, serviceMin: randInt(rng, 4, 10), resource: requester, outcome: 'ok' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'RISK_EVALUATED', waitMin: randInt(rng, 2, 5), serviceMin: randInt(rng, 1, 2), resource: 'dmn-engine', dmn_rule: dmnRule, outcome: 'HIGH' });
-      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: randInt(rng, 75, 300), serviceMin: randInt(rng, 10, 20), resource: cab, outcome: 'APPROVED' });
+      appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', waitMin: randInt(rng, 75, 300), serviceMin: randInt(rng, 10, 20), resource: cab, approver_id: cab, outcome: 'APPROVED' });
       const deployCompleteMs = appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', waitMin: randInt(rng, 10, 30), serviceMin: randInt(rng, 12, 24), resource: 'release-pipeline', outcome: 'error' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'COMPENSATED_AND_ESCALATED', waitMin: randInt(rng, 2, 8), serviceMin: randInt(rng, 6, 15), resource: pick(rng, sreResources), outcome: 'rolled_back' });
       appendStep(events, cursor, { case_id: caseId, process_id: 'CHG-01', activity: 'CLOSED', waitMin: randInt(rng, 3, 10), serviceMin: randInt(rng, 2, 5), resource: pick(rng, sreResources), outcome: 'rolled_back' });

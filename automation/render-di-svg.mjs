@@ -167,16 +167,29 @@ function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, 
   return `<text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${tspans}</text>`;
 }
 
+const MAX_SVG_COORD = 1e7;
+
+function parseRequiredCoord(raw, fieldName) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    throw new Error(`Missing required numeric coordinate '${fieldName}'`);
+  }
+  const v = Number(raw);
+  if (!Number.isFinite(v) || Math.abs(v) > MAX_SVG_COORD) {
+    throw new Error(`Invalid non-finite or out-of-range numeric coordinate '${fieldName}'`);
+  }
+  return v;
+}
+
 function parseBoundsFromAst(node) {
   const bNode = findDirectChild(node, 'Bounds');
   if (!bNode) return null;
   const a = bNode.attrs ?? {};
-  const x = Number(a.x ?? 0);
-  const y = Number(a.y ?? 0);
-  const width = Number(a.width ?? 0);
-  const height = Number(a.height ?? 0);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
-    throw new Error('Invalid non-finite numeric coordinate in dc:Bounds');
+  const x = parseRequiredCoord(a.x, 'dc:Bounds/@x');
+  const y = parseRequiredCoord(a.y, 'dc:Bounds/@y');
+  const width = parseRequiredCoord(a.width, 'dc:Bounds/@width');
+  const height = parseRequiredCoord(a.height, 'dc:Bounds/@height');
+  if (width <= 0 || height <= 0) {
+    throw new Error('Invalid non-positive width/height in dc:Bounds');
   }
   return { x, y, width, height };
 }
@@ -186,11 +199,8 @@ function parseWaypointsFromAst(node) {
   for (const ch of node?.children ?? []) {
     if (ch.localName !== 'waypoint') continue;
     const a = ch.attrs ?? {};
-    const x = Number(a.x ?? 0);
-    const y = Number(a.y ?? 0);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      throw new Error('Invalid non-finite numeric coordinate in di:waypoint');
-    }
+    const x = parseRequiredCoord(a.x, 'di:waypoint/@x');
+    const y = parseRequiredCoord(a.y, 'di:waypoint/@y');
     pts.push({ x, y });
   }
   return pts;
@@ -257,6 +267,8 @@ export function renderBpmnToSvg(rawXml) {
         id: node.attrs?.id ?? '',
         ref: node.attrs?.bpmnElement ?? '',
         isHorizontal: node.attrs?.isHorizontal === 'true',
+        isExpanded: node.attrs?.isExpanded === 'false' ? false : true,
+        isMarkerVisible: node.attrs?.isMarkerVisible === 'false' ? false : true,
         bounds,
         labelBounds,
       });
@@ -364,6 +376,12 @@ export function renderBpmnToSvg(rawXml) {
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="subProcess">`);
       parts.push(`    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" fill="${OKABE_ITO.subProcessBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.8"${subDash}/>`);
       parts.push(`    <text x="${x + 14}" y="${y + 20}" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="700" fill="${OKABE_ITO.blue}">${escapeXml(name)}</text>`);
+      if (s.isExpanded === false) {
+        const mx = x + w / 2;
+        const my = y + h - 12;
+        parts.push(`    <rect data-icon="collapsed" x="${mx - 7}" y="${my - 7}" width="14" height="14" fill="none" stroke="${OKABE_ITO.blue}" stroke-width="1.4"/>`);
+        parts.push(`    <path d="M ${mx} ${my - 4} L ${mx} ${my + 4} M ${mx - 4} ${my} L ${mx + 4} ${my}" stroke="${OKABE_ITO.blue}" stroke-width="1.4"/>`);
+      }
       parts.push(`  </g>`);
     } else if (el.tag.endsWith('Gateway')) {
       const cx = x + w / 2;
@@ -371,7 +389,7 @@ export function renderBpmnToSvg(rawXml) {
       const pts = `${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}`;
       parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="${escapeXml(el.tag)}">`);
       parts.push(`    <polygon points="${pts}" fill="${OKABE_ITO.orangeFill}" stroke="${OKABE_ITO.orange}" stroke-width="2"/>`);
-      if (el.tag === 'exclusiveGateway') {
+      if (el.tag === 'exclusiveGateway' && s.isMarkerVisible !== false) {
         parts.push(`    <path data-icon="exclusive" d="M ${cx - 8} ${cy - 8} L ${cx + 8} ${cy + 8} M ${cx + 8} ${cy - 8} L ${cx - 8} ${cy + 8}" stroke="${OKABE_ITO.ink}" stroke-width="2.2" stroke-linecap="round"/>`);
       } else if (el.tag === 'parallelGateway') {
         parts.push(`    <path data-icon="parallel" d="M ${cx} ${cy - 9} L ${cx} ${cy + 9} M ${cx - 9} ${cy} L ${cx + 9} ${cy}" stroke="${OKABE_ITO.ink}" stroke-width="2.4" stroke-linecap="round"/>`);
