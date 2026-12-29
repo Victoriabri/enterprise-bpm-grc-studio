@@ -169,8 +169,8 @@ const MUTATIONS = [
     domain: 'Process Mining/sod_audit/IPE-01',
     file: 'automation/event-log-miner.mjs',
     desc: 'Disable requester_equals_secondary_approver SoD check',
-    target: 'if (secActor && reqActors.has(secActor)) {',
-    replacement: 'if (false && secActor && reqActors.has(secActor)) {',
+    target: 'if (secActor && (reqActors.has(secActor) || reqSkeletons.has(toConfusableSkeleton(secActor)))) {',
+    replacement: 'if (false && secActor && (reqActors.has(secActor) || reqSkeletons.has(toConfusableSkeleton(secActor)))) {',
   },
   {
     id: 'M5-4',
@@ -179,6 +179,55 @@ const MUTATIONS = [
     desc: 'Off-by-one on CHG-01 SLA threshold (> to >=)',
     target: 'if (slaMeasuredMs > slaThresholdMs) {',
     replacement: 'if (slaMeasuredMs >= slaThresholdMs) {',
+  },
+  // Audit-R2 directed mutants (F-07, F-11, F-14, F-16, F-17)
+  {
+    id: 'M1-5',
+    domain: 'BPMN Soundness/Metamodelo',
+    file: 'tools/validate-models.mjs',
+    desc: 'Disable BPMN_BOUNDARY_HAS_INCOMING check (OMG §10.4.4)',
+    target: "if (info.tag === 'boundaryEvent' && ins.length > 0) {",
+    replacement: "if (false && info.tag === 'boundaryEvent' && ins.length > 0) {",
+  },
+  {
+    id: 'M2-5',
+    domain: 'DMN/FEEL Hit Policies',
+    file: 'automation/dmn-evaluator.mjs',
+    desc: 'Revert COLLECT COUNT numeric defaultOutputEntry to hardcoded 1 (OMG §8.3.2)',
+    target: "if (typeof defVal === 'number' && Number.isFinite(defVal)) {\n            return { ruleId: null, matched: false, output: defVal };\n          }",
+    replacement: "if (false && typeof defVal === 'number' && Number.isFinite(defVal)) {\n            return { ruleId: null, matched: false, output: defVal };\n          }",
+  },
+  {
+    id: 'M3-5',
+    domain: 'Parser XML/NS',
+    file: 'automation/dmn-evaluator.mjs',
+    desc: 'Disable reserved xmlns element prefix rejection (W3C XML NS 1.0 §3)',
+    target: "if (tagPrefix === 'xmlns') {",
+    replacement: "if (false && tagPrefix === 'xmlns') {",
+  },
+  {
+    id: 'M3-6',
+    domain: 'Parser XML/NS',
+    file: 'automation/render-di-svg.mjs',
+    desc: 'Disable BPMN root <definitions> validation in renderBpmnToSvg (CWE-436)',
+    target: "if (astRoot.localName !== 'definitions' || astRoot.namespaceUri !== BPMN_NS) {",
+    replacement: "if (false && (astRoot.localName !== 'definitions' || astRoot.namespaceUri !== BPMN_NS)) {",
+  },
+  {
+    id: 'M4-5',
+    domain: 'Webhook/Crypto/Replay',
+    file: 'automation/webhook-handler.mjs',
+    desc: 'Disable fail-closed replayCache check when signed timestamp is missing (CWE-294)',
+    target: "tsPrefix === null ||\n      parsedTsSec === null",
+    replacement: 'false',
+  },
+  {
+    id: 'M5-5',
+    domain: 'Process Mining/sod_audit/IPE-01',
+    file: 'automation/event-log-miner.mjs',
+    desc: 'Revert INC-01 multi-classification SLA check to first SEVERITY_CLASSIFIED only',
+    target: "const sevEvents = events.filter((e) => e.activity === 'SEVERITY_CLASSIFIED');",
+    replacement: "const sevEvents = [events.find((e) => e.activity === 'SEVERITY_CLASSIFIED')].filter(Boolean);",
   },
 ];
 
@@ -221,7 +270,7 @@ try {
     let testOk = false;
     try {
       valOk = runCmd(sandbox, 'npm', ['run', 'validate']);
-      mineOk = runCmd(sandbox, 'npm', ['run', 'mine']);
+      mineOk = runCmd(sandbox, 'npm', ['run', 'mine:synthetic-fixture']);
       testOk = runCmd(sandbox, 'npm', ['test']);
     } finally {
       fs.writeFileSync(fullPath, orig, 'utf8');
