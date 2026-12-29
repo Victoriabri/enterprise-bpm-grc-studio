@@ -102,7 +102,8 @@
         "resource": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._-]+$"
         },
         "dmn_rule": {
           "type": ["string", "null"],
@@ -120,12 +121,14 @@
         "requester_id": {
           "type": ["string", "null"],
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._-]+$"
         },
         "approver_id": {
           "type": ["string", "null"],
           "minLength": 1,
-          "maxLength": 64
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._-]+$"
         }
       }
     }

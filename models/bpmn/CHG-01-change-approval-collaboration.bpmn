@@ -209,6 +209,8 @@
       </bpmn:lane>
       <bpmn:lane id="Lane_CAB_01" name="Change Advisory Board (CAB · SoD Independent)">
         <bpmn:flowNodeRef>Task_CabReview_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Boundary_CabSlaTimeout_01</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_CabTimeout_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>GW_CabOutcome_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>GW_MergeApprove_01</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>Task_SendApproval_01</bpmn:flowNodeRef>
@@ -256,6 +258,19 @@
       <bpmn:incoming>SF_G_DefaultCab</bpmn:incoming>
       <bpmn:outgoing>SF_G04</bpmn:outgoing>
     </bpmn:userTask>
+
+    <bpmn:boundaryEvent id="Boundary_CabSlaTimeout_01" name="24h CAB review timeout" attachedToRef="Task_CabReview_01" cancelActivity="true">
+      <bpmn:documentation>Interrupts pending CAB review after 24h to stay synchronized with Pool_Engineering_01 Catch_SlaTimeout_01 and prevent orphan response messages.</bpmn:documentation>
+      <bpmn:outgoing>SF_G_CabTimeout</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_CabTimeout_01">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">duration("PT24H")</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <bpmn:endEvent id="End_CabTimeout_01" name="CAB review expired">
+      <bpmn:documentation>Governance terminal state when CAB review exceeds the 24h SLA window.</bpmn:documentation>
+      <bpmn:incoming>SF_G_CabTimeout</bpmn:incoming>
+    </bpmn:endEvent>
 
     <bpmn:exclusiveGateway id="GW_CabOutcome_01" name="CAB approves release?" default="SF_G_DefaultCabReject">
       <bpmn:documentation>Routes CAB-approved changes to approval emission; defaults all other verdicts to rejection.</bpmn:documentation>
@@ -312,6 +327,7 @@
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approval_gate = "AUTO_STANDARD"</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G04" sourceRef="Task_CabReview_01" targetRef="GW_CabOutcome_01"/>
+    <bpmn:sequenceFlow id="SF_G_CabTimeout" sourceRef="Boundary_CabSlaTimeout_01" targetRef="End_CabTimeout_01"/>
     <bpmn:sequenceFlow id="SF_G_DefaultCabReject" name="default · CAB rejected" sourceRef="GW_CabOutcome_01" targetRef="GW_MergeReject_01"/>
     <bpmn:sequenceFlow id="SF_G_CabApproved" name="CAB approved" sourceRef="GW_CabOutcome_01" targetRef="GW_MergeApprove_01">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">cab_verdict = "APPROVED"</bpmn:conditionExpression>
@@ -428,6 +444,14 @@
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Task_CabReview_01" bpmnElement="Task_CabReview_01">
         <dc:Bounds x="660" y="720" width="170" height="80"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Boundary_CabSlaTimeout_01" bpmnElement="Boundary_CabSlaTimeout_01">
+        <dc:Bounds x="692" y="782" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="620" y="820" width="84" height="24"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_CabTimeout_01" bpmnElement="End_CabTimeout_01">
+        <dc:Bounds x="780" y="822" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="820" y="826" width="76" height="24"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_GW_CabOutcome_01" bpmnElement="GW_CabOutcome_01" isMarkerVisible="true">
         <dc:Bounds x="880" y="735" width="50" height="50"/>
@@ -586,6 +610,11 @@
       <bpmndi:BPMNEdge id="Edge_SF_G04" bpmnElement="SF_G04">
         <di:waypoint x="830" y="760"/>
         <di:waypoint x="880" y="760"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_G_CabTimeout" bpmnElement="SF_G_CabTimeout">
+        <di:waypoint x="710" y="818"/>
+        <di:waypoint x="710" y="840"/>
+        <di:waypoint x="780" y="840"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_G_DefaultCabReject" bpmnElement="SF_G_DefaultCabReject">
         <di:waypoint x="905" y="785"/>

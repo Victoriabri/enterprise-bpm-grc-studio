@@ -25,6 +25,7 @@ import {
 import {
   ALLOWED_CHANGE_SCOPES,
   ALLOWED_SERVICE_TIERS,
+  MAX_WEBHOOK_BYTES,
   computeHmacSignature,
   createMockTicketStore,
   evaluateChangeRisk,
@@ -1674,7 +1675,7 @@ test('Audit Remediation Regressions: CE-1..CE-9, Dual Approval SoD, RCM anchors,
     service_tier: 'tier-1', summary: 'Duplicate secondary approver test',
   }).status, 403);
 
-  // CLI E2E fail-closed checks (AUD-13 / AUD-16)
+  // CLI E2E fail-closed checks (IPE-01)
   const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
   const sampleLog = path.join(REPO_ROOT, 'automation', 'sample-event-log.json');
   assert.throws(
@@ -1701,7 +1702,7 @@ test('Audit Remediation Regressions: CE-1..CE-9, Dual Approval SoD, RCM anchors,
   assert.ok(valOut.rcm_anchors_checked >= 15);
 });
 
-test('Round 2 Adversarial Regressions: R2-01..R2-06 (enum34 depth, attr >, CDATA graph, --rcm fail-closed, UNIQUE =/.5, FEEL keywords, dangling symlink)', () => {
+test('Adversarial hardening regressions: enum depth, attr >, CDATA graph, --rcm fail-closed, UNIQUE overlaps, FEEL keywords, and dangling symlink', () => {
   // R2-01: flat enum with 34 items in inputValues must not trip MAX_FEEL_DEPTH
   const enum34 = Array.from({ length: 34 }, (_, i) => `"V${i}"`).join(', ');
   const m34 = parseDmnModel(`<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
@@ -1774,4 +1775,158 @@ test('Round 2 Adversarial Regressions: R2-01..R2-06 (enum34 depth, attr >, CDATA
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('RCM-06: CI workflow pins all GitHub Actions to 40-char SHAs with least-privilege permissions', () => {
+  const ciYaml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(ciYaml, /permissions:\s*\n\s+contents:\s*read\b/, 'CI workflow must declare permissions.contents: read');
+  const usesMatches = [...ciYaml.matchAll(/^\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
+  assert.ok(usesMatches.length >= 2, 'CI workflow must declare GitHub Actions steps');
+  for (const ref of usesMatches) {
+    assert.match(ref, /@[0-9a-f]{40}$/, `Action '${ref}' must be pinned to a full 40-char commit SHA`);
+  }
+});
+
+test('Formal OMG, AppSec, and Process Mining adversarial hardening regressions', () => {
+  // 1. FEEL 1.5 §10.3.2.15 trivalent logic: incompatible type equality yields null, so not(5) on "5" fails closed to defaultOutputEntry
+  assert.equal(evalFeelUnaryTest('not(5)', '5'), null);
+  const failClosedDmn = parseDmnModel(`<?xml version="1.0" encoding="UTF-8"?>
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_Tri"><decisionTable id="T_Tri" hitPolicy="FIRST">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="gate" typeRef="string"><defaultOutputEntry><text>"BLOCK"</text></defaultOutputEntry></output>
+        <rule id="R1"><inputEntry><text>not(5)</text></inputEntry><outputEntry><text>"ALLOW"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.equal(evaluateDmnTable(failClosedDmn.decisions.get('D_Tri'), { x: '5' }).output, 'BLOCK');
+
+  // 2. DMN 1.5 §7.3.3 itemDefinition/allowedValues interval [0..100] parses and validates consistently
+  const ivDmnXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
+      <itemDefinition id="ID_Score" name="tScore"><typeRef>number</typeRef><allowedValues><text>[0..100]</text></allowedValues></itemDefinition>
+      <decision id="D_Iv"><decisionTable id="T_Iv" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="tScore"><text>score</text></inputExpression></input>
+        <output id="O1" name="ok" typeRef="boolean"><defaultOutputEntry><text>false</text></defaultOutputEntry></output>
+        <rule id="R1"><inputEntry><text>&gt;= 50</text></inputEntry><outputEntry><text>true</text></outputEntry></rule>
+      </decisionTable></decision>
+      <dmndi:DMNDI><dmndi:DMNDiagram id="DiagIv"><dmndi:DMNShape id="S_Iv" dmnElementRef="D_Iv"><dc:Bounds x="0" y="0" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+    </definitions>`;
+  assert.deepEqual(validateDmnXml(ivDmnXml, 'iv.dmn'), []);
+  const ivTable = parseDmnModel(ivDmnXml, 'iv.dmn').decisions.get('D_Iv');
+  assert.equal(evaluateDmnTable(ivTable, { score: 75 }, { enforceCompleteDomain: true }).output, true);
+  assert.equal(evaluateDmnTable(ivTable, { score: 150 }, { enforceCompleteDomain: true }).output, false);
+
+  // 3. XML well-formedness: malformed attributes without quotes are rejected by parseXmlStrict
+  assert.throws(() => parseXmlStrict('<root a="1" brokenAttr/>', 'bad-attr.xml'), /Malformed XML attribute/i);
+
+  // 4. BPMN validator catches mixed AND->XOR-early-exit->AND deadlock, missing targetNamespace, duplicate id, broken errorRef, empty boundaryEvent, XOR without condition, and dotted prefix
+  const deadlockXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="D_DL" targetNamespace="https://example.org/dl">
+      <bpmn:process id="P_DL">
+        <bpmn:startEvent id="S1"/><bpmn:parallelGateway id="GW_AS"/><bpmn:serviceTask id="T_A"/>
+        <bpmn:exclusiveGateway id="GW_X" default="SF_Early"/><bpmn:serviceTask id="T_B"/>
+        <bpmn:parallelGateway id="GW_AJ"/><bpmn:endEvent id="E_Main"/><bpmn:endEvent id="E_Early"/>
+        <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="GW_AS"/>
+        <bpmn:sequenceFlow id="SF_A" sourceRef="GW_AS" targetRef="T_A"/>
+        <bpmn:sequenceFlow id="SF_X" sourceRef="GW_AS" targetRef="GW_X"/>
+        <bpmn:sequenceFlow id="SF_Early" sourceRef="GW_X" targetRef="E_Early"/>
+        <bpmn:sequenceFlow id="SF_B" sourceRef="GW_X" targetRef="T_B"><bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">go = true</bpmn:conditionExpression></bpmn:sequenceFlow>
+        <bpmn:sequenceFlow id="SF_AJ1" sourceRef="T_A" targetRef="GW_AJ"/>
+        <bpmn:sequenceFlow id="SF_AJ2" sourceRef="T_B" targetRef="GW_AJ"/>
+        <bpmn:sequenceFlow id="SF_End" sourceRef="GW_AJ" targetRef="E_Main"/>
+      </bpmn:process>
+    </bpmn:definitions>`;
+  assert.ok(validateBpmnXml(deadlockXml, 'dl.bpmn').some((e) => e.code === 'BPMN_GATEWAY_DEADLOCK_XOR_TO_AND'));
+
+  const semanticBadXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:b.1="http://www.omg.org/spec/BPMN/20100524/MODEL" id="D_Sem">
+      <bpmn:process id="P_Sem">
+        <bpmn:startEvent id="S1"/><bpmn:serviceTask id="T1"/><b.1:task id="T_Dot"/>
+        <bpmn:boundaryEvent id="BE_Empty" attachedToRef="T1"/>
+        <bpmn:exclusiveGateway id="GW1" default="SF_Def"/>
+        <bpmn:endEvent id="E1"><bpmn:errorEventDefinition id="S1" errorRef="NO_SUCH_ERROR"/></bpmn:endEvent>
+        <bpmn:endEvent id="E2"/>
+        <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="T1"/>
+        <bpmn:sequenceFlow id="SF2" sourceRef="T1" targetRef="GW1"/>
+        <bpmn:sequenceFlow id="SF_Def" sourceRef="GW1" targetRef="E1"/>
+        <bpmn:sequenceFlow id="SF_NoCond" sourceRef="GW1" targetRef="E2"/>
+        <bpmn:sequenceFlow id="SF_BE" sourceRef="BE_Empty" targetRef="E2"/>
+      </bpmn:process>
+    </bpmn:definitions>`;
+  const semCodes = new Set(validateBpmnXml(semanticBadXml, 'sem.bpmn').map((e) => e.code));
+  for (const expectedCode of [
+    'BPMN_DUPLICATE_ID',
+    'BPMN_BROKEN_EVENT_REF',
+    'BPMN_MISSING_TARGET_NAMESPACE',
+    'BPMN_BOUNDARY_MISSING_EVENT_DEF',
+    'BPMN_NON_DEFAULT_MISSING_CONDITION',
+    'BPMN_GENERIC_TASK_ANALYTIC',
+  ]) {
+    assert.ok(semCodes.has(expectedCode), `Expected validator error ${expectedCode}`);
+  }
+
+  // 5. SVG renderer resists CDATA spoofing and preserves '>' in quoted attributes
+  const svgSpoofXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" id="D_Svg" targetNamespace="https://example.org/svg">
+      <bpmn:process id="P_Svg">
+        <bpmn:serviceTask id="T_Real" name="Legit Task"/>
+        <bpmn:documentation><![CDATA[<bpmn:serviceTask id="T_Real" name="SPOOFED_VIA_CDATA"/>]]></bpmn:documentation>
+        <bpmn:serviceTask name="a>b" id="T_GT"/>
+      </bpmn:process>
+      <bpmndi:BPMNDiagram id="DiagSvg"><bpmndi:BPMNPlane id="PlaneSvg" bpmnElement="P_Svg">
+        <bpmndi:BPMNShape id="Sh_1" bpmnElement="T_Real"><dc:Bounds x="50" y="50" width="120" height="60"/></bpmndi:BPMNShape>
+        <bpmndi:BPMNShape id="Sh_2" bpmnElement="T_GT"><dc:Bounds x="220" y="50" width="120" height="60"/></bpmndi:BPMNShape>
+      </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+    </bpmn:definitions>`;
+  const svgOut = renderBpmnToSvg(svgSpoofXml);
+  assert.equal(svgOut.includes('SPOOFED_VIA_CDATA'), false);
+  assert.equal(svgOut.includes('Legit Task'), true);
+  assert.equal(svgOut.includes('a&gt;b'), true);
+
+  // 6. Process Mining: CHG-01 fast REQUEST_SUBMITTED -> CLOSED bypass rejected; sod_audit catches case-insensitive, auto-gate spoof on R1, and requester === deployer
+  const fastBypassEvs = [];
+  for (let i = 1; i <= 5; i += 1) {
+    fastBypassEvs.push(
+      { case_id: `CHG-2026-991${i}`, process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T08:00:00.000Z', complete_ts: '2026-10-01T08:02:00.000Z', resource: 'eng-01', dmn_rule: null, outcome: 'ok' },
+      { case_id: `CHG-2026-991${i}`, process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T08:03:00.000Z', complete_ts: '2026-10-01T08:04:00.000Z', resource: 'eng-01', dmn_rule: null, outcome: 'success' },
+    );
+  }
+  const fastBypassReport = mineEventLog(fastBypassEvs, { minCases: 5 });
+  assert.equal(fastBypassReport.chg01_conformance_pct, 0);
+  assert.equal(fastBypassReport.chg01_first_pass_pct, 0);
+
+  const sodBypassEvs = [];
+  for (let i = 1; i <= 5; i += 1) {
+    sodBypassEvs.push(
+      { case_id: `CHG-2026-992${i}`, process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T08:00:00.000Z', complete_ts: '2026-10-01T08:02:00.000Z', resource: 'alice.eng', requester_id: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+      { case_id: `CHG-2026-992${i}`, process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T08:03:00.000Z', complete_ts: '2026-10-01T08:04:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', outcome: 'CRITICAL' },
+      { case_id: `CHG-2026-992${i}`, process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T08:05:00.000Z', complete_ts: '2026-10-01T08:06:00.000Z', resource: i === 2 ? 'auto-gate' : 'Alice.Eng', approver_id: i === 2 ? 'alice.eng' : 'Alice.Eng', dmn_rule: 'DMN-01 R1', outcome: 'approved' },
+      { case_id: `CHG-2026-992${i}`, process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T08:10:00.000Z', complete_ts: '2026-10-01T08:15:00.000Z', resource: 'alice.eng', dmn_rule: null, outcome: 'success' },
+      { case_id: `CHG-2026-992${i}`, process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T08:16:00.000Z', complete_ts: '2026-10-01T08:17:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'success' },
+    );
+  }
+  const sodBypassReport = mineEventLog(sodBypassEvs, { minCases: 5 });
+  assert.equal(sodBypassReport.sod_audit.auto_standard_excluded, 0);
+  assert.ok(sodBypassReport.sod_audit.violations.some((v) => v.reason === 'requester_equals_approver'));
+  assert.ok(sodBypassReport.sod_audit.violations.some((v) => v.reason === 'requester_equals_deployer'));
+
+  // 7. Self-closing <bpmn:subProcess/> does not eat top-level startEvent in AST-based transition graph
+  const selfCloseGraph = extractBpmnTransitionGraph(`<?xml version="1.0" encoding="UTF-8"?>
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="D_SC" targetNamespace="https://example.org/sc">
+      <bpmn:process id="P_SC">
+        <bpmn:subProcess id="SP_Empty"/><bpmn:startEvent id="Start_1"/>
+        <bpmn:serviceTask id="Task_SubmitRFC_01"/><bpmn:endEvent id="End_ChangeReleased_01"/>
+        <bpmn:subProcess id="SP_Real"><bpmn:startEvent id="SP_S"/></bpmn:subProcess>
+        <bpmn:sequenceFlow id="SF1" sourceRef="Start_1" targetRef="Task_SubmitRFC_01"/>
+        <bpmn:sequenceFlow id="SF2" sourceRef="Task_SubmitRFC_01" targetRef="End_ChangeReleased_01"/>
+      </bpmn:process>
+    </bpmn:definitions>`, { REQUEST_SUBMITTED: ['Task_SubmitRFC_01'], CLOSED: ['End_ChangeReleased_01'] });
+  assert.deepEqual([...selfCloseGraph.startMilestones], ['REQUEST_SUBMITTED']);
+
+  // 8. Webhook handler enforces MAX_WEBHOOK_BYTES fail-closed (413 PAYLOAD_TOO_LARGE)
+  const oversized = 'x'.repeat(MAX_WEBHOOK_BYTES + 1);
+  assert.equal(verifyHmacSignature(oversized, 'sha256=' + 'a'.repeat(64), TEST_SECRET), false);
+  const res413 = processJiraWebhook({ rawBody: oversized, signatureHeader: 'sha256=' + 'a'.repeat(64), secret: TEST_SECRET });
+  assert.equal(res413.status, 413);
+  assert.equal(res413.code, 'PAYLOAD_TOO_LARGE');
 });

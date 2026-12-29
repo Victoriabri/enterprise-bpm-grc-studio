@@ -46,12 +46,20 @@ function localNameOf(qname) {
 function parseTagAttrs(raw, fileLabel = '<memory.dmn>') {
   const attrs = Object.create(null);
   const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let lastIndex = 0;
   let m;
   while ((m = re.exec(raw)) !== null) {
+    if (raw.slice(lastIndex, m.index).trim().length > 0) {
+      throw new Error(`Malformed XML attribute syntax in ${fileLabel}`);
+    }
     if (Object.prototype.hasOwnProperty.call(attrs, m[1])) {
       throw new Error(`Duplicate XML attribute '${m[1]}' in ${fileLabel}`);
     }
     attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3], fileLabel);
+    lastIndex = re.lastIndex;
+  }
+  if (raw.slice(lastIndex).trim().length > 0) {
+    throw new Error(`Malformed XML attribute syntax in ${fileLabel}`);
   }
   return attrs;
 }
@@ -325,6 +333,12 @@ export function parseFeelLiteral(raw, depth = 0) {
   throw new Error(`Unsupported FEEL literal: '${trimmed}'`);
 }
 
+function feelTypeOf(v) {
+  if (v === null || v === undefined) return 'null';
+  if (Array.isArray(v)) return 'list';
+  return typeof v;
+}
+
 function feelDeepEqual(a, b) {
   if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -423,6 +437,7 @@ function evalSingleFeelAtom(testExpr, value, depth = 0) {
       if (rhs === null) return value === null || value === undefined;
       if (value === null || value === undefined) return false;
       if (typeof value === 'number' && !Number.isFinite(value)) return null;
+      if (feelTypeOf(value) !== feelTypeOf(rhs)) return null;
       return feelDeepEqual(value, rhs);
     }
     if (
@@ -442,10 +457,12 @@ function evalSingleFeelAtom(testExpr, value, depth = 0) {
   }
 
   // Literal equality (string, boolean, number, null, list)
+  // OMG DMN 1.5 §10.3.2.15 Table 68: equality across incompatible FEEL types yields null
   const lit = parseFeelLiteral(t, depth + 1);
   if (lit === null) return value === null || value === undefined;
   if (value === null || value === undefined) return false;
   if (typeof value === 'number' && !Number.isFinite(value)) return null;
+  if (feelTypeOf(value) !== feelTypeOf(lit)) return null;
   return feelDeepEqual(value, lit);
 }
 
@@ -509,12 +526,18 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
     if (!name) continue;
     const typeRefNode = ch.children.find((c) => c.localName === 'typeRef');
     const avNode = ch.children.find((c) => c.localName === 'allowedValues');
-    const allowedValues = avNode
-      ? splitFeelList(childText(avNode, 'text')).map((item) => parseFeelLiteral(item))
+    const allowedValuesExpr = avNode ? childText(avNode, 'text') : null;
+    const allowedValues = allowedValuesExpr
+      ? splitFeelList(allowedValuesExpr).map((item) =>
+          ISO_INTERVAL_FULL_RE.test(item) || FEEL_CMP_RE.test(item) || extractTopLevelNot(item) !== null
+            ? item
+            : parseFeelLiteral(item),
+        )
       : null;
     itemDefs.set(name, {
       baseType: typeRefNode ? typeRefNode.text.trim() : null,
       allowedValues,
+      allowedValuesExpr,
     });
   }
 
@@ -551,8 +574,13 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
         const def = itemDefs.get(declaredType);
         const baseType = def?.baseType ?? declaredType;
         const ivNode = inp.children.find((c) => c.localName === 'inputValues');
+        const allowedValuesExpr = ivNode ? childText(ivNode, 'text') : (def?.allowedValuesExpr ?? null);
         const allowedValues = ivNode
-          ? splitFeelList(childText(ivNode, 'text')).map((item) => parseFeelLiteral(item))
+          ? splitFeelList(childText(ivNode, 'text')).map((item) =>
+              ISO_INTERVAL_FULL_RE.test(item) || FEEL_CMP_RE.test(item) || extractTopLevelNot(item) !== null
+                ? item
+                : parseFeelLiteral(item),
+            )
           : (def?.allowedValues ?? null);
         return {
           id: inp.attrs.id ?? '',
@@ -560,6 +588,7 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
           name: exprName,
           typeRef: baseType,
           allowedValues,
+          allowedValuesExpr,
         };
       });
 
@@ -697,14 +726,22 @@ function resolveInputValue(input, expr) {
 }
 
 function isValidInputValue(inp, value) {
-  if (inp.typeRef === 'boolean') return typeof value === 'boolean';
-  if (inp.typeRef === 'number') return typeof value === 'number' && Number.isFinite(value);
-  if (inp.typeRef === 'string') {
+  if (inp.typeRef === 'boolean') {
+    if (typeof value !== 'boolean') return false;
+  } else if (inp.typeRef === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  } else if (inp.typeRef === 'string') {
     if (typeof value !== 'string') return false;
-    if (inp.allowedValues && !inp.allowedValues.includes(value)) return false;
-    return true;
+  } else if (value === undefined || value === null) {
+    return false;
   }
-  return value !== undefined && value !== null;
+  if (inp.allowedValuesExpr) {
+    return evalFeelUnaryTest(inp.allowedValuesExpr, value) === true;
+  }
+  if (inp.allowedValues && !inp.allowedValues.includes(value)) {
+    return false;
+  }
+  return true;
 }
 
 function buildRuleOutputObj(table, rule) {
