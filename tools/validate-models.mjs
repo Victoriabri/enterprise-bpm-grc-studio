@@ -205,10 +205,14 @@ function splitFeelList(expr) {
   let bracketDepth = 0;
   for (let i = 0; i < expr.length; i += 1) {
     const ch = expr[i];
-    if (ch === '"' && expr[i - 1] !== '\\') {
-      inString = !inString;
-      current += ch;
-      continue;
+    if (ch === '"') {
+      let backslashes = 0;
+      for (let k = i - 1; k >= 0 && expr[k] === '\\'; k -= 1) backslashes += 1;
+      if (backslashes % 2 === 0) {
+        inString = !inString;
+        current += ch;
+        continue;
+      }
     }
     if (!inString && parenDepth === 0 && bracketDepth === 0 && (ch === '[' || ch === ']' || ch === '(')) {
       const m = ISO_INTERVAL_AT_RE.exec(expr.slice(i));
@@ -246,7 +250,7 @@ function isValidFeelUnaryAtom(atom) {
   if (t === '-' || t === 'true' || t === 'false' || t === 'null') return true;
   if (/^"(?:[^"\\]|\\.)*"$/.test(t)) return true;
   if (/^-?\d+(?:\.\d+)?$/.test(t)) return true;
-  if (/^(<=|>=|<|>|!=)\s*-?\d+(?:\.\d+)?$/.test(t)) return true;
+  if (/^(<=|>=|<|>)\s*-?\d+(?:\.\d+)?$/.test(t)) return true;
   const rm = ISO_INTERVAL_FULL_RE.exec(t);
   if (rm) {
     const lo = Number(rm[2]);
@@ -376,15 +380,25 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
     const body = proc.body;
 
     // OMG XSD tProcess element order: documentation/laneSet -> flowElement* -> artifact*
+    let seenFlowElement = false;
     let seenArtifact = false;
     for (const child of extractDirectChildTags(body)) {
       if (ARTIFACT_TAGS.has(child.tag)) {
         seenArtifact = true;
-      } else if (seenArtifact && (child.tag === 'sequenceFlow' || FLOW_NODE_TAGS.has(child.tag) || child.tag === 'laneSet')) {
+      } else if (child.tag === 'sequenceFlow' || FLOW_NODE_TAGS.has(child.tag)) {
+        if (seenArtifact) {
+          errors.push({
+            code: 'BPMN_XSD_ELEMENT_ORDER',
+            file: fileLabel,
+            detail: `<${child.tag}> violates OMG XSD tProcess element order (laneSet -> flowElement* -> artifact*) in '${procId}'`,
+          });
+        }
+        seenFlowElement = true;
+      } else if (child.tag === 'laneSet' && (seenFlowElement || seenArtifact)) {
         errors.push({
           code: 'BPMN_XSD_ELEMENT_ORDER',
           file: fileLabel,
-          detail: `<${child.tag}> violates OMG XSD tProcess element order (laneSet -> flowElement* -> artifact*) in '${procId}'`,
+          detail: `<laneSet> violates OMG XSD tProcess element order (must precede flowElement* and artifact*) in '${procId}'`,
         });
       }
     }
@@ -508,7 +522,8 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       inMap.get(targetRef).push({ id, sourceRef });
     }
 
-    // Associations (for compensation handlers)
+    // Associations (for compensation handlers & textAnnotations)
+    const textAnnotationIds = new Set(extractOpenTags(body, 'textAnnotation').map((t) => t.attrs.id).filter(Boolean));
     const compAssociatedSources = new Set();
     for (const assoc of extractOpenTags(body, 'association')) {
       const { id, sourceRef, targetRef } = assoc.attrs;
@@ -516,7 +531,9 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
         requiredEdgeIds.add(id);
         edgeEndpoints.set(id, { sourceRef, targetRef, kind: 'association' });
       }
-      if (!sourceRef || !targetRef || !flowNodes.has(sourceRef) || !flowNodes.has(targetRef)) {
+      const validSrc = sourceRef && (flowNodes.has(sourceRef) || textAnnotationIds.has(sourceRef));
+      const validTgt = targetRef && (flowNodes.has(targetRef) || textAnnotationIds.has(targetRef));
+      if (!validSrc || !validTgt) {
         errors.push({ code: 'BPMN_ASSOC_BROKEN_REF', file: fileLabel, detail: `Association ${id ?? '?'} has invalid endpoint` });
       } else if (boundaryInfo.get(sourceRef)?.isComp) {
         compAssociatedSources.add(sourceRef);
@@ -667,7 +684,13 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       ? { x: Number(b.x), y: Number(b.y), w: Number(b.width), h: Number(b.height) }
       : null;
     const hasLabel = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_-]+:)?Bounds\b/.test(sh.body);
-    shapeInfo.set(elId, { bounds, hasLabel, order: shapeOrder });
+    let labelBounds = null;
+    const lblMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(sh.body);
+    if (lblMatch) {
+      const lb = extractOpenTags(lblMatch[1], 'Bounds')[0]?.attrs;
+      if (lb) labelBounds = { x: Number(lb.x), y: Number(lb.y), w: Number(lb.width), h: Number(lb.height) };
+    }
+    shapeInfo.set(elId, { bounds, hasLabel, labelBounds, order: shapeOrder });
     shapeOrder += 1;
   }
 
@@ -733,7 +756,13 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
       y: Number(wp.attrs.y),
     }));
     const hasLabel = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[\s\S]*?<(?:[A-Za-z0-9_-]+:)?Bounds\b/.test(edge.body);
-    edgesMap.set(elId, { waypoints, hasLabel });
+    let labelBounds = null;
+    const lblMatch = /<(?:[A-Za-z0-9_-]+:)?BPMNLabel\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z0-9_-]+:)?BPMNLabel>/.exec(edge.body);
+    if (lblMatch) {
+      const lb = extractOpenTags(lblMatch[1], 'Bounds')[0]?.attrs;
+      if (lb) labelBounds = { x: Number(lb.x), y: Number(lb.y), w: Number(lb.width), h: Number(lb.height) };
+    }
+    edgesMap.set(elId, { waypoints, hasLabel, labelBounds });
   }
 
   for (const id of requiredEdgeIds) {
@@ -794,6 +823,40 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
             detail: `BPMNEdge '${id}' segment (${p1.x},${p1.y})->(${p2.x},${p2.y}) crosses through node '${nodeId}'`,
           });
         }
+      }
+    }
+  }
+
+  // BPMN_DI_SHAPE_OVERLAP & BPMN_DI_LABEL_OVERLAP (strict visual collision checks)
+  const boxesOverlap = (a, b, tol = 0) =>
+    a.x + tol < b.x + b.w && a.x + a.w > b.x + tol && a.y + tol < b.y + b.h && a.y + a.h > b.y + tol;
+
+  const leafShapes = [];
+  for (const [nodeId, meta] of allFlowNodes.entries()) {
+    if (meta.tag === 'subProcess' || allBoundaries.has(nodeId)) continue;
+    const sh = shapeInfo.get(nodeId);
+    if (sh?.bounds) leafShapes.push({ id: nodeId, bounds: sh.bounds });
+  }
+  for (let i = 0; i < leafShapes.length; i += 1) {
+    for (let j = i + 1; j < leafShapes.length; j += 1) {
+      if (boxesOverlap(leafShapes[i].bounds, leafShapes[j].bounds, 2)) {
+        errors.push({
+          code: 'BPMN_DI_SHAPE_OVERLAP',
+          file: fileLabel,
+          detail: `Shapes '${leafShapes[i].id}' and '${leafShapes[j].id}' overlap in BPMNDI`,
+        });
+      }
+    }
+  }
+  for (const [edgeId, edgeData] of edgesMap.entries()) {
+    if (!edgeData.labelBounds) continue;
+    for (const leaf of leafShapes) {
+      if (boxesOverlap(edgeData.labelBounds, leaf.bounds, 1)) {
+        errors.push({
+          code: 'BPMN_DI_LABEL_OVERLAP',
+          file: fileLabel,
+          detail: `BPMNEdge '${edgeId}' label overlaps shape '${leaf.id}' in BPMNDI`,
+        });
       }
     }
   }
