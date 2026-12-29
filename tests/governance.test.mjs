@@ -368,7 +368,11 @@ test('RCM-02: validateChangeRequest blocks self-approval (403 SOD_VIOLATION) and
 
   // Non-plain prototype object rejected fail-closed
   const inherited = Object.create(selfApproved);
-  assert.equal(validateChangeRequest(inherited).status, 400);
+  const inheritedRes = validateChangeRequest(inherited);
+  assert.equal(inheritedRes.valid, false);
+  assert.equal(inheritedRes.status, 400);
+  assert.equal(inheritedRes.code, 'SCHEMA_VALIDATION_FAILED');
+  assert.deepEqual(inheritedRes.errors, ['payload must be a plain object']);
 });
 
 test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis monotonicity + fail-closed DEFAULT)', () => {
@@ -799,18 +803,18 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   assert.equal(full.status, 'PASS');
   assert.equal(full.conformance_source, 'bpmn_graph');
   assert.equal(full.cases_count, 320);
-  assert.ok(full.variants_count >= 8);
+  assert.equal(full.variants_count, 11);
   assert.equal(full.conformance.by_process['CHG-01'].total_cases, 220);
   assert.equal(full.conformance.by_process['INC-01'].total_cases, 100);
-  assert.ok(full.chg01_conformance_pct > 90 && full.chg01_conformance_pct < 100);
-  assert.ok(full.chg01_non_conformant_cases.length >= 1);
-  assert.ok(full.conformance.by_process['INC-01'].conformance_pct < 100);
-  assert.ok(full.sla_breaches.total_breaches > 0);
-  assert.ok(full.sla_breaches.by_process['CHG-01'].breached_cases > 0);
-  assert.ok(full.sla_breaches.by_process['INC-01'].breached_cases > 0);
-  assert.ok(full.dfg.edges.length > 0);
-  assert.ok(full.dfg.top_bottlenecks.length > 0);
-  assert.ok(full.chg_inc_correlation.linked_incidents_count > 0);
+  assert.equal(full.chg01_conformance_pct, 94.09);
+  assert.equal(full.chg01_non_conformant_cases.length, 13);
+  assert.equal(full.conformance.by_process['INC-01'].conformance_pct, 96);
+  assert.equal(full.sla_breaches.total_breaches, 59);
+  assert.equal(full.sla_breaches.by_process['CHG-01'].breached_cases, 29);
+  assert.equal(full.sla_breaches.by_process['INC-01'].breached_cases, 30);
+  assert.equal(full.dfg.edges.length, 21);
+  assert.equal(full.dfg.top_bottlenecks.length, 5);
+  assert.equal(full.chg_inc_correlation.linked_incidents_count, 23);
   assert.equal(full.chg_inc_correlation.orphan_links.length, 0);
 
   // Statistical SKIP guard with explicit NULLs when cases < minCases
@@ -1033,17 +1037,25 @@ test('IPE-01 & RCM-02: event-log.schema.json, SHA-256 manifest verification, and
 
   // Negative schema test: unexpected field & mismatched cases_summary
   const badDataset = { ...sampleDataset, extra_rogue: true };
-  assert.equal(validateEventLogDataset(badDataset).valid, false);
+  const badDsRes = validateEventLogDataset(badDataset);
+  assert.equal(badDsRes.valid, false);
+  assert.ok(badDsRes.errors.includes('unexpected top-level property: extra_rogue'));
   const badCounts = { ...sampleDataset, cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 } };
-  assert.equal(validateEventLogDataset(badCounts).valid, false);
+  const badCountsRes = validateEventLogDataset(badCounts);
+  assert.equal(badCountsRes.valid, false);
+  assert.ok(badCountsRes.errors.includes('cases_summary.total (1) != actual distinct cases (320)'));
 
   // SHA-256 manifest & fail-closed tamper detection
   const manifest = buildEventLogManifest(sampleDataset, 'sample-event-log.json');
   assert.match(manifest.sha256, /^[0-9a-f]{64}$/);
   assert.equal(manifest.sha256, computeEventLogSha256(sampleRaw));
   assert.equal(verifyEventLogIntegrity(sampleRaw, manifest.sha256).valid, true);
-  assert.equal(verifyEventLogIntegrity(`${sampleRaw} `, manifest.sha256).valid, false);
-  assert.equal(verifyEventLogIntegrity(sampleRaw, 'not-a-sha256').valid, false);
+  const tamperedSha = verifyEventLogIntegrity(`${sampleRaw} `, manifest.sha256);
+  assert.equal(tamperedSha.valid, false);
+  assert.equal(tamperedSha.reason, 'sha256_mismatch');
+  const invalidSha = verifyEventLogIntegrity(sampleRaw, 'not-a-sha256');
+  assert.equal(invalidSha.valid, false);
+  assert.equal(invalidSha.reason, 'invalid_expected_sha256');
 
   // 2. RCM-02 SoD: approver_id is now mandatory in schema and webhook-handler (no bypass by omission)
   const chgSchema = JSON.parse(
@@ -2232,9 +2244,15 @@ test('Round 4 Audit Remediation Regressions (AUD-01..AUD-11 / CE-1..CE-6): XML C
     signature: crypto.sign(null, payloadBuf, privateKey).toString('base64'),
   };
   assert.equal(verifyManifestSignature(signedManifest, pubPem).valid, true);
-  assert.equal(verifyManifestSignature({ ...signedManifest, bytes: 1 }, pubPem).valid, false);
-  assert.equal(verifyManifestSignature({ ...signedManifest, signature_algorithm: 'rsa' }, pubPem).valid, false);
-  assert.equal(verifyManifestSignature(sampleManifest, pubPem).valid, false);
+  const sigMismatch = verifyManifestSignature({ ...signedManifest, bytes: 1 }, pubPem);
+  assert.equal(sigMismatch.valid, false);
+  assert.equal(sigMismatch.reason, 'signature_mismatch');
+  const badAlg = verifyManifestSignature({ ...signedManifest, signature_algorithm: 'rsa' }, pubPem);
+  assert.equal(badAlg.valid, false);
+  assert.equal(badAlg.reason, 'unsupported_signature_algorithm');
+  const missingSig = verifyManifestSignature(sampleManifest, pubPem);
+  assert.equal(missingSig.valid, false);
+  assert.equal(missingSig.reason, 'unsupported_signature_algorithm');
 
   const allCaseIds = [...new Set(sampleDataset.events.map((e) => e.case_id))];
   assert.equal(reconcileEventLogCaseIds(sampleDataset.events, allCaseIds).valid, true);
@@ -2470,7 +2488,9 @@ test('Round 5 Audit Remediation Regressions (AUD-02..AUD-16): 100% AST CWE-436, 
   const baseMan = { schema_version: '1.1.0', sha256: 'a'.repeat(64), events_count: 1, signature_algorithm: 'ed25519' };
   const sig = crypto.sign(null, Buffer.from(canonicalizeManifestPayload(baseMan), 'utf8'), privateKey).toString('base64');
   const tamperedMan = JSON.parse(`{"__proto__":{"tampered":true},${JSON.stringify({ ...baseMan, signature: sig }).slice(1)}`);
-  assert.equal(verifyManifestSignature(tamperedMan, pubPem).valid, false);
+  const protoRes = verifyManifestSignature(tamperedMan, pubPem);
+  assert.equal(protoRes.valid, false);
+  assert.match(protoRes.reason, /Forbidden prototype key '__proto__'/);
 
   // 7. CE-B5 (AUD-15): Namespace spoof rejected & XML 1.0 C0 control chars rejected
   const nsSpoof = `<?xml version="1.0" encoding="UTF-8"?>
@@ -2937,7 +2957,17 @@ test('Round 7 Audit Remediation Regressions (AUD-01..AUD-17 / CE-R7-01..18): NS-
   </decisionTable></decision>
   <dmndi:DMNDI><dmndi:DMNDiagram id="DD1"><dmndi:DMNShape id="DS1" dmnElementRef="Dec1"><dc:Bounds x="10" y="10" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
 </definitions>`;
-  assert.ok(validateDmnXml(chainedItemDefDmn, 'chained.dmn').length > 0);
+  const chainedCodes = new Set(validateDmnXml(chainedItemDefDmn, 'chained.dmn').map((e) => e.code));
+  assert.ok(chainedCodes.has('DMN_OUTPUT_TYPE_MISMATCH'));
+  assert.ok(chainedCodes.has('DMN_OUTPUT_VALUE_NOT_ALLOWED'));
+  // Separate string-typed check so type mismatch cannot mask inherited allowedValues validation
+  const chainedAllowedOnly = chainedItemDefDmn
+    .replace('<text>99999</text>', '<text>"INVALID_DEF"</text>')
+    .replace('<text>12345</text>', '<text>"INVALID_OUT"</text>');
+  const chainedAllowedCodes = new Set(validateDmnXml(chainedAllowedOnly, 'chained-allowed.dmn').map((e) => e.code));
+  assert.equal(chainedAllowedCodes.has('DMN_OUTPUT_TYPE_MISMATCH'), false);
+  assert.ok(chainedAllowedCodes.has('DMN_DEFAULT_OUTPUT_NOT_ALLOWED'));
+  assert.ok(chainedAllowedCodes.has('DMN_OUTPUT_VALUE_NOT_ALLOWED'));
 
   const collectDefDmn = `<?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
@@ -3058,7 +3088,11 @@ test('Round 7 Audit Remediation Regressions (AUD-01..AUD-17 / CE-R7-01..18): NS-
     service_tier: 'tier-2',
     summary: 'Valid prefix\r\nInjected header',
   };
-  assert.equal(validateChangeRequest(ctrlPayload).status, 400);
+  const ctrlRes = validateChangeRequest(ctrlPayload);
+  assert.equal(ctrlRes.valid, false);
+  assert.equal(ctrlRes.status, 400);
+  assert.equal(ctrlRes.code, 'SCHEMA_VALIDATION_FAILED');
+  assert.ok(ctrlRes.errors.some((e) => /without control characters/.test(e)));
 });
 
 test('Round 8 Audit Remediation Regressions (AUD-R8-01..AUD-R8-18): XML 1.0/QName, BPMN Metamodel/Soundness, DMN/FEEL Parity, SoD/IPE-01, SVG & Webhook', () => {
@@ -3184,16 +3218,17 @@ test('Round 8 Audit Remediation Regressions (AUD-R8-01..AUD-R8-18): XML 1.0/QNam
   const { publicKey: ed448Pub, privateKey: ed448Priv } = crypto.generateKeyPairSync('ed448');
   const ed448Manifest = { sha256: 'a'.repeat(64), signature_algorithm: 'ed25519' };
   ed448Manifest.signature = crypto.sign(null, Buffer.from(canonicalizeManifestPayload(ed448Manifest), 'utf8'), ed448Priv).toString('base64');
-  assert.equal(verifyManifestSignature(ed448Manifest, ed448Pub.export({ type: 'spki', format: 'pem' })).valid, false);
+  const ed448Res = verifyManifestSignature(ed448Manifest, ed448Pub.export({ type: 'spki', format: 'pem' }));
+  assert.equal(ed448Res.valid, false);
+  assert.equal(ed448Res.reason, 'unsupported_public_key_type');
 
   // Impossible calendar date 2026-02-31 rejected by validateEventLogDataset
-  assert.equal(
-    validateEventLogDataset({
-      dataset_version: '2.1.0', generator: 'test', seed: 1,
-      period_start: '2026-02-01T00:00:00Z', period_end: '2026-03-05T00:00:00Z', extracted_at: '2026-03-05T00:00:00Z',
-      source_system: 'test', origin: 'synthetic', cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 },
-      events: [{ case_id: 'CHG-1', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-02-31T10:00:00Z', complete_ts: '2026-02-31T10:01:00Z', resource: 'alice', dmn_rule: null, outcome: 'ok' }],
-    }).valid,
-    false,
-  );
+  const feb31Res = validateEventLogDataset({
+    dataset_version: '2.1.0', generator: 'test', seed: 1,
+    period_start: '2026-02-01T00:00:00Z', period_end: '2026-03-05T00:00:00Z', extracted_at: '2026-03-05T00:00:00Z',
+    source_system: 'test', origin: 'synthetic', cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 },
+    events: [{ case_id: 'CHG-1', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-02-31T10:00:00Z', complete_ts: '2026-02-31T10:01:00Z', resource: 'alice', dmn_rule: null, outcome: 'ok' }],
+  });
+  assert.equal(feb31Res.valid, false);
+  assert.ok(feb31Res.errors.includes('events[0]: invalid or inverted dual timestamps'));
 });
