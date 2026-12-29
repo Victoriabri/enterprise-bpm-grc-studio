@@ -43,8 +43,10 @@ flowchart LR
 | `models/dmn/DMN-02-incident-severity-routing.dmn` | OMG DMN 1.5 XML | `PRIORITY` hit-policy Incident Severity & SLA routing (`4` rules covering `recurrence_7d >= 0` + `<outputValues>` + fail-closed `<defaultOutputEntry>` `SEV-1`). |
 | `governance/RCM_Control_Matrix.md` | GRC Documentation | Risk & Control Matrix (`RCM-01..06`) linking ITGC/SOX-style controls directly to BPMN/DMN IDs and automated tests. |
 | `automation/webhook-handler.mjs` | Zero-Dep Node.js ESM | Fail-closed HMAC-SHA256 webhook verifier, JSON schema & Segregation of Duties enforcer, DMN-01/DMN-02 engine, and idempotent mock Jira store. |
-| `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing variants, `CHG-01` conformance, `p50`/`p90` cycle time, first-pass approval rate, and `n < 5` statistical guard. |
-| `automation/n8n-change-governance.blueprint.yaml` | Sanitized n8n Blueprint | Inactive (`active: false`) workflow blueprint with `disabled: true` egress nodes and `REPLACE_ME_*` placeholders for Jira/chat change governance. |
+| `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing dual-timestamp Waiting vs. Service vs. Lead Time, DFG bottlenecks, SLA breaches (`24h`/`30m`), BPMN conformance (`CHG-01` & `INC-01`), and `CHG↔INC` correlation. |
+| `automation/generate-synthetic-log.mjs` | Zero-Dep PRNG Generator | Deterministic Mulberry32 generator (`seed=20260301`) producing 320 dual-timestamp synthetic cases (`220 CHG-01` + `100 INC-01`) in `automation/sample-event-log.json`. |
+| `automation/n8n-change-governance.blueprint.json` | Importable n8n D7 Blueprint | Inactive (`active: false`) n8n JSON workflow with `disabled: true` egress nodes, `meta.error_router_required: true`, and `$env.*` placeholders. |
+| `automation/render-di-svg.mjs` | Zero-Dep SVG Renderer | Deterministic `<bpmndi:BPMNDiagram>` & `<dmndi:DMNDI>` to SVG renderer with accessible Okabe-Ito palette (`docs/diagrams/*.svg`). |
 | `tools/validate-models.mjs` | Zero-Dep XML Linter | Anti-XXE BPMN 2.0.2 & DMN 1.5 validator checking soundness, Pool/Message rules, BPMN DI coverage, hit policies, and fail-closed defaults. |
 | `tests/governance.test.mjs` | `node:test` Suite | Offline end-to-end tests covering XML validation (positive & negative fixtures), HMAC/SoD/DMN parity, and process mining KPIs. |
 
@@ -58,15 +60,36 @@ Requires **Node.js 22+** (tested on Node.js 24 LTS). No external packages are re
 # 1. Validate canonical BPMN 2.0.2 & DMN 1.5 XML models (soundness, DI, hit policies, anti-XXE)
 npm run validate
 
-# 2. Run offline Process Mining on the synthetic 8-case event log
+# 2. Run offline Process Mining on the deterministic 320-case synthetic event log
 npm run mine
 
-# 3. Execute the full governance, security, and conformance test suite
+# 3. Render deterministic Okabe-Ito SVGs from canonical BPMN DI & DMN DI
+npm run render-svg
+
+# 4. Execute the full governance, security, and conformance test suite
 npm test
 
 # Or run the full CI pipeline locally in one command
 npm run ci
 ```
+
+---
+
+## Canonical BPMN 2.0.2 & DMN 1.5 Diagrams (Derived from DI)
+
+Generated deterministically from `<bpmndi:BPMNDiagram>` and `<dmndi:DMNDI>` via `npm run render-svg` using the colorblind-safe Okabe-Ito palette:
+
+### CHG-01 · Change & CAB Approval Collaboration (BPMN 2.0.2)
+![CHG-01 Change Approval Collaboration](docs/diagrams/CHG-01-change-approval-collaboration.svg)
+
+### INC-01 · Incident Triage & SLA Escalation (BPMN 2.0.2)
+![INC-01 Incident Triage & Escalation](docs/diagrams/INC-01-incident-triage-escalation.svg)
+
+### DMN-01 · Change Risk & Approval Matrix DRD (DMN 1.5)
+![DMN-01 Change Risk Matrix DRD](docs/diagrams/DMN-01-change-risk-matrix.svg)
+
+### DMN-02 · Incident Severity & SLA Routing DRD (DMN 1.5)
+![DMN-02 Incident Severity Routing DRD](docs/diagrams/DMN-02-incident-severity-routing.svg)
 
 ---
 
