@@ -43,7 +43,7 @@ export const CHG01_MILESTONE_NODE_MAP = Object.freeze({
   REQUEST_SUBMITTED: ['Task_SubmitRFC_01'],
   RISK_EVALUATED: ['Task_EvalDMN01_01'],
   APPROVAL_GRANTED: ['Task_SendApproval_01'],
-  APPROVAL_REJECTED: ['Task_SendRejection_01'],
+  APPROVAL_REJECTED: ['Task_SendRejection_01', 'Task_SendSodRejection_01'],
   CHANGE_DEPLOYED: ['Task_ExecuteRelease_01'],
   COMPENSATED_AND_ESCALATED: ['Throw_CompRollback_01', 'Call_OpenIncident_01'],
   CLOSED: ['End_ChangeReleased_01', 'End_IncidentOpened_01', 'End_ChangeRejected_01', 'End_SlaEscalated_01'],
@@ -1285,7 +1285,7 @@ export function mineEventLog(events, options = {}) {
         let evalRank = declaredValid ? declaredRank : 9;
         if (re.dmn_inputs && typeof re.dmn_inputs === 'object' && !Array.isArray(re.dmn_inputs)) {
           const evalRes = evaluateDmnTable(dmn01Table, re.dmn_inputs, { enforceCompleteDomain: true });
-          evalRule = evalRes?.output?.dmn_rule ?? 'DMN-01 DEFAULT';
+          evalRule = evalRes?.output?.dmn_rule ?? (evalRes?.ruleId ? evalRes.ruleId.replace(/^CHG_/, 'DMN-01 ') : 'DMN-01 DEFAULT');
           evalRank = getDmn01Rank(evalRule);
           if (evalRule !== re.dmn_rule) {
             sodAuditViolations.push({

@@ -383,11 +383,11 @@ test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis m
     if (isCriticalScope && touches_regulated_data) {
       return { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R1' };
     }
-    if (!has_automated_rollback) {
-      return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R2' };
-    }
     if (isCriticalScope) {
       return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R3' };
+    }
+    if (!has_automated_rollback) {
+      return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R2' };
     }
     if (touches_regulated_data) {
       return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R4' };
@@ -487,8 +487,8 @@ test('RCM-03: DMN-01 Change Risk independent golden oracle (72 states + 4-axis m
   assert.deepEqual(nullDowngradeProbe.output, {
     risk_level: 'CRITICAL',
     approval_gate: 'CAB_DUAL_APPROVAL',
-    dmn_rule: 'DMN-01 DEFAULT',
   });
+  assert.equal(nullDowngradeProbe.ruleId, null);
   assert.deepEqual(splitFeelList('"path\\\\", "next"'), ['"path\\\\"', '"next"']);
   assert.equal(matchesFeelUnaryTest('null', undefined), true);
 });

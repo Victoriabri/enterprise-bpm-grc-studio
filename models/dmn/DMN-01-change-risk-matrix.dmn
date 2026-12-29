@@ -46,19 +46,18 @@
   <itemDefinition id="ItemDef_ChangeRiskResult" name="tChangeRiskResult">
     <itemComponent id="IC_CR_Risk" name="risk_level"><typeRef>tRiskLevel</typeRef></itemComponent>
     <itemComponent id="IC_CR_Gate" name="approval_gate"><typeRef>tApprovalGate</typeRef></itemComponent>
-    <itemComponent id="IC_CR_Rule" name="dmn_rule"><typeRef>string</typeRef></itemComponent>
   </itemDefinition>
 
-  <inputData id="Input_ChangeScope" name="change_scope">
+  <inputData id="Input_ChangeScope" name="Change Scope">
     <variable id="Var_ChangeScope" name="change_scope" typeRef="tChangeScope"/>
   </inputData>
-  <inputData id="Input_RegulatedData" name="touches_regulated_data">
+  <inputData id="Input_RegulatedData" name="Touches Regulated Data">
     <variable id="Var_RegulatedData" name="touches_regulated_data" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_AutoRollback" name="has_automated_rollback">
+  <inputData id="Input_AutoRollback" name="Automated Rollback Verified">
     <variable id="Var_AutoRollback" name="has_automated_rollback" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_ServiceTier" name="service_tier">
+  <inputData id="Input_ServiceTier" name="Service Tier">
     <variable id="Var_ServiceTier" name="service_tier" typeRef="tServiceTier"/>
   </inputData>
   <knowledgeSource id="KS_ChangePolicy" name="Enterprise Change Governance Policy &amp; RCM-01..06"/>
@@ -71,7 +70,7 @@
     <informationRequirement id="IR_CR_4"><requiredInput href="#Input_ServiceTier"/></informationRequirement>
     <authorityRequirement id="AR_CR_1"><requiredAuthority href="#KS_ChangePolicy"/></authorityRequirement>
 
-    <decisionTable id="Table_DMN_01_ChangeRisk" hitPolicy="FIRST">
+    <decisionTable id="Table_DMN_01_ChangeRisk" hitPolicy="UNIQUE">
       <input id="In_Scope" label="Change Scope">
         <inputExpression id="InExpr_Scope" typeRef="tChangeScope"><text>change_scope</text></inputExpression>
         <inputValues id="IV_Scope"><text>"iam_security_policy","database_schema","application_code","workflow_automation","standard_config","documentation"</text></inputValues>
@@ -95,9 +94,6 @@
         <outputValues id="OV_Gate"><text>"CAB_DUAL_APPROVAL","CAB_REVIEW","PEER_AND_OWNER_APPROVAL","AUTO_STANDARD"</text></outputValues>
         <defaultOutputEntry id="DOE_Gate"><text>"CAB_DUAL_APPROVAL"</text></defaultOutputEntry>
       </output>
-      <output id="Out_Rule" label="DMN Rule ID" name="dmn_rule" typeRef="string">
-        <defaultOutputEntry id="DOE_Rule"><text>"DMN-01 DEFAULT"</text></defaultOutputEntry>
-      </output>
 
       <rule id="CHG_R1">
         <description>Security/IAM control plane or database schema change touching regulated data</description>
@@ -107,29 +103,26 @@
         <inputEntry id="CR1_I4"><text>-</text></inputEntry>
         <outputEntry id="CR1_O1"><text>"CRITICAL"</text></outputEntry>
         <outputEntry id="CR1_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
-        <outputEntry id="CR1_O3"><text>"DMN-01 R1"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R2">
-        <description>Any valid non-critical-regulated change missing verified automated rollback requires CAB review (explicit domains prevent null downgrade)</description>
-        <inputEntry id="CR2_I1"><text>"iam_security_policy","database_schema","application_code","workflow_automation","standard_config","documentation"</text></inputEntry>
+        <description>Application, workflow, config, or documentation change missing verified automated rollback requires CAB review (explicit domains prevent null downgrade)</description>
+        <inputEntry id="CR2_I1"><text>"application_code","workflow_automation","standard_config","documentation"</text></inputEntry>
         <inputEntry id="CR2_I2"><text>true,false</text></inputEntry>
         <inputEntry id="CR2_I3"><text>false</text></inputEntry>
         <inputEntry id="CR2_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR2_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR2_O2"><text>"CAB_REVIEW"</text></outputEntry>
-        <outputEntry id="CR2_O3"><text>"DMN-01 R2"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R3">
-        <description>IAM security policy or database schema change without regulated data (with rollback)</description>
+        <description>IAM security policy or database schema change without regulated data (with or without rollback)</description>
         <inputEntry id="CR3_I1"><text>"iam_security_policy","database_schema"</text></inputEntry>
         <inputEntry id="CR3_I2"><text>false</text></inputEntry>
-        <inputEntry id="CR3_I3"><text>true</text></inputEntry>
+        <inputEntry id="CR3_I3"><text>true,false</text></inputEntry>
         <inputEntry id="CR3_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR3_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR3_O2"><text>"CAB_REVIEW"</text></outputEntry>
-        <outputEntry id="CR3_O3"><text>"DMN-01 R3"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R4">
@@ -140,7 +133,6 @@
         <inputEntry id="CR4_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR4_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR4_O2"><text>"CAB_REVIEW"</text></outputEntry>
-        <outputEntry id="CR4_O3"><text>"DMN-01 R4"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R5">
@@ -151,7 +143,6 @@
         <inputEntry id="CR5_I4"><text>"tier-1"</text></inputEntry>
         <outputEntry id="CR5_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR5_O2"><text>"CAB_REVIEW"</text></outputEntry>
-        <outputEntry id="CR5_O3"><text>"DMN-01 R5"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R6">
@@ -162,7 +153,6 @@
         <inputEntry id="CR6_I4"><text>"tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR6_O1"><text>"MEDIUM"</text></outputEntry>
         <outputEntry id="CR6_O2"><text>"PEER_AND_OWNER_APPROVAL"</text></outputEntry>
-        <outputEntry id="CR6_O3"><text>"DMN-01 R6"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R7">
@@ -173,7 +163,6 @@
         <inputEntry id="CR7_I4"><text>"tier-1"</text></inputEntry>
         <outputEntry id="CR7_O1"><text>"MEDIUM"</text></outputEntry>
         <outputEntry id="CR7_O2"><text>"PEER_AND_OWNER_APPROVAL"</text></outputEntry>
-        <outputEntry id="CR7_O3"><text>"DMN-01 R7"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R8">
@@ -184,7 +173,6 @@
         <inputEntry id="CR8_I4"><text>"tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR8_O1"><text>"LOW"</text></outputEntry>
         <outputEntry id="CR8_O2"><text>"AUTO_STANDARD"</text></outputEntry>
-        <outputEntry id="CR8_O3"><text>"DMN-01 R8"</text></outputEntry>
       </rule>
     </decisionTable>
   </decision>

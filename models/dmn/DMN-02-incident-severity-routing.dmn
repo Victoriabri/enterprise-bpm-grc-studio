@@ -42,13 +42,13 @@
     <itemComponent id="IC_IS_Pir" name="pir_requirement"><typeRef>tPirRequirement</typeRef></itemComponent>
   </itemDefinition>
 
-  <inputData id="Input_SecExposure" name="security_or_data_exposure">
+  <inputData id="Input_SecExposure" name="Security or Data Exposure">
     <variable id="Var_SecExposure" name="security_or_data_exposure" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_Tier1Outage" name="service_outage_tier1">
+  <inputData id="Input_Tier1Outage" name="Tier-1 Service Degradation">
     <variable id="Var_Tier1Outage" name="service_outage_tier1" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_Recurrence7d" name="recurrence_7d">
+  <inputData id="Input_Recurrence7d" name="Occurrences in 7 Days">
     <variable id="Var_Recurrence7d" name="recurrence_7d" typeRef="number"/>
   </inputData>
   <knowledgeSource id="KS_IncidentPolicy" name="Enterprise ITSM Incident &amp; SLA Policy"/>
@@ -65,7 +65,7 @@
       <input id="In_SecExp" label="Security or Data Exposure">
         <inputExpression id="InExpr_SecExp" typeRef="boolean"><text>security_or_data_exposure</text></inputExpression>
       </input>
-      <input id="In_Outage" label="Tier-1 Service Outage">
+      <input id="In_Outage" label="Tier-1 Service Degradation (No Security Exposure)">
         <inputExpression id="InExpr_Outage" typeRef="boolean"><text>service_outage_tier1</text></inputExpression>
       </input>
       <input id="In_Rec7d" label="Occurrences in 7 Days">
@@ -96,7 +96,7 @@
       </rule>
 
       <rule id="INC_R2">
-        <description>Tier-1 outage without security exposure triggers SEV-2</description>
+        <description>Tier-1 service degradation without security/data exposure routes to SEV-2 On-Call SRE (2h SLA); security impact escalates via Boundary_SecEscalation_02 to SEV-1</description>
         <inputEntry id="IR2_I1"><text>false</text></inputEntry>
         <inputEntry id="IR2_I2"><text>true</text></inputEntry>
         <inputEntry id="IR2_I3"><text>-</text></inputEntry>

@@ -2,13 +2,21 @@
 // WP-1: Security Boundaries, Crypto/Replay Skew, XML DoS/NS, SoD Unicode/Causal & IPE-01 Temporal Tests
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import { parseXmlStrict } from '../automation/dmn-evaluator.mjs';
 import {
+  ALLOWED_CHANGE_SCOPES,
+  ALLOWED_SERVICE_TIERS,
   MAX_WEBHOOK_BYTES,
   computeHmacSignature,
   createInMemoryReplayCache,
+  evaluateChangeRisk,
   processJiraWebhook,
   validateChangeRequest,
   verifyHmacSignature,
@@ -267,4 +275,87 @@ test('WP-1 (IPE-01): validateEventLogDataset temporal bounds (period_start/end, 
   });
   assert.equal(afterPeriod.valid, false);
   assert.ok(afterPeriod.errors.includes('events[0]: event timestamps outside declared [period_start, period_end]'));
+});
+
+test('WP-3 (n8n Blueprint AppSec Parity): asymmetric skew (+30s/-300s), BiDi/C0 summary rejection, 72-state DMN-01 UNIQUE parity, and inactive/disabled invariants', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const bp = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8'));
+
+  assert.equal(bp.active, false, 'n8n blueprint MUST remain active: false (D7)');
+  const httpNodes = bp.nodes.filter((n) => n.type === 'n8n-nodes-base.httpRequest');
+  assert.ok(httpNodes.length >= 2);
+  for (const hn of httpNodes) {
+    assert.equal(hn.disabled, true, `Outbound HTTP node '${hn.id}' must stay disabled: true`);
+  }
+
+  const codeNode = bp.nodes.find((n) => n.id === 'node-hmac-sod-dmn');
+  assert.ok(codeNode?.parameters?.jsCode);
+
+  const runInVm = (itemJson, nowSec) => {
+    const fakeDate = class extends Date {
+      static now() {
+        return nowSec * 1000;
+      }
+    };
+    const sandbox = {
+      require: (m) => {
+        if (m === 'node:crypto') return crypto;
+        throw new Error(`Unexpected require: ${m}`);
+      },
+      Buffer,
+      Date: fakeDate,
+      $env: { JIRA_WEBHOOK_SECRET: TEST_SECRET },
+      $input: { first: () => ({ json: itemJson }) },
+    };
+    const wrapped = `(function() { ${codeNode.parameters.jsCode} })()`;
+    return vm.runInNewContext(wrapped, sandbox)[0].json;
+  };
+
+  const base = {
+    change_id: 'CHG-2026-4401',
+    requester_id: 'eng.alice',
+    approver_id: 'cab.bob',
+    change_scope: 'standard_config',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-2',
+    summary: 'Routine config update',
+  };
+  const send = (payloadObj, tsSec) => {
+    const rawBody = JSON.stringify(payloadObj);
+    return runInVm(
+      { rawBody, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(rawBody, TEST_SECRET, tsSec) } },
+      NOW_SEC,
+    );
+  };
+
+  // Asymmetric skew exact boundaries: +30s OK, +31s 401; -300s OK, -301s 401
+  assert.equal(send(base, NOW_SEC + 30)._httpStatus, 200);
+  assert.equal(send(base, NOW_SEC + 31)._httpStatus, 401);
+  assert.equal(send(base, NOW_SEC - 300)._httpStatus, 200);
+  assert.equal(send(base, NOW_SEC - 301)._httpStatus, 401);
+
+  // Trojan Source BiDi & C0 control char rejection in summary
+  for (const badSummary of ['Safe \u202E reversed', 'Safe \u2066 isolate', 'Null\x00byte']) {
+    const res = send({ ...base, summary: badSummary }, NOW_SEC);
+    assert.equal(res._httpStatus, 400);
+    assert.equal(res.code, 'SCHEMA_VALIDATION_FAILED');
+  }
+
+  // 72/72 state parity with canonical DMN-01 UNIQUE evaluator
+  let count = 0;
+  for (const scope of ALLOWED_CHANGE_SCOPES) {
+    for (const reg of [true, false]) {
+      for (const rb of [true, false]) {
+        for (const tier of ALLOWED_SERVICE_TIERS) {
+          const p = { ...base, change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier };
+          const res = send(p, NOW_SEC);
+          assert.equal(res._httpStatus, 200);
+          assert.deepEqual({ ...res.decision }, evaluateChangeRisk(p), `n8n parity mismatch for ${JSON.stringify(p)}`);
+          count += 1;
+        }
+      }
+    }
+  }
+  assert.equal(count, 72);
 });

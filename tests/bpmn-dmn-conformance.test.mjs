@@ -238,3 +238,22 @@ test('WP-2 (Orphan Validator Codes): DMN itemDefinition cycle/unknown typeRef/CO
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('WP-1 (BPMN Method & Style + DI SVG): 4-gate DMN-01 routing, multi-instance ||| marker, and DataObject/DataStore associations render cleanly', () => {
+  const chgSvg = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'diagrams', 'CHG-01-change-approval-collaboration.svg'), 'utf8');
+  const incSvg = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'diagrams', 'INC-01-incident-triage-escalation.svg'), 'utf8');
+  const chgXml = fs.readFileSync(path.join(BPMN_DIR, 'CHG-01-change-approval-collaboration.bpmn'), 'utf8');
+
+  // Parallel multi-instance marker ||| rendered on Task_CabReview_01
+  assert.ok(chgSvg.includes('data-icon="multi-instance-parallel"'), 'CHG-01 SVG must render parallel multi-instance ||| marker');
+  // DataInputAssociation & DataOutputAssociation rendered with dotted blue data-association marker
+  assert.ok(chgSvg.includes('data-element-id="DIA_RfcPayload_01" data-type="dataInputAssociation"'), 'CHG-01 SVG must render DIA_RfcPayload_01');
+  assert.ok(chgSvg.includes('data-element-id="DOA_ApproveAudit_01" data-type="dataOutputAssociation"'), 'CHG-01 SVG must render DOA_ApproveAudit_01');
+  assert.ok(incSvg.includes('data-element-id="DOA_PirReport_02" data-type="dataOutputAssociation"'), 'INC-01 SVG must render DOA_PirReport_02');
+  assert.ok(incSvg.includes('data-element-id="DOA_Ipe03Register_02" data-type="dataOutputAssociation"'), 'INC-01 SVG must render DOA_Ipe03Register_02');
+  // 4-gate DMN-01 parity & split Security/SoD vs CAB rejection ends in CHG-01
+  assert.ok(chgXml.includes('approval_gate = "PEER_AND_OWNER_APPROVAL"'));
+  assert.ok(chgXml.includes('approval_gate = "CAB_REVIEW"'));
+  assert.ok(chgXml.includes('id="End_GovRejectedSod_01"'));
+  assert.ok(chgXml.includes('id="Lane_ReleasePipeline_01"'));
+});
