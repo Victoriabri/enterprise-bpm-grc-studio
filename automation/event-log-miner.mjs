@@ -271,8 +271,10 @@ function parseAttrs(raw) {
   return attrs;
 }
 
+const XML_ATTRS_CHUNK = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*?';
+
 function extractOpenTags(xml, tagName) {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b([^>]*?)/?>`, 'g');
+  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})/?>`, 'g');
   const results = [];
   let m;
   while ((m = re.exec(xml)) !== null) {
@@ -283,7 +285,7 @@ function extractOpenTags(xml, tagName) {
 
 function extractTags(xml, tagName) {
   const re = new RegExp(
-    `<(?:[A-Za-z0-9_-]+:)?${tagName}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${tagName}>)`,
+    `<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${tagName}>)`,
     'g',
   );
   const results = [];
@@ -311,7 +313,11 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
   }
   parseXmlStrict(rawXml, '<bpmn>');
 
-  const xml = rawXml.replace(/<!--[\s\S]*?-->/g, '');
+  const xml = rawXml
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
+      inner.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    );
   const adjacency = new Map();
   const addEdge = (src, tgt) => {
     if (!src || !tgt) return;
