@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseXmlStrict, unescapeXml } from './dmn-evaluator.mjs';
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_XML_BYTES = 1_048_576;
 
@@ -41,22 +43,12 @@ function escapeXml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function unescapeXml(str) {
-  return String(str ?? '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
 function parseAttrs(raw) {
   const attrs = Object.create(null);
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m;
   while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = unescapeXml(m[2]);
+    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3]);
   }
   return attrs;
 }
@@ -71,6 +63,7 @@ function guardXmlInput(rawXml, label = 'XML') {
   if (/<!DOCTYPE\b/i.test(rawXml) || /<!ENTITY\b/i.test(rawXml) || /<!NOTATION\b/i.test(rawXml)) {
     throw new Error(`Forbidden XXE declaration in ${label}`);
   }
+  parseXmlStrict(rawXml, label);
 }
 
 function wrapLines(text, maxCharsPerLine, maxLines = 4) {
@@ -326,6 +319,7 @@ export function renderBpmnToSvg(rawXml) {
 
   const parts = [];
   parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
+  parts.push(`<!-- SPDX-License-Identifier: MIT -->`);
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${escapeXml(titleText)}">`,
   );
@@ -635,6 +629,7 @@ export function renderDmnToSvg(rawXml) {
 
   const parts = [];
   parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
+  parts.push(`<!-- SPDX-License-Identifier: MIT -->`);
   parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}" width="${vw}" height="${vh}" role="img" aria-label="${escapeXml(titleText)}">`,
   );
@@ -696,9 +691,13 @@ export function renderDmnToSvg(rawXml) {
  * Load and render a single .bpmn or .dmn file with anti-symlink (lstatSync) guard.
  */
 export function renderModelFileToSvg(filePath) {
-  const stat = fs.lstatSync(filePath);
+  const resolved = path.resolve(filePath);
+  const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink()) {
     throw new Error(`Symlink rejected for model file: ${filePath}`);
+  }
+  if (fs.realpathSync(resolved) !== resolved) {
+    throw new Error(`Symlinked ancestor directory rejected for model file: ${filePath}`);
   }
   if (!stat.isFile()) {
     throw new Error(`Model path is not a regular file: ${filePath}`);
@@ -706,7 +705,7 @@ export function renderModelFileToSvg(filePath) {
   if (stat.size > MAX_XML_BYTES) {
     throw new Error(`Model file exceeds ${MAX_XML_BYTES} byte cap: ${filePath}`);
   }
-  const rawXml = fs.readFileSync(filePath, 'utf8');
+  const rawXml = fs.readFileSync(resolved, 'utf8');
   if (filePath.endsWith('.bpmn')) {
     return renderBpmnToSvg(rawXml);
   }

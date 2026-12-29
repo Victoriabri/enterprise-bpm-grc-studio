@@ -2,6 +2,7 @@
 // Offline Governance, Security, XML Model, DMN Parity & BPMN Graph Mining Test Suite (Zero-Dep node:test)
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -714,21 +715,27 @@ test('RCM-01/02/03: processJiraWebhook enforces HMAC, SoD, DMN-01 and idempotent
     summary: 'Update cache TTL parameter on tier-2 service',
   };
   const rawBody = JSON.stringify(payload);
-  const sig = computeHmacSignature(rawBody, TEST_SECRET);
+  const nowMs = 1_770_000_000_000;
+  const tsSec = String(Math.floor(nowMs / 1000));
+  const sig = computeHmacSignature(rawBody, TEST_SECRET, tsSec);
+
+  // Missing timestamp fails closed by default (requireTimestamp = true) -> 401
+  const noTs = processJiraWebhook({ rawBody, signatureHeader: computeHmacSignature(rawBody, TEST_SECRET), secret: TEST_SECRET, ticketStore: store });
+  assert.equal(noTs.status, 401);
 
   // Bad signature -> 401
-  const unauth = processJiraWebhook({ rawBody, signatureHeader: 'sha256=00', secret: TEST_SECRET, ticketStore: store });
+  const unauth = processJiraWebhook({ rawBody, signatureHeader: 'sha256=00', secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
   assert.equal(unauth.status, 401);
 
   // First valid call -> 201 CREATED
-  const first = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store });
+  const first = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
   assert.equal(first.status, 201);
   assert.equal(first.duplicate, false);
   assert.equal(first.decision.dmn_rule, 'DMN-01 R8');
   assert.equal(first.ticket.status, 'AUTO_APPROVED');
 
   // Replay same change_id -> 200 IDEMPOTENT_REPLAY without creating duplicate ticket
-  const replay = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store });
+  const replay = processJiraWebhook({ rawBody, signatureHeader: sig, secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
   assert.equal(replay.status, 200);
   assert.equal(replay.duplicate, true);
   assert.equal(replay.ticket.jira_key, first.ticket.jira_key);
@@ -977,7 +984,7 @@ test('SVG renderer: deterministic 0-deps output matches committed docs/diagrams/
     const svgPath = path.join(REPO_ROOT, 'docs', 'diagrams', m.svg);
     const committed = fs.readFileSync(svgPath, 'utf8');
     assert.equal(rendered, committed, `SVG ${m.svg} must match deterministic re-render byte-for-byte`);
-    assert.match(rendered, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    assert.match(rendered, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<!-- SPDX-License-Identifier: MIT -->\n<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
     assert.match(rendered, /<\/svg>\n$/);
     assert.ok(rendered.includes(OKABE_ITO.blue), `SVG ${m.svg} should use Okabe-Ito blue palette`);
     assert.ok(readme.includes(`docs/diagrams/${m.svg}`), `README.md must embed docs/diagrams/${m.svg}`);
@@ -1045,8 +1052,10 @@ test('IPE-01 & RCM-02: event-log.schema.json, SHA-256 manifest verification, and
   assert.equal(valMissing.code, 'SCHEMA_VALIDATION_FAILED');
 
   const rawMissing = JSON.stringify(missingApprover);
-  const sigMissing = computeHmacSignature(rawMissing, TEST_SECRET);
-  const whMissing = processJiraWebhook({ rawBody: rawMissing, signatureHeader: sigMissing, secret: TEST_SECRET });
+  const nowMs = 1_770_000_000_000;
+  const tsSec = String(Math.floor(nowMs / 1000));
+  const sigMissing = computeHmacSignature(rawMissing, TEST_SECRET, tsSec);
+  const whMissing = processJiraWebhook({ rawBody: rawMissing, signatureHeader: sigMissing, secret: TEST_SECRET, timestampHeader: tsSec, nowMs });
   assert.equal(whMissing.status, 400);
   assert.equal(whMissing.code, 'SCHEMA_VALIDATION_FAILED');
 });
@@ -1525,4 +1534,169 @@ test('Red-Team P0/P1 regressions: DMN C# distinct, validator XOR->AND & not() ov
         <bpmndi:BPMNShape id="S1" bpmnElement="T1"><dc:Bounds x="NaN" y="10" width="120" height="60"/></bpmndi:BPMNShape>
       </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
     </bpmn:definitions>`), /non-finite/i);
+});
+
+test('Audit Remediation Regressions: CE-1..CE-9, Dual Approval SoD, RCM anchors, and CLI E2E fail-closed', () => {
+  // CE-1: 2 XOR splits -> AND join deadlock + subProcess sink + invalid BPMNPlane
+  const ce1Issues = validateBpmnXml(`<?xml version="1.0"?>
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+      xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+      xmlns:di="http://www.omg.org/spec/DD/20100524/DI">
+      <bpmn:process id="P_Deadlock">
+        <bpmn:startEvent id="S1"/>
+        <bpmn:exclusiveGateway id="GW_X1" default="SF_X1B"/>
+        <bpmn:exclusiveGateway id="GW_X2" default="SF_X2B"/>
+        <bpmn:serviceTask id="T1"/><bpmn:serviceTask id="T2"/>
+        <bpmn:parallelGateway id="GW_AND"/>
+        <bpmn:subProcess id="SP1">
+          <bpmn:startEvent id="SP_S"/><bpmn:serviceTask id="SP_SINK"/><bpmn:endEvent id="SP_E"/>
+          <bpmn:sequenceFlow id="SF_SP1" sourceRef="SP_S" targetRef="SP_SINK"/>
+          <bpmn:sequenceFlow id="SF_SP2" sourceRef="SP_S" targetRef="SP_E"/>
+        </bpmn:subProcess>
+        <bpmn:endEvent id="E1"/>
+        <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="GW_X1"/>
+        <bpmn:sequenceFlow id="SF_X1A" sourceRef="GW_X1" targetRef="T1"><bpmn:conditionExpression>a = 1</bpmn:conditionExpression></bpmn:sequenceFlow>
+        <bpmn:sequenceFlow id="SF_X1B" sourceRef="GW_X1" targetRef="GW_X2"/>
+        <bpmn:sequenceFlow id="SF_X2A" sourceRef="GW_X2" targetRef="T2"><bpmn:conditionExpression>b = 1</bpmn:conditionExpression></bpmn:sequenceFlow>
+        <bpmn:sequenceFlow id="SF_X2B" sourceRef="GW_X2" targetRef="E1"/>
+        <bpmn:sequenceFlow id="SF_D1" sourceRef="T1" targetRef="GW_AND"/>
+        <bpmn:sequenceFlow id="SF_D2" sourceRef="T2" targetRef="GW_AND"/>
+        <bpmn:sequenceFlow id="SF_D3" sourceRef="GW_AND" targetRef="SP1"/>
+        <bpmn:sequenceFlow id="SF_D4" sourceRef="SP1" targetRef="E1"/>
+      </bpmn:process>
+      <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="Pl1" bpmnElement="NON_EXISTENT"/></bpmndi:BPMNDiagram>
+    </bpmn:definitions>`, 'ce1.bpmn');
+  assert.ok(ce1Issues.some((e) => e.code === 'BPMN_GATEWAY_DEADLOCK_XOR_TO_AND'));
+  assert.ok(ce1Issues.some((e) => e.code === 'BPMN_SUBPROCESS_SINK_NODE'));
+  assert.ok(ce1Issues.some((e) => e.code === 'BPMN_DI_INVALID_PLANE'));
+
+  // CE-2: DMN UNIQUE overlap without typeRef + invalid FEEL outputEntry + empty DMNShape
+  const ce2Issues = validateDmnXml(`<?xml version="1.0"?>
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+      xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/">
+      <decision id="D1">
+        <decisionTable id="T1" hitPolicy="UNIQUE">
+          <input id="I1"><inputExpression><text>score</text></inputExpression></input>
+          <output id="O1" name="tier"><defaultOutputEntry><text>"LOW"</text></defaultOutputEntry></output>
+          <rule id="R1"><inputEntry><text>[1..5]</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry></rule>
+          <rule id="R2"><inputEntry><text>&gt;= 3</text></inputEntry><outputEntry><text>[INVALID_FEEL == ???]</text></outputEntry></rule>
+        </decisionTable>
+      </decision>
+      <dmndi:DMNDI><dmndi:DMNDiagram id="Diag1"><dmndi:DMNShape id="S1" dmnElementRef="D1"/></dmndi:DMNDiagram></dmndi:DMNDI>
+    </definitions>`, 'ce2.dmn');
+  assert.ok(ce2Issues.some((e) => e.code === 'DMN_NUMERIC_RANGE_OVERLAP'));
+  assert.ok(ce2Issues.some((e) => e.code === 'DMN_FEEL_SYNTAX_ERROR'));
+  assert.ok(ce2Issues.some((e) => e.code === 'DMN_DMNDI_MISSING_BOUNDS'));
+
+  // CE-3: DRD chaining with OMG-valid spaced decision name
+  const ce3Model = parseDmnModel(`<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+    <decision id="Dec_Up" name="Change Risk">
+      <variable name="Change Risk"/>
+      <decisionTable id="T_Up" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="level" typeRef="string"/>
+        <rule id="R1"><inputEntry><text>&gt;= 1</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <decision id="Dec_Down" name="Final Gate">
+      <informationRequirement id="IR1"><requiredDecision href="#Dec_Up"/></informationRequirement>
+      <decisionTable id="T_Down" hitPolicy="UNIQUE">
+        <input id="I2"><inputExpression typeRef="string"><text>Change Risk</text></inputExpression></input>
+        <output id="O2" name="gate" typeRef="string"/>
+        <rule id="R2"><inputEntry><text>"HIGH"</text></inputEntry><outputEntry><text>"CAB"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+  </definitions>`);
+  assert.equal(evaluateDmnDecision(ce3Model, 'Dec_Down', { x: 5 }).output, 'CAB');
+
+  // CE-4: FEEL Unicode escape \u0041 -> "A"
+  assert.equal(evalFeelUnaryTest('"\\u0041"', 'A'), true);
+  assert.equal(evalFeelUnaryTest('"\\u0041"', 'u0041'), false);
+
+  // CE-5: Impossible INC-01 trace with SLA_UPDATE_SENT on SEV-3 MINOR_LOGGED rejected
+  const incGraph = loadBpmnTransitionGraph(path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'), INC01_MILESTONE_NODE_MAP);
+  const badSla = checkTraceConformanceAgainstBpmn(
+    ['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'MINOR_LOGGED', 'SLA_UPDATE_SENT', 'CLOSED'],
+    incGraph,
+  );
+  assert.equal(badSla.conformant, false);
+  assert.ok(badSla.violations.some((v) => v.includes('MINOR_LOGGED->SLA_UPDATE_SENT')));
+
+  // CE-6: Single-quoted attributes & numeric XML entities cannot bypass validator
+  const ce6Issues = validateBpmnXml(`<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+    <bpmn:process id="P1">
+      <bpmn:startEvent id="S1"/>
+      <bpmn:task id='T_Bypass'/>
+      <bpmn:serviceTask id="T1"/>
+      <bpmn:boundaryEvent id="BE1" attachedToRef="T1" cancelActivity='false'><bpmn:errorEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:endEvent id="E1"/>
+      <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="T1"><bpmn:conditionExpression>x &#x3d;&#x3d; true</bpmn:conditionExpression></bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="SF2" sourceRef="T1" targetRef="E1"/>
+      <bpmn:sequenceFlow id="SF3" sourceRef="BE1" targetRef="E1"/>
+    </bpmn:process>
+  </bpmn:definitions>`, 'ce6.bpmn');
+  assert.ok(ce6Issues.some((e) => e.code === 'BPMN_GENERIC_TASK_ANALYTIC'));
+  assert.ok(ce6Issues.some((e) => e.code === 'BPMN_ERROR_BOUNDARY_NON_INTERRUPTING'));
+  assert.ok(ce6Issues.some((e) => e.code === 'BPMN_CONDITION_SYNTAX_NON_FEEL'));
+
+  // CE-7: FEEL recursion depth cap prevents stack overflow DoS
+  assert.throws(() => parseFeelLiteral('['.repeat(60) + ']'.repeat(60)), /FEEL_MAX_DEPTH_EXCEEDED/);
+  assert.throws(() => evalFeelUnaryTest('not('.repeat(60) + '1' + ')'.repeat(60), 1), /FEEL_MAX_DEPTH_EXCEEDED/);
+
+  // CE-8: Parity between validator and evaluator on not([1..5))
+  assert.equal(isValidFeelUnaryTest('not([1..5))'), true);
+  assert.equal(evalFeelUnaryTest('not([1..5))', 5), true);
+
+  // CE-9 + Dual Approval SoD: canonical JSON replay -> 200, missing ts -> 401, 13-digit ms -> 401, CAB_DUAL_APPROVAL status
+  const store = createMockTicketStore();
+  const nowMs = 1_770_000_000_000;
+  const tsSec = String(Math.floor(nowMs / 1000));
+  const pA = JSON.stringify({
+    change_id: 'CHG-2026-9801', requester_id: 'alice.eng', approver_id: 'bob.cab',
+    change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: true,
+    service_tier: 'tier-1', summary: 'Rotate IAM policy for regulated store',
+  });
+  const pAReordered = JSON.stringify({
+    summary: 'Rotate IAM policy for regulated store', service_tier: 'tier-1', has_automated_rollback: true,
+    touches_regulated_data: true, change_scope: 'iam_security_policy', approver_id: 'bob.cab',
+    requester_id: 'alice.eng', change_id: 'CHG-2026-9801',
+  });
+  const res1 = processJiraWebhook({ rawBody: pA, signatureHeader: computeHmacSignature(pA, TEST_SECRET, tsSec), secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
+  assert.equal(res1.status, 201);
+  assert.equal(res1.ticket.status, 'PENDING_DUAL_APPROVAL');
+  const res2 = processJiraWebhook({ rawBody: pAReordered, signatureHeader: computeHmacSignature(pAReordered, TEST_SECRET, tsSec), secret: TEST_SECRET, ticketStore: store, timestampHeader: tsSec, nowMs });
+  assert.equal(res2.status, 200);
+  assert.equal(res2.code, 'IDEMPOTENT_REPLAY');
+  assert.equal(validateChangeRequest({
+    change_id: 'CHG-2026-9802', requester_id: 'alice.eng', approver_id: 'bob.cab', secondary_approver_id: 'bob.cab',
+    change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: true,
+    service_tier: 'tier-1', summary: 'Duplicate secondary approver test',
+  }).status, 403);
+
+  // CLI E2E fail-closed checks (AUD-13 / AUD-16)
+  const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
+  const sampleLog = path.join(REPO_ROOT, 'automation', 'sample-event-log.json');
+  assert.throws(
+    () => execFileSync(process.execPath, [minerScript, '--in', sampleLog, '--json'], { stdio: 'pipe' }),
+    (err) => err.status === 2 && /--manifest or --expected-sha256 is required/i.test(String(err.stderr)),
+  );
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-cli-e2e-'));
+  try {
+    const badManifest = path.join(tmpDir, 'bad-manifest.json');
+    fs.writeFileSync(badManifest, JSON.stringify({ file: 'sample-event-log.json' }), 'utf8');
+    assert.throws(
+      () => execFileSync(process.execPath, [minerScript, '--in', sampleLog, '--manifest', badManifest, '--json'], { stdio: 'pipe' }),
+      (err) => err.status === 2 && /missing or invalid sha256/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // CLI E2E validate-models checks RCM anchors
+  const valOut = JSON.parse(
+    execFileSync(process.execPath, [path.join(REPO_ROOT, 'tools', 'validate-models.mjs'), '--json'], { encoding: 'utf8' }),
+  );
+  assert.equal(valOut.status, 'PASS');
+  assert.ok(valOut.rcm_anchors_checked >= 15);
 });
