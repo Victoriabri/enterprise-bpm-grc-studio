@@ -1301,15 +1301,40 @@ test('SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBou
   };
   const rawStr = JSON.stringify(basePayload);
   const rawBuf = Buffer.from(rawStr, 'utf8');
-  const validSig = computeHmacSignature(rawBuf, TEST_SECRET);
+  const tsSec = Math.floor(Date.now() / 1000);
+  const validSig = computeHmacSignature(rawBuf, TEST_SECRET, tsSec);
 
-  assert.equal(runCodeNode({ rawBody: rawStr, headers: { 'x-signature-256': 'sha256=00' } })._httpStatus, 401);
-  assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-signature-256': validSig } })._httpStatus, 200);
-  assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-signature-256': validSig } }).decision.dmn_rule, 'DMN-01 R6');
+  // Missing x-timestamp or stale x-timestamp or bad signature -> 401 without throwing
+  assert.equal(runCodeNode({ rawBody: rawStr, headers: { 'x-signature-256': validSig } })._httpStatus, 401);
+  assert.equal(runCodeNode({ rawBody: rawStr, headers: { 'x-timestamp': String(tsSec - 600), 'x-signature-256': computeHmacSignature(rawStr, TEST_SECRET, tsSec - 600) } })._httpStatus, 401);
+  assert.equal(runCodeNode({ rawBody: rawStr, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': 'sha256=00' } })._httpStatus, 401);
+  assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': validSig } })._httpStatus, 200);
+  assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': validSig } }).decision.dmn_rule, 'DMN-01 R6');
+
+  // Oversized body (> 65536 bytes) -> 400 PAYLOAD_TOO_LARGE without throwing
+  const hugeRaw = 'x'.repeat(65537);
+  const hugeOut = runCodeNode({ rawBody: hugeRaw, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(hugeRaw, TEST_SECRET, tsSec) } });
+  assert.equal(hugeOut._httpStatus, 400);
+  assert.equal(hugeOut.code, 'PAYLOAD_TOO_LARGE');
 
   // Self-approval -> 403 without throwing
   const sodRaw = JSON.stringify({ ...basePayload, approver_id: basePayload.requester_id });
-  assert.equal(runCodeNode({ rawBody: sodRaw, headers: { 'x-signature-256': computeHmacSignature(sodRaw, TEST_SECRET) } })._httpStatus, 403);
+  assert.equal(runCodeNode({ rawBody: sodRaw, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(sodRaw, TEST_SECRET, tsSec) } })._httpStatus, 403);
+
+  // Dual Approval (secondary_approver_id): valid -> 200, duplicate -> 403 SOD_VIOLATION
+  const dualOkRaw = JSON.stringify({ ...basePayload, change_scope: 'database_schema', touches_regulated_data: true, service_tier: 'tier-1', secondary_approver_id: 'sec.carol' });
+  const dualOkOut = runCodeNode({ rawBody: dualOkRaw, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(dualOkRaw, TEST_SECRET, tsSec) } });
+  assert.equal(dualOkOut._httpStatus, 200);
+  assert.equal(dualOkOut.decision.approval_gate, 'CAB_DUAL_APPROVAL');
+  const dualDupRaw = JSON.stringify({ ...basePayload, secondary_approver_id: basePayload.approver_id });
+  assert.equal(runCodeNode({ rawBody: dualDupRaw, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(dualDupRaw, TEST_SECRET, tsSec) } })._httpStatus, 403);
+
+  // Jira node includes governance audit fields and omits internal X-Webhook-Secret-Check header
+  const jiraNode = n8nJson.nodes.find((n) => n.id === 'node-jira-ticket');
+  assert.doesNotMatch(JSON.stringify(jiraNode), /X-Webhook-Secret-Check/);
+  assert.match(jiraNode.parameters.jsonBody, /change_id/);
+  assert.match(jiraNode.parameters.jsonBody, /requester_id/);
+  assert.match(jiraNode.parameters.jsonBody, /dmn_rule/);
 
   // Full 72-state DMN-01 R1..R8 parity with canonical XML evaluator
   for (const scope of ALLOWED_CHANGE_SCOPES) {
@@ -1318,7 +1343,7 @@ test('SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBou
         for (const tier of ALLOWED_SERVICE_TIERS) {
           const p = { ...basePayload, change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier };
           const r = JSON.stringify(p);
-          const out = runCodeNode({ rawBody: r, headers: { 'x-signature-256': computeHmacSignature(r, TEST_SECRET) } });
+          const out = runCodeNode({ rawBody: r, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(r, TEST_SECRET, tsSec) } });
           assert.equal(out._httpStatus, 200);
           assert.deepEqual(out.decision, evaluateChangeRisk(p), `n8n DMN-01 parity mismatch for ${JSON.stringify(p)}`);
         }
@@ -1466,7 +1491,8 @@ test('Red-Team P0/P1 regressions: DMN C# distinct, validator XOR->AND & not() ov
     summary: 'Attempting status override',
     _httpStatus: 999,
   });
-  const hijackOut = runCodeNode({ rawBody: hijackBody, headers: { 'x-signature-256': computeHmacSignature(hijackBody, TEST_SECRET) } });
+  const hijackTs = Math.floor(Date.now() / 1000);
+  const hijackOut = runCodeNode({ rawBody: hijackBody, headers: { 'x-timestamp': String(hijackTs), 'x-signature-256': computeHmacSignature(hijackBody, TEST_SECRET, hijackTs) } });
   assert.equal(hijackOut._httpStatus, 400);
   assert.equal(hijackOut.code, 'SCHEMA_VALIDATION_FAILED');
   assert.ok(bp.nodes.some((n) => n.id === 'node-respond-500'));
