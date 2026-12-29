@@ -428,7 +428,11 @@ export function evalFeelUnaryTest(expr, value) {
 
   const notInner = extractTopLevelNot(trimmed);
   if (notInner !== null) {
-    const inner = evalFeelUnaryTest(notInner, value);
+    const innerTrimmed = notInner.trim();
+    if (innerTrimmed === '' || innerTrimmed === '-') {
+      throw new Error(`Invalid FEEL not() expression: '${trimmed}' requires a non-empty unary test`);
+    }
+    const inner = evalFeelUnaryTest(innerTrimmed, value);
     return inner === null ? null : !inner;
   }
 
@@ -687,6 +691,10 @@ function buildDefaultOutput(table) {
     const col = table.outputs[0];
     return { ruleId: null, matched: false, output: col.hasDefault ? col.defaultValue : null };
   }
+  // OMG DMN 1.5 §8.3.2: if no rule matches and NO output defines a defaultOutputEntry, return null
+  if (!table.outputs.some((col) => col.hasDefault)) {
+    return { ruleId: null, matched: false, output: null };
+  }
   const out = {};
   for (const col of table.outputs) {
     out[col.name] = col.hasDefault ? col.defaultValue : null;
@@ -753,9 +761,19 @@ export function evaluateDmnTable(table, input, options = {}) {
 
   const matchedRules = [];
   for (const rule of table.rules) {
+    if (rule.inputEntries.length !== table.inputs.length) {
+      throw new Error(
+        `DMN_RULE_ARITY_MISMATCH: rule '${rule.id}' has ${rule.inputEntries.length} inputEntries, expected ${table.inputs.length}`,
+      );
+    }
+    if (rule.outputEntries.length !== table.outputs.length) {
+      throw new Error(
+        `DMN_RULE_ARITY_MISMATCH: rule '${rule.id}' has ${rule.outputEntries.length} outputEntries, expected ${table.outputs.length}`,
+      );
+    }
     let allMatch = true;
     for (let i = 0; i < table.inputs.length; i += 1) {
-      const expr = rule.inputEntries[i] ?? '-';
+      const expr = rule.inputEntries[i];
       const val = resolvedInputs[i];
       if (expr !== '-' && expr !== '' && !matchesFeelUnaryTest(expr, val)) {
         allMatch = false;

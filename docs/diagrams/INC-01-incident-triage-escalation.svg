@@ -8,6 +8,9 @@
     <marker id="arrow-msg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.5"/>
     </marker>
+    <marker id="msg-start" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <circle cx="5" cy="5" r="3.5" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.5"/>
+    </marker>
     <marker id="arrow-assoc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#D55E00" stroke-width="1.5"/>
     </marker>
@@ -57,7 +60,7 @@
   <g data-element-id="GW_SevRoute_02" data-type="exclusiveGateway">
     <polygon points="315,495 340,520 315,545 290,520" fill="#FFFBEB" stroke="#E69F00" stroke-width="2"/>
     <path data-icon="exclusive" d="M 307 512 L 323 528 M 323 512 L 307 528" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="240" y="517.3">Assigned</tspan><tspan x="240" y="529.8">severity?</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="10" font-weight="500" fill="#0F172A"><tspan x="220" y="541.3">Assigned</tspan><tspan x="220" y="553.8">severity?</tspan></text>
   </g>
   <g data-element-id="Task_Sev1Containment_02" data-type="userTask">
     <rect x="500" y="330" width="200" height="80" rx="8" fill="#ECFDF5" stroke="#009E73" stroke-width="1.8"/>
@@ -137,12 +140,12 @@
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#0F172A"><tspan x="1508" y="547.5">Incident</tspan><tspan x="1508" y="559.3">resolved &amp; RCM</tspan><tspan x="1508" y="571.2">updated</tspan></text>
   </g>
   <g data-element-id="MF_INC_Alert" data-type="messageFlow">
-    <polyline points="184,140 184,214" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrow-msg)"/>
+    <polyline points="184,140 184,214" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-start="url(#msg-start)" marker-end="url(#arrow-msg)"/>
     <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="252" y="163.4">Structured Incident</tspan><tspan x="252" y="175.3">Alert</tspan></text>
   </g>
   <g data-element-id="MF_INC_Update" data-type="messageFlow">
-    <polyline points="910,770 910,805 1565,805 1565,140" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#arrow-msg)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="1255" y="791.4">Stakeholder SLA Status</tspan><tspan x="1255" y="803.3">Update</tspan></text>
+    <polyline points="910,770 910,805 1565,805 1565,140" fill="none" stroke="#0072B2" stroke-width="1.6" stroke-dasharray="6 4" marker-start="url(#msg-start)" marker-end="url(#arrow-msg)"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="1255" y="788.1">Stakeholder SLA Status</tspan><tspan x="1255" y="800.0">Update</tspan></text>
   </g>
   <g data-element-id="SF_I01a" data-type="sequenceFlow">
     <polyline points="202,232 257,232" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
@@ -154,20 +157,20 @@
     <polyline points="282,257 310,257" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_I02" data-type="sequenceFlow">
-    <polyline points="315,297 315,495" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <polyline points="315,297 315,320 270,320 270,520 290,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
   </g>
   <g data-element-id="SF_I_DefaultSev1" data-type="sequenceFlow">
-    <polyline points="340,520 360,520 360,370 500,370" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <line data-icon="default-flow" x1="342.5" y1="515.5" x2="351.5" y2="524.5" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="430" y="355.4">default · SEV-1</tspan><tspan x="430" y="367.3">(fail-closed)</tspan></text>
+    <polyline points="315,495 315,370 500,370" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
+    <line data-icon="default-flow" x1="310.5" y1="487.5" x2="319.5" y2="478.5" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="430" y="352.1">default · SEV-1</tspan><tspan x="430" y="364.0">(fail-closed)</tspan></text>
   </g>
   <g data-element-id="SF_I_Sev2" data-type="sequenceFlow">
     <polyline points="340,520 440,520" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="402" y="537.4">SEV-2 service</tspan><tspan x="402" y="549.3">degradation</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="402" y="535.1">SEV-2 service</tspan><tspan x="402" y="547.0">degradation</tspan></text>
   </g>
   <g data-element-id="SF_I_Sev3" data-type="sequenceFlow">
     <polyline points="315,545 315,740 440,740" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="377" y="724.4">SEV-3 minor (&lt; 3 in</tspan><tspan x="377" y="736.3">7d)</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="377" y="722.1">SEV-3 minor (&lt; 3 in</tspan><tspan x="377" y="734.0">7d)</tspan></text>
   </g>
   <g data-element-id="SF_I03" data-type="sequenceFlow">
     <polyline points="600,422 600,410" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
@@ -206,7 +209,7 @@
   </g>
   <g data-element-id="SF_RC_Safe" data-type="sequenceFlow">
     <polyline points="755,500 815,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>
-    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="784" y="481.4">no</tspan><tspan x="784" y="493.3">security</tspan><tspan x="784" y="505.2">impact</tspan></text>
+    <text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="500" fill="#334155"><tspan x="785" y="517.1">no</tspan><tspan x="785" y="529.0">security</tspan><tspan x="785" y="540.8">impact</tspan></text>
   </g>
   <g data-element-id="SF_RC03" data-type="sequenceFlow">
     <polyline points="955,500 1015,500" fill="none" stroke="#0F172A" stroke-width="1.6" marker-end="url(#arrow-seq)"/>

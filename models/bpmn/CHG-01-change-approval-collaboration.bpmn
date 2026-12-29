@@ -564,7 +564,7 @@
       <bpmndi:BPMNEdge id="Edge_SF_G_SodOk" bpmnElement="SF_G_SodOk">
         <di:waypoint x="610" y="630"/>
         <di:waypoint x="660" y="630"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="604" y="638" width="54" height="28"/></bpmndi:BPMNLabel>
+        <bpmndi:BPMNLabel><dc:Bounds x="612" y="636" width="46" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_G03" bpmnElement="SF_G03">
         <di:waypoint x="830" y="630"/>
