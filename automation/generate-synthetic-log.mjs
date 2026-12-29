@@ -291,8 +291,12 @@ function assertSafeOutputPath(targetPath) {
   if (realParent !== parent) {
     throw new Error(`Symlinked ancestor directory rejected for output path: ${resolved}`);
   }
-  if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) {
-    throw new Error(`Symlink rejected for output path: ${resolved}`);
+  try {
+    if (fs.lstatSync(resolved).isSymbolicLink()) {
+      throw new Error(`Symlink rejected for output path: ${resolved}`);
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
   }
   return resolved;
 }

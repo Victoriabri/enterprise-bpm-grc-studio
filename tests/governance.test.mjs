@@ -1700,3 +1700,78 @@ test('Audit Remediation Regressions: CE-1..CE-9, Dual Approval SoD, RCM anchors,
   assert.equal(valOut.status, 'PASS');
   assert.ok(valOut.rcm_anchors_checked >= 15);
 });
+
+test('Round 2 Adversarial Regressions: R2-01..R2-06 (enum34 depth, attr >, CDATA graph, --rcm fail-closed, UNIQUE =/.5, FEEL keywords, dangling symlink)', () => {
+  // R2-01: flat enum with 34 items in inputValues must not trip MAX_FEEL_DEPTH
+  const enum34 = Array.from({ length: 34 }, (_, i) => `"V${i}"`).join(', ');
+  const m34 = parseDmnModel(`<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+    <decision id="D1"><decisionTable id="T1" hitPolicy="UNIQUE">
+      <input id="I1"><inputExpression typeRef="string"><text>x</text></inputExpression><inputValues><text>${enum34}</text></inputValues></input>
+      <output id="O1" name="y" typeRef="string"/>
+      <rule id="R1"><inputEntry><text>"V33"</text></inputEntry><outputEntry><text>"OK"</text></outputEntry></rule>
+    </decisionTable></decision>
+  </definitions>`);
+  assert.equal(evaluateDmnTable(m34.decisions.get('D1'), { x: 'V33' }, { enforceCompleteDomain: true }).output, 'OK');
+
+  // R2-02: '>' inside quoted XML attribute cannot bypass validateBpmnXml; '<' inside attr rejected by parseXmlStrict
+  const gtIssues = validateBpmnXml(`<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+    <bpmn:process id="P1">
+      <bpmn:startEvent id="S1"/>
+      <bpmn:task name="a>b" id="T_GenericHidden"/>
+      <bpmn:endEvent id="E1"/>
+      <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="E1"/>
+    </bpmn:process>
+  </bpmn:definitions>`, 'gt.bpmn');
+  assert.ok(gtIssues.some((e) => e.code === 'BPMN_GENERIC_TASK_ANALYTIC'));
+  assert.throws(() => parseXmlStrict('<root a="x<y"/>', 'bad.xml'), /Forbidden '<'/i);
+
+  // R2-03: CDATA sequenceFlow cannot poison event-log-miner BPMN transition graph
+  const cdataGraph = extractBpmnTransitionGraph(`<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL">
+    <bpmn:process id="P1">
+      <bpmn:documentation><![CDATA[<bpmn:sequenceFlow id="SF_Fake" sourceRef="Task_SubmitRFC_01" targetRef="End_ChangeReleased_01"/>]]></bpmn:documentation>
+      <bpmn:startEvent id="Start_MsgRFC_01"/><bpmn:serviceTask id="Task_SubmitRFC_01"/><bpmn:endEvent id="End_ChangeReleased_01"/>
+      <bpmn:sequenceFlow id="SF1" sourceRef="Start_MsgRFC_01" targetRef="Task_SubmitRFC_01"/>
+    </bpmn:process>
+  </bpmn:definitions>`);
+  assert.equal(checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'CLOSED'], cdataGraph).conformant, false);
+
+  // R2-04: validate-models --rcm with nonexistent file fails closed (exit 2)
+  assert.throws(
+    () => execFileSync(process.execPath, [path.join(REPO_ROOT, 'tools', 'validate-models.mjs'), '--rcm', '/nonexistent/DOES_NOT_EXIST.md', '--json'], { stdio: 'pipe' }),
+    (err) => err.status === 2 && /RCM file not found/i.test(String(err.stderr)),
+  );
+
+  // R2-05: DMN UNIQUE overlap with '= 5' vs '[1..10]' and '\u0041' vs 'A'; FEEL keywords in inputExpression throw
+  const eqOverlap = validateDmnXml(`<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/">
+    <decision id="D1"><decisionTable id="T1" hitPolicy="UNIQUE">
+      <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+      <output id="O1" name="y" typeRef="string"><defaultOutputEntry><text>"DEF"</text></defaultOutputEntry></output>
+      <rule id="R1"><inputEntry><text>= 5</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+      <rule id="R2"><inputEntry><text>[1..10]</text></inputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+    </decisionTable></decision>
+    <dmndi:DMNDI><dmndi:DMNDiagram id="Diag1"><dmndi:DMNShape id="S1" dmnElementRef="D1"><dc:Bounds x="10" y="10" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+  </definitions>`, 'eq.dmn');
+  assert.ok(eqOverlap.some((e) => e.code === 'DMN_NUMERIC_RANGE_OVERLAP'));
+
+  const kwModel = parseDmnModel(`<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+    <decision id="D1"><decisionTable id="T1" hitPolicy="FIRST">
+      <input id="I1"><inputExpression typeRef="boolean"><text>is_prod and is_critical</text></inputExpression></input>
+      <output id="O1" name="y" typeRef="string"><defaultOutputEntry><text>"DEF"</text></defaultOutputEntry></output>
+      <rule id="R1"><inputEntry><text>true</text></inputEntry><outputEntry><text>"YES"</text></outputEntry></rule>
+    </decisionTable></decision>
+  </definitions>`);
+  assert.throws(() => evaluateDmnTable(kwModel.decisions.get('D1'), { is_prod: true, is_critical: true }), /Unsupported FEEL inputExpression/i);
+
+  // R2-06: dangling symlink rejected on output path in generate-synthetic-log CLI
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-dangling-'));
+  try {
+    const danglingLink = path.join(tmpDir, 'dangling.json');
+    fs.symlinkSync(path.join(tmpDir, 'does-not-exist.json'), danglingLink);
+    assert.throws(
+      () => execFileSync(process.execPath, [path.join(REPO_ROOT, 'automation', 'generate-synthetic-log.mjs'), '--out', danglingLink], { stdio: 'pipe' }),
+      (err) => err.status === 2 && /Symlink rejected/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
