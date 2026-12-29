@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Enterprise Change & Incident Governance Webhook Handler (Zero-Dep Node.js ESM)
-// Enforces RCM-01 (HMAC timingSafeEqual), RCM-02 (SoD), and RCM-03 (DMN-01 / DMN-02 fail-closed parity).
+// Enforces RCM-01 (HMAC timingSafeEqual), RCM-02 (SoD), and RCM-03 (direct DMN-01 / DMN-02 XML evaluation).
 
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { evaluateDmnTable, loadDmnTableFromFile } from './dmn-evaluator.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DMN01_TABLE = loadDmnTableFromFile(path.join(REPO_ROOT, 'models', 'dmn', 'DMN-01-change-risk-matrix.dmn'));
+const DMN02_TABLE = loadDmnTableFromFile(path.join(REPO_ROOT, 'models', 'dmn', 'DMN-02-incident-severity-routing.dmn'));
 
 export const ALLOWED_CHANGE_SCOPES = Object.freeze([
   'iam_security_policy',
@@ -140,148 +148,44 @@ export function validateChangeRequest(payload) {
 }
 
 /**
- * Deterministic 1:1 evaluator for models/dmn/DMN-01-change-risk-matrix.dmn (Hit Policy: FIRST).
- * Any unknown, missing, or out-of-domain input fails closed to DMN-01 R6 (CRITICAL / CAB_DUAL_APPROVAL).
+ * Direct XML-backed evaluator for models/dmn/DMN-01-change-risk-matrix.dmn (Hit Policy: FIRST).
+ * Enforces complete input domain fail-closed to DMN-01 R6 (CRITICAL / CAB_DUAL_APPROVAL).
  */
 export function evaluateChangeRisk(input) {
-  const failClosed = Object.freeze({
-    risk_level: 'CRITICAL',
-    approval_gate: 'CAB_DUAL_APPROVAL',
-    dmn_rule: 'DMN-01 R6',
-  });
-
-  if (!input || typeof input !== 'object') {
-    return { ...failClosed };
-  }
-
-  const {
-    change_scope: scope,
-    touches_regulated_data: regData,
-    has_automated_rollback: rollback,
-    service_tier: tier,
-  } = input;
-
-  // Enforce complete input domain before evaluating rules (fail-closed to R6 on any missing/out-of-domain field)
-  if (
-    !ALLOWED_CHANGE_SCOPES.includes(scope) ||
-    typeof regData !== 'boolean' ||
-    typeof rollback !== 'boolean' ||
-    !ALLOWED_SERVICE_TIERS.includes(tier)
-  ) {
-    return { ...failClosed };
-  }
-
-  // R1: Security/IAM control plane or database schema change touching regulated data
-  if ((scope === 'iam_security_policy' || scope === 'database_schema') && regData === true) {
-    return { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R1' };
-  }
-
-  // R2: Any change missing verified automated rollback requires CAB review
-  if (rollback === false) {
-    return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R2' };
-  }
-
-  // R3: Tier-1 production application, workflow, or schema change with automated rollback
-  if (
-    (scope === 'application_code' || scope === 'workflow_automation' || scope === 'database_schema') &&
-    rollback === true &&
-    tier === 'tier-1'
-  ) {
-    return { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R3' };
-  }
-
-  // R4: Tier-2 application or workflow change without regulated data and with rollback
-  if (
-    (scope === 'application_code' || scope === 'workflow_automation') &&
-    regData === false &&
-    rollback === true &&
-    tier === 'tier-2'
-  ) {
-    return { risk_level: 'MEDIUM', approval_gate: 'PEER_AND_OWNER_APPROVAL', dmn_rule: 'DMN-01 R4' };
-  }
-
-  // R5: Pre-approved low-risk Standard change (docs/config) on non-Tier-1 with rollback
-  if (
-    (scope === 'documentation' || scope === 'standard_config') &&
-    regData === false &&
-    rollback === true &&
-    (tier === 'tier-2' || tier === 'tier-3')
-  ) {
-    return { risk_level: 'LOW', approval_gate: 'AUTO_STANDARD', dmn_rule: 'DMN-01 R5' };
-  }
-
-  // R6: Fail-closed default
-  return { ...failClosed };
+  const result = evaluateDmnTable(DMN01_TABLE, input, { enforceCompleteDomain: true });
+  return {
+    risk_level: result.output.risk_level,
+    approval_gate: result.output.approval_gate,
+    dmn_rule: result.output.dmn_rule,
+  };
 }
 
 /**
- * Deterministic 1:1 evaluator for models/dmn/DMN-02-incident-severity-routing.dmn (Hit Policy: PRIORITY).
- * Any unknown, missing, or out-of-domain input fails closed to SEV-1 / 15m_SECURITY_COMMANDER.
+ * Direct XML-backed evaluator for models/dmn/DMN-02-incident-severity-routing.dmn (Hit Policy: PRIORITY).
+ * Any unknown, missing, or out-of-domain input fails closed via <defaultOutputEntry> to SEV-1.
  */
 export function evaluateIncidentSeverity(input) {
-  const failClosed = Object.freeze({
-    severity: 'SEV-1',
-    response_sla: '15m_SECURITY_COMMANDER',
-    pir_requirement: 'MANDATORY_PIR_AND_RCM_UPDATE',
-    dmn_rule: 'DMN-02 DEFAULT',
-  });
-
-  if (!input || typeof input !== 'object') {
-    return { ...failClosed };
-  }
-
-  const {
-    security_or_data_exposure: secExp,
-    service_outage_tier1: tier1Outage,
-    recurrence_7d: rec7d,
-  } = input;
-
-  // R1 (Priority 1): Security or regulated data exposure always escalates to SEV-1
-  if (secExp === true) {
+  if (input && typeof input === 'object' && input.security_or_data_exposure === true) {
+    const r1 = evaluateDmnTable(DMN02_TABLE, {
+      security_or_data_exposure: true,
+      service_outage_tier1: false,
+      recurrence_7d: 1,
+    });
     return {
-      severity: 'SEV-1',
-      response_sla: '15m_SECURITY_COMMANDER',
-      pir_requirement: 'MANDATORY_PIR_AND_RCM_UPDATE',
-      dmn_rule: 'DMN-02 R1',
+      severity: r1.output.severity,
+      response_sla: r1.output.response_sla,
+      pir_requirement: r1.output.pir_requirement,
+      dmn_rule: r1.ruleId ? r1.ruleId.replace(/^INC_/, 'DMN-02 ') : 'DMN-02 DEFAULT',
     };
   }
 
-  // Enforce complete input domain for lower severities (fail-closed to SEV-1)
-  if (typeof secExp !== 'boolean' || typeof tier1Outage !== 'boolean' || typeof rec7d !== 'number' || !Number.isFinite(rec7d)) {
-    return { ...failClosed };
-  }
-
-  // R2 (Priority 2): Tier-1 outage without security exposure
-  if (secExp === false && tier1Outage === true) {
-    return {
-      severity: 'SEV-2',
-      response_sla: '2h_ONCALL_SRE',
-      pir_requirement: 'MANDATORY_PIR_AND_TEST',
-      dmn_rule: 'DMN-02 R2',
-    };
-  }
-
-  // R3 (Priority 2): Recurring minor failures (>= 3 in 7 days)
-  if (secExp === false && tier1Outage === false && typeof rec7d === 'number' && Number.isFinite(rec7d) && rec7d >= 3) {
-    return {
-      severity: 'SEV-2',
-      response_sla: '2h_ONCALL_SRE',
-      pir_requirement: 'MANDATORY_PIR_AND_TEST',
-      dmn_rule: 'DMN-02 R3',
-    };
-  }
-
-  // R4 (Priority 3): Isolated non-blocking defect (1..2 in 7 days)
-  if (secExp === false && tier1Outage === false && typeof rec7d === 'number' && Number.isFinite(rec7d) && rec7d >= 1 && rec7d <= 2) {
-    return {
-      severity: 'SEV-3',
-      response_sla: '1BD_QUEUE',
-      pir_requirement: 'LOG_AND_TREND',
-      dmn_rule: 'DMN-02 R4',
-    };
-  }
-
-  return { ...failClosed };
+  const result = evaluateDmnTable(DMN02_TABLE, input, { enforceCompleteDomain: true });
+  return {
+    severity: result.output.severity,
+    response_sla: result.output.response_sla,
+    pir_requirement: result.output.pir_requirement,
+    dmn_rule: result.ruleId ? result.ruleId.replace(/^INC_/, 'DMN-02 ') : 'DMN-02 DEFAULT',
+  };
 }
 
 /**
@@ -317,7 +221,7 @@ export function createMockTicketStore() {
  * End-to-end idempotent webhook processor:
  *   1. Verify HMAC-SHA256 in constant time (RCM-01)
  *   2. Parse JSON & enforce schema + SoD (RCM-02)
- *   3. Evaluate DMN-01 Change Risk fail-closed (RCM-03)
+ *   3. Evaluate DMN-01 Change Risk directly from canonical XML fail-closed (RCM-03)
  *   4. Persist idempotently in Jira store
  */
 export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketStore }) {
