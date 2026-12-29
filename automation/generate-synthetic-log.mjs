@@ -284,9 +284,9 @@ export function computeEventLogSha256(input) {
 /**
  * Build an IPE-01 integrity manifest with SHA-256 digest and completeness counts.
  */
-export function buildEventLogManifest(dataset, fileName = 'sample-event-log.json') {
+export function buildEventLogManifest(dataset, fileName = 'sample-event-log.json', ledger = null) {
   const serialized = `${JSON.stringify(dataset, null, 2)}\n`;
-  return {
+  const manifest = {
     schema_version: '1.1.0',
     schema: 'automation/schemas/event-log.schema.json',
     file: fileName,
@@ -302,6 +302,10 @@ export function buildEventLogManifest(dataset, fileName = 'sample-event-log.json
     events_count: Array.isArray(dataset.events) ? dataset.events.length : 0,
     cases_summary: dataset.cases_summary,
   };
+  if (ledger !== null && ledger !== undefined) {
+    manifest.ledger_sha256 = computeEventLogSha256(ledger);
+  }
+  return manifest;
 }
 
 function parseCliArgs(argv) {
@@ -376,14 +380,14 @@ if (isMain) {
     } else {
       const safeOut = assertSafeOutputPath(cli.outFile);
       fs.writeFileSync(safeOut, serialized, 'utf8');
-      const manifest = buildEventLogManifest(dataset, path.basename(safeOut));
+      const ledgerPath = safeOut.replace(/\.json$/i, '.ledger.json');
+      const ledger = buildEventLogLedger(dataset);
+      fs.writeFileSync(assertSafeOutputPath(ledgerPath), `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+      const manifest = buildEventLogManifest(dataset, path.basename(safeOut), ledger);
       if (cli.manifestFile) {
         const safeManifest = assertSafeOutputPath(cli.manifestFile);
         fs.writeFileSync(safeManifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
       }
-      const ledgerPath = safeOut.replace(/\.json$/i, '.ledger.json');
-      const ledger = buildEventLogLedger(dataset);
-      fs.writeFileSync(assertSafeOutputPath(ledgerPath), `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
       console.log(
         `[OK] Generated ${dataset.cases_summary.total} cases (${dataset.cases_summary['CHG-01']} CHG-01 + ${dataset.cases_summary['INC-01']} INC-01, ${dataset.events.length} events, seed=${dataset.seed}, sha256=${manifest.sha256.slice(0, 12)}...) -> ${safeOut}`,
       );
