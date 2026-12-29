@@ -1196,12 +1196,16 @@ test('Ola 4a: DMN 1.5 engine XML hardening, DRD sibling isolation, PRIORITY inte
   assert.equal(invalidRes.ruleId, null);
   assert.equal(invalidRes.output, 'FAIL_CLOSED');
 
-  // 9. Non-greedy not(1), not(2)
+  // 9. Non-greedy not(1), not(2) and ISO-31-11 half-open intervals inside not(...)
   assert.equal(evalFeelUnaryTest('not(1), not(2)', 1), true);
   assert.equal(evalFeelUnaryTest('not(1), not(2)', 2), true);
   assert.equal(evalFeelUnaryTest('not(1), not(2)', 3), true);
   assert.equal(evalFeelUnaryTest('not(1, 2)', 1), false);
   assert.equal(evalFeelUnaryTest('not(1, 2)', 3), true);
+  assert.equal(evalFeelUnaryTest('not([1..5))', 3), false);
+  assert.equal(evalFeelUnaryTest('not([1..5))', 5), true);
+  assert.equal(evalFeelUnaryTest('not((1..5])', 1), true);
+  assert.equal(evalFeelUnaryTest('not((1..5])', 5), false);
 });
 
 test('Ola 4a: SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBounds.width wrapping, and n8n D7 DMN-01 R1..R8 parity', () => {

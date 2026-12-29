@@ -337,6 +337,13 @@ function extractTopLevelNot(expr) {
       inString = true;
       continue;
     }
+    if (i > openIdx && (ch === '[' || ch === '(' || ch === ']')) {
+      const ivMatch = ISO_INTERVAL_AT_RE.exec(expr.slice(i));
+      if (ivMatch) {
+        i += ivMatch[0].length - 1;
+        continue;
+      }
+    }
     if (ch === '(') depth += 1;
     else if (ch === ')') {
       depth -= 1;
