@@ -1,6 +1,6 @@
 # Enterprise BPM & GRC Studio
 
-**Executable OMG BPMN™ 2.0.2 & DMN™ 1.5 reference architecture** combining canonical XML process models, fail-closed decision tables, a Risk & Control Matrix (RCM), HMAC-verified Change/Incident automation, and lightweight offline Process Mining — built with **zero runtime dependencies** (`Node.js >= 22` ESM, `MIT` license).
+**Analytic-level OMG BPMN™ 2.0.2 & Executable DMN™ 1.5 reference architecture** combining canonical XML process models, fail-closed decision tables, a Risk & Control Matrix (RCM), HMAC-verified Change/Incident automation, and lightweight offline Process Mining — built with **zero runtime dependencies** (`Node.js >= 22` ESM, `MIT` license).
 
 ---
 
@@ -8,7 +8,7 @@
 
 This studio implements the **Dual Standard** pattern for auditable Business Process Management:
 
-1. **Canonical Machine-Readable Models (`models/bpmn/`, `models/dmn/`):** Standards-compliant OMG BPMN 2.0.2 XML (with complete BPMN DI shapes and edge waypoints) and OMG DMN 1.5 XML (with DRD requirements and fail-closed `<defaultOutputEntry>`).
+1. **Canonical Machine-Readable Models (`models/bpmn/`, `models/dmn/`):** Standards-compliant OMG BPMN 2.0.2 XML (with complete BPMN DI shapes and edge waypoints) and OMG DMN 1.5 XML (with DRD requirements and fail-closed defaults: catch-all `R9` in `DMN-01`, `<defaultOutputEntry>` in `DMN-02`).
 2. **Human-Readable Derived Views (Mermaid + RCM):** Accessible colorblind-safe (Okabe-Ito) Mermaid diagrams and concise GRC control matrices synchronized to the canonical XML IDs and continuously verified in CI.
 
 ```mermaid
@@ -20,8 +20,8 @@ flowchart LR
     classDef audit fill:#56B4E9,stroke:#1B6B93,color:#000000
 
     A["Change Request - HMAC + Schema"]:::intake --> B{"SoD and DMN-01 Risk Gate"}:::gate
-    B -->|"LOW (R5)"| C["Auto Standard Deploy"]:::action
-    B -->|"MED/HIGH/CRIT"| D["Peer or CAB Review"]:::gate
+    B -->|"LOW (R8)"| C["Auto Standard Deploy"]:::action
+    B -->|"MED/HIGH/CRIT"| D["CAB or Peer Review"]:::gate
     D -->|"Approved"| E["Controlled Deploy"]:::action
     D -->|"Rejected"| F["Close Deferred"]:::audit
     C --> G{"Health Check"}:::gate
@@ -39,8 +39,8 @@ flowchart LR
 | :--- | :--- | :--- |
 | `models/bpmn/CHG-01-change-approval-collaboration.bpmn` | OMG BPMN 2.0.2 XML | Multi-pool Change Management collaboration (`Event-Based Gateway`, `Boundary Error`, `Compensation`, `Call Activity` to `INC-01`, full BPMN DI). |
 | `models/bpmn/INC-01-incident-triage-escalation.bpmn` | OMG BPMN 2.0.2 XML | Incident Triage & Escalation (`Black-Box Pool`, `Embedded Sub-Process`, `Escalation` & `Non-Interrupting Timer` SLA boundary events, full BPMN DI). |
-| `models/dmn/DMN-01-change-risk-matrix.dmn` | OMG DMN 1.5 XML | `FIRST` hit-policy Change Risk & Approval Matrix (`6` rules + fail-closed `CRITICAL / CAB_DUAL_APPROVAL` default). |
-| `models/dmn/DMN-02-incident-severity-routing.dmn` | OMG DMN 1.5 XML | `PRIORITY` hit-policy Incident Severity & SLA routing (`4` rules + `<outputValues>` + fail-closed `SEV-1` default). |
+| `models/dmn/DMN-01-change-risk-matrix.dmn` | OMG DMN 1.5 XML | `FIRST` hit-policy Change Risk & Approval Matrix (`9` rules: monotonic `R1..R8` covering all `72` valid input states + fail-closed `R9` catch-all `CRITICAL / CAB_DUAL_APPROVAL`). |
+| `models/dmn/DMN-02-incident-severity-routing.dmn` | OMG DMN 1.5 XML | `PRIORITY` hit-policy Incident Severity & SLA routing (`4` rules covering `recurrence_7d >= 0` + `<outputValues>` + fail-closed `<defaultOutputEntry>` `SEV-1`). |
 | `governance/RCM_Control_Matrix.md` | GRC Documentation | Risk & Control Matrix (`RCM-01..06`) linking ITGC/SOX-style controls directly to BPMN/DMN IDs and automated tests. |
 | `automation/webhook-handler.mjs` | Zero-Dep Node.js ESM | Fail-closed HMAC-SHA256 webhook verifier, JSON schema & Segregation of Duties enforcer, DMN-01/DMN-02 engine, and idempotent mock Jira store. |
 | `automation/event-log-miner.mjs` | Zero-Dep Node.js ESM | Offline Process Mining CLI computing variants, `CHG-01` conformance, `p50`/`p90` cycle time, first-pass approval rate, and `n < 5` statistical guard. |
@@ -72,8 +72,8 @@ npm run ci
 
 ## Governance & Process Mining Highlights
 
-- **Formal BPMN 2.0.2 Patterns:** Multi-pool collaboration with strict `SequenceFlow` (intra-pool) vs. `MessageFlow` (inter-pool) isolation, `Event-Based Gateway` CAB timeout handling, interrupting `Boundary Error` paired with non-interrupting `Compensation` handler, `Call Activity` invocation of `INC-01`, and `Embedded Sub-Process` with non-interrupting 30-minute SLA timer updates.
-- **Deterministic DMN 1.5 Parity:** Every rule in `DMN-01` (`R1..R6`) and `DMN-02` (`R1..R4`) is unit-tested 1:1 against `automation/webhook-handler.mjs`, including fail-closed fallback on missing or out-of-domain inputs.
+- **Formal BPMN 2.0.2 Patterns:** Multi-pool collaboration with strict `SequenceFlow` (intra-pool) vs. `MessageFlow` (inter-pool) isolation, `Event-Based Gateway` CAB timeout handling, post-deploy health check interrupting `Boundary Error` triggering OMG §13.3.1 `Compensation` on the completed release task, `Call Activity` invocation of `INC-01` via `<bpmn:import>` + None Start Event, and `Embedded Sub-Process` with non-interrupting 30-minute SLA timer updates.
+- **Deterministic DMN 1.5 & S-FEEL 1.5 Conformance:** Full 72-state golden truth-table and 4-axis monotonicity verification for `DMN-01` (`R1..R9`), complete `[0..∞)` domain coverage for `DMN-02` (`R1..R4` + `<defaultOutputEntry>`), and standalone S-FEEL 1.5 three-valued logic & 7 hit-policy conformance tests (`UNIQUE`, `FIRST`, `PRIORITY`, `ANY`, `COLLECT`, `RULE ORDER`, `OUTPUT ORDER`).
 - **GRC Traceability:** See [governance/RCM_Control_Matrix.md](governance/RCM_Control_Matrix.md) for the complete `RCM-01..06` mapping between risks, controls, BPMN/DMN nodes, and verification tests.
 - **Security Posture:** See [SECURITY.md](SECURITY.md) for HMAC `timingSafeEqual`, SoD enforcement, anti-XXE XML validation, and pinned SHA-40 GitHub Actions.
 
