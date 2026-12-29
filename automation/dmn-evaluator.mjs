@@ -292,7 +292,15 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     }
 
     const attrs = parseTagAttrs(attrStr, fileLabel);
-    const curNs = Object.assign(Object.create(null), nsStack[nsStack.length - 1]);
+    const parentNs = nsStack[nsStack.length - 1];
+    let curNs = parentNs;
+    let nsCloned = false;
+    const ensureNsCloned = () => {
+      if (!nsCloned) {
+        curNs = Object.assign(Object.create(null), parentNs);
+        nsCloned = true;
+      }
+    };
     for (const k of Object.keys(attrs)) {
       if (k === 'xmlns') {
         if (
@@ -301,6 +309,7 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
         ) {
           throw new Error(`Reserved namespace URI '${attrs[k]}' in default xmlns in ${fileLabel}`);
         }
+        ensureNsCloned();
         curNs[''] = attrs[k];
       } else if (k.startsWith('xmlns:')) {
         const pfx = k.slice(6);
@@ -312,6 +321,7 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
           if (attrs[k] !== 'http://www.w3.org/XML/1998/namespace') {
             throw new Error(`Invalid namespace prefix declaration '${k}' in ${fileLabel}`);
           }
+          ensureNsCloned();
           curNs.xml = 'http://www.w3.org/XML/1998/namespace';
           continue;
         }
@@ -325,6 +335,7 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
         ) {
           throw new Error(`Reserved namespace URI '${attrs[k]}' bound to '${k}' in ${fileLabel}`);
         }
+        ensureNsCloned();
         curNs[pfx] = attrs[k];
       }
     }

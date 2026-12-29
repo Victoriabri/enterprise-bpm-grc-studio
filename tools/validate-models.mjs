@@ -3442,23 +3442,34 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
 
   // Validate cycles across ALL declared itemDefinitions, nested itemComponents, and <variable/@typeRef>
   const reportedItemDefCycles = new Set();
+  const verifiedAcyclic = new Set();
   const checkItemComponentCycles = (node, ancestors) => {
+    let hasCycle = false;
     for (const c of getDirectChildren(node, 'itemComponent', DMN15_NS)) {
       const tr = getDirectChildren(c, 'typeRef', DMN15_NS)[0]?.text?.trim();
       if (tr && itemDefNodes.has(tr)) {
         if (ancestors.has(tr)) {
+          hasCycle = true;
           if (!reportedItemDefCycles.has(tr)) {
             reportedItemDefCycles.add(tr);
             errors.push({ code: 'DMN_ITEMDEF_CYCLE', file: fileLabel, detail: `Cyclic <itemComponent> reference involving '${tr}'` });
           }
-        } else {
-          const nextAnc = new Set(ancestors);
-          nextAnc.add(tr);
-          checkItemComponentCycles(itemDefNodes.get(tr), nextAnc);
+        } else if (!verifiedAcyclic.has(tr)) {
+          ancestors.add(tr);
+          const subCycle = checkItemComponentCycles(itemDefNodes.get(tr), ancestors);
+          ancestors.delete(tr);
+          if (subCycle) {
+            hasCycle = true;
+          } else {
+            verifiedAcyclic.add(tr);
+          }
         }
       }
-      checkItemComponentCycles(c, ancestors);
+      if (checkItemComponentCycles(c, ancestors)) {
+        hasCycle = true;
+      }
     }
+    return hasCycle;
   };
   for (const [idefName, idefNode] of itemDefNodes.entries()) {
     const r = resolveItemDef(idefName);
@@ -3466,7 +3477,12 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       reportedItemDefCycles.add(idefName);
       errors.push({ code: 'DMN_ITEMDEF_CYCLE', file: fileLabel, detail: `itemDefinition '${idefName}' contains cyclic reference` });
     }
-    checkItemComponentCycles(idefNode, new Set([idefName]));
+    if (!verifiedAcyclic.has(idefName)) {
+      const hasCycle = checkItemComponentCycles(idefNode, new Set([idefName]));
+      if (!hasCycle) {
+        verifiedAcyclic.add(idefName);
+      }
+    }
   }
   for (const varNode of findNodesByLocalName(astRoot, 'variable', DMN15_NS)) {
     const vTypeRef = (varNode.attrs?.typeRef ?? '').trim();

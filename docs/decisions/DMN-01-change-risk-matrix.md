@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Change Risk and Approval Gate (Derived Markdown Mirror)
 
 > **Dual Standard Notice:** Derived deterministically from canonical OMG DMN 1.5 XML [`models/dmn/DMN-01-change-risk-matrix.dmn`](../../models/dmn/DMN-01-change-risk-matrix.dmn). Do not edit manually; regenerate via `node tools/render-dmn-md.mjs`.

@@ -408,8 +408,8 @@ export function validateEventLogDataset(dataset) {
   if (typeof dataset.generator !== 'string' || dataset.generator.length === 0 || dataset.generator.length > 128) {
     errors.push('generator must be a non-empty string (<= 128 chars)');
   }
-  if (!Number.isInteger(dataset.seed) || dataset.seed < 0) {
-    errors.push('seed must be a non-negative integer');
+  if (dataset.seed !== null && (!Number.isInteger(dataset.seed) || dataset.seed < 0)) {
+    errors.push('seed must be a non-negative integer or null');
   }
   const periodStartMs = parseStrictIsoUtc(dataset.period_start);
   const periodEndMs = parseStrictIsoUtc(dataset.period_end);
@@ -670,16 +670,6 @@ function round4(n) {
   return Math.round(n * 10000) / 10000;
 }
 
-function walkAst(node, visitor, inSubProcess = false) {
-  if (!node || typeof node !== 'object') return;
-  if (node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;
-  visitor(node, inSubProcess);
-  const nextInSub = inSubProcess || (node.namespaceUri === BPMN_NS && node.localName === 'subProcess');
-  for (const ch of node.children ?? []) {
-    walkAst(ch, visitor, nextInSub);
-  }
-}
-
 /**
  * Extract a directed milestone transition graph directly from a BPMN 2.0.2 XML collaboration
  * using the strict XML AST (eliminates regex-XML, CDATA, dotted-prefix, and self-closing subProcess bugs).
@@ -729,15 +719,23 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
   const endNodeIds = new Set();
   const allNodeIds = new Set();
 
-  // Pass 1: collect black-box pools and message flows (strictly BPMN_NS, excluding extensionElements to close CWE-436)
-  walkAst(root, (node) => {
+  // Pass 1: collect black-box pools, subProcess descendants, and message flows (strictly BPMN_NS, pruning extensionElements & documentation via xml-ast SSOT)
+  const inSubProcessNodes = new Set();
+  safeWalkAst(root, (node) => {
     if (node.namespaceUri !== BPMN_NS) return;
     if (node.attrs?.id) allNodeIds.add(node.attrs.id);
     if (node.localName === 'participant' && node.attrs.id && !node.attrs.processRef) {
       blackBoxPools.add(node.attrs.id);
     }
+    if (node.localName === 'subProcess') {
+      for (const ch of node.children ?? []) {
+        if (!inSubProcessNodes.has(ch)) {
+          safeWalkAst(ch, (desc) => inSubProcessNodes.add(desc));
+        }
+      }
+    }
   });
-  walkAst(root, (node) => {
+  safeWalkAst(root, (node) => {
     if (node.namespaceUri !== BPMN_NS) return;
     if (node.localName === 'messageFlow') {
       const src = resolveBpmnRef(node, node.attrs.sourceRef, true);
@@ -757,8 +755,9 @@ export function extractBpmnTransitionGraph(rawXml, milestoneNodeMap = CHG01_MILE
   // Pass 2: collect intermediate message catches, sequence flows, boundaries, parallelGateways, and top-level start/end events (strictly BPMN_NS)
   const nonInterruptingBoundaryNodes = [];
   const parallelGateways = new Set();
-  walkAst(root, (node, inSubProcess) => {
+  safeWalkAst(root, (node) => {
     if (node.namespaceUri !== BPMN_NS) return;
+    const inSubProcess = inSubProcessNodes.has(node);
     if (
       node.localName === 'intermediateCatchEvent' &&
       node.attrs.id &&
@@ -1820,12 +1819,20 @@ export function mineEventLog(events, options = {}) {
         }
       }
 
-      // Exclude AUTO_STANDARD ONLY if dmn_inputs were re-verified as DMN-01 R8 AND every audited approval is strictly automated
+      // Exclude AUTO_STANDARD ONLY if dmn_inputs were re-verified as DMN-01 R8 AND EVERY APPROVAL_GRANTED event in the case is strictly automated (AUD2-04)
+      const allApproveEventsAutoGate =
+        approveEvents.length > 0 &&
+        approveEvents.every(
+          (ev) =>
+            normActor(ev.resource) === 'auto-gate' &&
+            normActor(ev.approver_id) === null &&
+            normActor(ev.secondary_approver_id) === null,
+        );
       const isAutoStandard =
         Boolean(submitEv) &&
         allRiskEventsReverifiedR8 &&
         effectiveRiskRule === 'DMN-01 R8' &&
-        auditedApprovals.length > 0 &&
+        allApproveEventsAutoGate &&
         deployEpochSnapshots.every((s) => s.allAutoGate);
 
       if (approveEvents.length > 0 || deployEvents.length > 0) {
@@ -1852,7 +1859,8 @@ export function mineEventLog(events, options = {}) {
           sodAutoStandardExcluded += 1;
         } else {
           sodAuditChecked += 1;
-          for (const approveEv of auditedApprovals) {
+          // AUD2-03 & AUD2-04: Audit identity/SoD across ALL approveEvents of the case so neither APPROVAL_REJECTED nor R8 post-deploy can erase self-approvals
+          for (const approveEv of approveEvents) {
             const appRawId = normActor(approveEv.approver_id);
             const appResource = normActor(approveEv.resource);
             const appActor = appRawId ?? appResource;
@@ -1881,12 +1889,14 @@ export function mineEventLog(events, options = {}) {
             }
             const isAppBot = appRawId !== null && isNonHumanServiceAccount(appRawId);
             if (appResource === 'auto-gate' && !appRawId) {
-              pushCaseViolation({
-                case_id: c.case_id,
-                process_id: 'CHG-01',
-                effective_rule: effectiveRiskRule,
-                reason: 'autogate_non_standard_approval',
-              });
+              if (effectiveRiskRule !== 'DMN-01 R8' || !allRiskEventsReverifiedR8) {
+                pushCaseViolation({
+                  case_id: c.case_id,
+                  process_id: 'CHG-01',
+                  effective_rule: effectiveRiskRule,
+                  reason: 'autogate_non_standard_approval',
+                });
+              }
             } else if (isAppBot || (isResBot && !appRawId)) {
               pushCaseViolation({
                 case_id: c.case_id,
@@ -2492,6 +2502,7 @@ function parseCliArgs(argv) {
     reconcileIdsFile: null,
     allowUnverified: false,
     allowUnsignedManifest: false,
+    allowUnpinnedPubkey: false,
     processId: null,
     minCases: 5,
     maxNonConformant: 0,
@@ -2523,6 +2534,8 @@ function parseCliArgs(argv) {
       args.allowUnverified = true;
     } else if (token === '--allow-unsigned-manifest') {
       args.allowUnsignedManifest = true;
+    } else if (token === '--allow-unpinned-pubkey') {
+      args.allowUnpinnedPubkey = true;
     } else if (token === '--process-id' && argv[i + 1]) {
       args.processId = argv[++i];
     } else if (token === '--min-cases' && argv[i + 1]) {
@@ -2656,6 +2669,15 @@ if (isMain) {
         'cases_summary',
       ];
       for (const rf of requiredManifestFields) {
+        if (rf === 'seed') {
+          if (
+            parsedManifest.seed === undefined ||
+            (parsedManifest.seed !== null && (!Number.isInteger(parsedManifest.seed) || parsedManifest.seed < 0))
+          ) {
+            throw new Error("IPE-01 manifest fail-closed: missing or invalid field 'seed' (must be non-negative integer or null)");
+          }
+          continue;
+        }
         if (parsedManifest[rf] === undefined || parsedManifest[rf] === null) {
           throw new Error(`IPE-01 manifest fail-closed: missing required field '${rf}'`);
         }
@@ -2745,6 +2767,11 @@ if (isMain) {
           throw new Error(`IPE-01 fail-closed: --pubkey SPKI SHA-256 fingerprint does not match --trusted-keys['${kid}']`);
         }
         pubkeyPinned = true;
+      }
+      if (!pubkeyPinned && !cli.allowUnpinnedPubkey) {
+        throw new Error(
+          'IPE-01 fail-closed: --pubkey requires --trusted-pubkey-sha256 or --trusted-keys pinning (pass --allow-unpinned-pubkey only for ad-hoc unpinned verification)',
+        );
       }
       const sigRes = verifyManifestSignature(parsedManifest, pubPem);
       if (!sigRes.valid) {
@@ -2839,7 +2866,10 @@ if (isMain) {
         throw new Error(`IPE-01 population reconciliation failed: ledger seed (${ledgerParsed.seed}) != dataset (${parsed.seed})`);
       }
       for (const lField of ['period_start', 'period_end', 'source_system']) {
-        if (ledgerParsed[lField] !== undefined && ledgerParsed[lField] !== null && ledgerParsed[lField] !== parsed[lField]) {
+        if (typeof ledgerParsed[lField] !== 'string' || ledgerParsed[lField].length === 0) {
+          throw new Error(`IPE-01 population reconciliation failed: v2.0.0 ledger missing required '${lField}'`);
+        }
+        if (ledgerParsed[lField] !== parsed[lField]) {
           throw new Error(`IPE-01 population reconciliation failed: ledger ${lField} (${ledgerParsed[lField]}) != dataset (${parsed[lField]})`);
         }
       }

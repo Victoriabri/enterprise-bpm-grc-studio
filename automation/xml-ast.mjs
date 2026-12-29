@@ -50,10 +50,10 @@ export function resolveXmlQName(node, rawRef, { expectedTargetNs = '', allowMode
 }
 
 /**
- * Safe canonical AST walker that prunes <extensionElements> (and optionally <documentation>)
+ * Safe canonical AST walker that prunes <extensionElements> and <documentation>/<description>
  * in BPMN/DMN namespaces by default to prevent CWE-436 interpretation conflicts.
  */
-export function walkAst(node, visitor, { skipExtensionElements = true, skipDocumentation = false } = {}) {
+export function walkAst(node, visitor, { skipExtensionElements = true, skipDocumentation = true } = {}) {
   if (!node || typeof node !== 'object') return;
   if (
     skipExtensionElements &&
@@ -64,8 +64,8 @@ export function walkAst(node, visitor, { skipExtensionElements = true, skipDocum
   }
   if (
     skipDocumentation &&
-    node.localName === 'documentation' &&
-    (node.namespaceUri === BPMN_NS || node.namespaceUri === DMN15_NS)
+    ((node.namespaceUri === BPMN_NS && node.localName === 'documentation') ||
+      (node.namespaceUri === DMN15_NS && (node.localName === 'description' || node.localName === 'documentation')))
   ) {
     return;
   }

@@ -580,3 +580,98 @@ test('Audit-R3 WP-2 & WP-3 (F-01, F-02, F-05..F-08, F-15..F-19): IPE-01, SoD, Ed
     assert.equal(schemaRe.test(badSummary), false);
   }
 });
+
+test('Final Hardening R5 (AUD2-06 & AUD2-07): non-human approver 403 SoD parity (webhook + n8n) and copy-on-write nsStack DoS bound', () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+  // AUD2-06: webhook-handler blocks bot/service accounts in approver_id and secondary_approver_id with 403 SOD_VIOLATION
+  for (const botActor of ['ci-runner', 'audit-bot', 'auto-gate', 'deploy-svc', 'github-actions']) {
+    const res1 = validateChangeRequest({
+      change_id: 'CHG-2026-9301',
+      requester_id: 'eng.alice',
+      approver_id: botActor,
+      change_scope: 'application_code',
+      touches_regulated_data: false,
+      has_automated_rollback: true,
+      service_tier: 'tier-2',
+      summary: 'Attempt bot primary approval',
+    });
+    assert.equal(res1.valid, false);
+    assert.equal(res1.status, 403);
+    assert.equal(res1.code, 'SOD_VIOLATION');
+
+    const res2 = validateChangeRequest({
+      change_id: 'CHG-2026-9302',
+      requester_id: 'eng.alice',
+      approver_id: 'cab.bob',
+      secondary_approver_id: botActor,
+      change_scope: 'iam_security_policy',
+      touches_regulated_data: true,
+      has_automated_rollback: false,
+      service_tier: 'tier-1',
+      summary: 'Attempt bot secondary approval',
+    });
+    assert.equal(res2.valid, false);
+    assert.equal(res2.status, 403);
+    assert.equal(res2.code, 'SOD_VIOLATION');
+  }
+
+  // AUD2-06: n8n blueprint Code node enforces exact same 403 SOD_VIOLATION on bot/service accounts
+  const bp = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation/n8n-change-governance.blueprint.json'), 'utf8'));
+  const codeNode = bp.nodes.find((n) => n.id === 'node-hmac-sod-dmn');
+  assert.ok(codeNode && typeof codeNode.parameters?.jsCode === 'string');
+  const runN8nCode = (payload) => {
+    const rawBody = JSON.stringify(payload);
+    const tsSec = Math.floor(Date.now() / 1000);
+    const sig = computeHmacSignature(rawBody, TEST_SECRET, tsSec);
+    const wrapped = `(function(){ ${codeNode.parameters.jsCode} })()`;
+    return vm.runInNewContext(wrapped, {
+      require: (m) => (m === 'node:crypto' ? crypto : null),
+      Buffer,
+      Date,
+      $env: { JIRA_WEBHOOK_SECRET: TEST_SECRET },
+      $input: { first: () => ({ json: { rawBody, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': sig } } }) },
+      $getWorkflowStaticData: () => ({}),
+    })[0].json;
+  };
+  const n8nBot1 = runN8nCode({
+    change_id: 'CHG-2026-9303',
+    requester_id: 'eng.alice',
+    approver_id: 'audit-bot',
+    change_scope: 'standard_config',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-2',
+    summary: 'n8n bot approver check',
+  });
+  assert.equal(n8nBot1._httpStatus, 403);
+  assert.equal(n8nBot1.code, 'SOD_VIOLATION');
+
+  const n8nBot2 = runN8nCode({
+    change_id: 'CHG-2026-9304',
+    requester_id: 'eng.alice',
+    approver_id: 'cab.bob',
+    secondary_approver_id: 'ci-runner',
+    change_scope: 'iam_security_policy',
+    touches_regulated_data: true,
+    has_automated_rollback: false,
+    service_tier: 'tier-1',
+    summary: 'n8n bot secondary approver check',
+  });
+  assert.equal(n8nBot2._httpStatus, 403);
+  assert.equal(n8nBot2.code, 'SOD_VIOLATION');
+
+  // AUD2-07: copy-on-write nsStack parses 3,000 namespaces x 3,000 elements in < 200ms
+  const nsAttrs = [];
+  for (let i = 0; i < 3000; i += 1) {
+    nsAttrs.push(`xmlns:p${i}="https://example.org/ns/${i}"`);
+  }
+  const elems = '<e/>'.repeat(3000);
+  const bigNsXml = `<root ${nsAttrs.join(' ')}>${elems}</root>`;
+  const tNs0 = performance.now();
+  const ast = parseXmlStrict(bigNsXml, 'cow-ns.xml');
+  const nsElapsedMs = performance.now() - tNs0;
+  assert.equal(ast.children.length, 3000);
+  assert.equal(ast.children[0].inScopeNs, ast.inScopeNs);
+  assert.ok(nsElapsedMs < 200, `Expected 3k NS x 3k elems < 200ms, took ${nsElapsedMs.toFixed(1)}ms`);
+});

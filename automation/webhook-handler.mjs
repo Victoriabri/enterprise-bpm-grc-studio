@@ -32,6 +32,21 @@ const ACTOR_ID_RE = /^[a-z0-9._-]{3,64}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 export const FORBIDDEN_SUMMARY_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\u034f\u115f\u1160\u17b4\u17b5\u180e\ufffe\uffff]/u;
 
+const NON_HUMAN_SERVICE_ACCOUNTS = new Set([
+  'auto-gate',
+  'dmn-engine',
+  'release-pipeline',
+  'alert-router',
+  'ci-runner',
+  'audit-bot',
+]);
+const NON_HUMAN_ACTOR_RE =
+  /(?:^|[-_.])(bot|svc|service[-_.]?account|auto|automation|system|ci|cd|pipeline|runner|engine|router|daemon|worker|cron|webhook|n8n|github[-_.]?actions|gitlab[-_.]?runner|robot|machine)(?:$|[-_.0-9])/i;
+
+export function isNonHumanServiceAccount(actor) {
+  return typeof actor === 'string' && actor.length > 0 && (NON_HUMAN_SERVICE_ACCOUNTS.has(actor) || NON_HUMAN_ACTOR_RE.test(actor));
+}
+
 const MIN_HMAC_SECRET_LEN = 16;
 const DEFAULT_MAX_PAST_SKEW_SEC = 300;
 const DEFAULT_MAX_FUTURE_SKEW_SEC = 30;
@@ -262,13 +277,22 @@ export function validateChangeRequest(payload) {
     return { valid: false, status: 400, code: 'SCHEMA_VALIDATION_FAILED', errors };
   }
 
-  // RCM-02: Segregation of Duties — requester cannot self-approve; secondary approver must be distinct.
+  // RCM-02: Segregation of Duties — requester cannot self-approve; secondary approver must be distinct;
+  // approvers must be human actors (block bot/service accounts, AUD2-06).
   if (payload.approver_id === payload.requester_id) {
     return {
       valid: false,
       status: 403,
       code: 'SOD_VIOLATION',
       errors: ['approver_id must differ from requester_id (Segregation of Duties)'],
+    };
+  }
+  if (isNonHumanServiceAccount(payload.approver_id)) {
+    return {
+      valid: false,
+      status: 403,
+      code: 'SOD_VIOLATION',
+      errors: ['approver_id must be a human actor, not a bot or service account (Segregation of Duties)'],
     };
   }
   if (
@@ -280,6 +304,14 @@ export function validateChangeRequest(payload) {
       status: 403,
       code: 'SOD_VIOLATION',
       errors: ['secondary_approver_id must differ from both requester_id and approver_id (Dual Approval SoD)'],
+    };
+  }
+  if (payload.secondary_approver_id !== undefined && isNonHumanServiceAccount(payload.secondary_approver_id)) {
+    return {
+      valid: false,
+      status: 403,
+      code: 'SOD_VIOLATION',
+      errors: ['secondary_approver_id must be a human actor, not a bot or service account (Dual Approval SoD)'],
     };
   }
 

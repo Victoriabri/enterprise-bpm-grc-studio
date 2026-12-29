@@ -40,6 +40,7 @@ import {
   INC01_MILESTONE_NODE_MAP,
   INC01_SLA_BY_SEVERITY_MS,
   SLA_THRESHOLDS_MS,
+  buildEventLogLedger,
   canonicalizeManifestPayload,
   checkTraceConformanceAgainstBpmn,
   computeEventLogSha256,
@@ -2279,21 +2280,30 @@ test('Round 4 Audit Remediation Regressions (AUD-01..AUD-11 / CE-1..CE-6): XML C
     fs.writeFileSync(ledgerPath, validLedgerRaw, 'utf8');
     fs.writeFileSync(badLedgerPath, JSON.stringify(badLedger), 'utf8');
 
+    const pubFp = crypto
+      .createHash('sha256')
+      .update(crypto.createPublicKey(pubPem).export({ type: 'spki', format: 'der' }))
+      .digest('hex');
     const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
+    // AUD2-05: --pubkey without --trusted-pubkey-sha256 / --trusted-keys / --allow-unpinned-pubkey fails closed (exit 2)
+    assert.throws(
+      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--json'], { stdio: 'pipe' }),
+      (err) => err.status === 2 && /--trusted-pubkey-sha256|--allow-unpinned-pubkey/i.test(String(err.stderr)),
+    );
     const okOut = JSON.parse(
       execFileSync(
         process.execPath,
-        [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--reconcile-ids', ledgerPath, '--max-non-conformant', '17', '--max-sod-violations', '17', '--json'],
+        [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--trusted-pubkey-sha256', pubFp, '--reconcile-ids', ledgerPath, '--max-non-conformant', '17', '--max-sod-violations', '17', '--json'],
         { encoding: 'utf8' },
       ),
     );
     assert.equal(okOut.status, 'SYNTHETIC_FIXTURE_FINDINGS');
     assert.throws(
-      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--reconcile-ids', badLedgerPath, '--json'], { stdio: 'pipe' }),
+      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--trusted-pubkey-sha256', pubFp, '--reconcile-ids', badLedgerPath, '--json'], { stdio: 'pipe' }),
       (err) => err.status === 2 && /reconciliation failed/i.test(String(err.stderr)),
     );
     assert.throws(
-      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), '--pubkey', pubPath, '--json'], { stdio: 'pipe' }),
+      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), '--pubkey', pubPath, '--trusted-pubkey-sha256', pubFp, '--json'], { stdio: 'pipe' }),
       (err) => err.status === 2 && /signature verification failed/i.test(String(err.stderr)),
     );
   } finally {
@@ -3555,4 +3565,175 @@ test('Audit-R4 Polish: ledger_sha256, --trusted-keys keyring, parseStrictIsoUtc 
   </bpmn:process>
 </bpmn:definitions>`;
   assert.ok(validateBpmnXml(noIdMfDeadlock, 'noid-mf.bpmn').some((e) => e.code === 'BPMN_COLLAB_INTERPOOL_DEADLOCK'));
+});
+
+test('Final Hardening R5 (AUD2-01..05): DAG memoization, walkAst documentation pruning, SoD all-approvals, seed:null & ledger v2.0.0', () => {
+  // AUD2-01: Diamond DAG of depth 20 in <itemComponent> completes in < 50ms without exponential blowup
+  const dagDefs = [];
+  for (let i = 0; i < 20; i += 1) {
+    dagDefs.push(
+      `<itemDefinition id="ID_${i}" name="Node_${i}"><itemComponent id="IC_${i}_a" name="a"><typeRef>Node_${i + 1}</typeRef></itemComponent><itemComponent id="IC_${i}_b" name="b"><typeRef>Node_${i + 1}</typeRef></itemComponent></itemDefinition>`,
+    );
+  }
+  dagDefs.push(`<itemDefinition id="ID_20" name="Node_20"><typeRef>string</typeRef></itemDefinition>`);
+  const dagDmn = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="D_DAG" name="DAG" namespace="https://example.org/dag">
+  ${dagDefs.join('\n  ')}
+  <decision id="Dec_DAG" name="DAG">
+    <decisionTable id="DT_DAG" hitPolicy="UNIQUE">
+      <input id="In1"><inputExpression id="IE1" typeRef="string"><text>x</text></inputExpression></input>
+      <output id="Out1" name="y" typeRef="string"/>
+      <rule id="R1"><inputEntry id="IE_R1"><text>"a"</text></inputEntry><outputEntry id="OE_R1"><text>"b"</text></outputEntry></rule>
+    </decisionTable>
+  </decision>
+</definitions>`;
+  const tDag0 = performance.now();
+  const dagErrors = validateDmnXml(dagDmn, 'dag-depth20.dmn');
+  const dagElapsedMs = performance.now() - tDag0;
+  assert.ok(dagElapsedMs < 50, `Expected DAG depth=20 cycle check < 50ms, took ${dagElapsedMs.toFixed(1)}ms`);
+  assert.equal(dagErrors.some((e) => e.code === 'DMN_ITEMDEF_CYCLE'), false);
+
+  // AUD2-02: <bpmn:documentation> and DMN <description> are pruned by walkAst in event-log-miner & render-di-svg
+  const chgBpmnRaw = fs.readFileSync(path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn'), 'utf8');
+  const chgWithDocSpoof = chgBpmnRaw.replace(
+    '<bpmn:startEvent id="Start_MsgRFC_01"',
+    '<bpmn:documentation id="Doc_Spoof"><bpmn:sequenceFlow id="SF_Ghost" sourceRef="Task_SubmitRFC_01" targetRef="Task_ExecuteRelease_01"/></bpmn:documentation><bpmn:startEvent id="Start_MsgRFC_01"',
+  );
+  const spoofGraph = extractBpmnTransitionGraph(chgWithDocSpoof, CHG01_MILESTONE_NODE_MAP);
+  assert.equal(spoofGraph.transitions.get('REQUEST_SUBMITTED')?.has('CHANGE_DEPLOYED') ?? false, false);
+  assert.ok(renderBpmnToSvg(chgWithDocSpoof).includes('<svg'));
+
+  const dmn01Raw = fs.readFileSync(path.join(REPO_ROOT, 'models', 'dmn', 'DMN-01-change-risk-matrix.dmn'), 'utf8');
+  const dmnWithDescSpoof = dmn01Raw.replace(
+    '<decisionTable ',
+    '<description><decision id="Dec_DMN_01_ChangeRisk" name="Dup"/></description><decisionTable ',
+  );
+  assert.ok(renderDmnToSvg(dmnWithDescSpoof).includes('<svg'));
+
+  // AUD2-03: APPROVAL_REJECTED after a self-approval cannot erase requester_equals_approver
+  const rejectedSelfAppEvents = [
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'eng-alice', requester_id: 'eng-alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:03:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R6', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' }, outcome: 'MEDIUM' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:04:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'eng-alice', approver_id: 'eng-alice', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'APPROVAL_REJECTED', start_ts: '2026-10-01T10:06:00.000Z', complete_ts: '2026-10-01T10:07:00.000Z', resource: 'cab-bob', dmn_rule: null, outcome: 'REJECTED' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:08:00.000Z', complete_ts: '2026-10-01T10:09:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'closed' },
+  ];
+  const rejSelfAudit = mineEventLog(rejectedSelfAppEvents, { minCases: 1 }).sod_audit;
+  assert.ok(rejSelfAudit.violations.some((v) => v.reason === 'requester_equals_approver'));
+
+  // AUD2-04: DMN-01 R8 AUTO_STANDARD with post-deploy self-approval is NOT excluded from sod_audit
+  const r8PostDeploySelfEvents = [
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'eng-alice', requester_id: 'eng-alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:03:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R8', dmn_inputs: { change_scope: 'standard_config', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' }, outcome: 'LOW' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:04:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'AUTO_STANDARD' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:06:00.000Z', complete_ts: '2026-10-01T10:07:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:08:00.000Z', complete_ts: '2026-10-01T10:09:00.000Z', resource: 'eng-alice', approver_id: 'eng-alice', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:10:00.000Z', complete_ts: '2026-10-01T10:11:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  const r8PostAudit = mineEventLog(r8PostDeploySelfEvents, { minCases: 1 }).sod_audit;
+  assert.equal(r8PostAudit.auto_standard_excluded, 0);
+  assert.ok(r8PostAudit.violations.some((v) => v.reason === 'requester_equals_approver'));
+
+  // AUD2-05: seed: null allowed for production datasets; --allow-unpinned-pubkey explicit; v2.0.0 ledger requires period_start/period_end/source_system
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bpm-aud2-05-'));
+  try {
+    const prodEvents = [
+      { case_id: 'CHG-2026-9201', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'eng-alice', requester_id: 'eng-alice', dmn_rule: null, outcome: 'ok' },
+      { case_id: 'CHG-2026-9201', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:03:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R8', dmn_inputs: { change_scope: 'standard_config', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' }, outcome: 'LOW' },
+      { case_id: 'CHG-2026-9201', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:04:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'AUTO_STANDARD' },
+      { case_id: 'CHG-2026-9201', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:06:00.000Z', complete_ts: '2026-10-01T10:07:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+      { case_id: 'CHG-2026-9201', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:08:00.000Z', complete_ts: '2026-10-01T10:09:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+    ];
+    const prodDataset = {
+      dataset_version: '2.1.0',
+      generator: 'jira-prod-exporter',
+      seed: null,
+      period_start: '2026-10-01T00:00:00.000Z',
+      period_end: '2026-10-02T00:00:00.000Z',
+      extracted_at: '2026-10-02T01:00:00.000Z',
+      source_system: 'jira-cloud-prod',
+      cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 },
+      origin: 'Production Jira change governance extract',
+      events: prodEvents,
+    };
+    assert.equal(validateEventLogDataset(prodDataset).valid, true);
+    const logPath = path.join(tmpDir, 'prod-log.json');
+    const rawLog = JSON.stringify(prodDataset, null, 2);
+    fs.writeFileSync(logPath, rawLog, 'utf8');
+    const ledgerObj = buildEventLogLedger(prodDataset);
+    const ledgerPath = path.join(tmpDir, 'prod-ledger.json');
+    fs.writeFileSync(ledgerPath, JSON.stringify(ledgerObj, null, 2), 'utf8');
+    const badLedgerPath = path.join(tmpDir, 'bad-ledger.json');
+    const { period_start: _drop, ...ledgerMissingPeriod } = ledgerObj;
+    fs.writeFileSync(badLedgerPath, JSON.stringify(ledgerMissingPeriod, null, 2), 'utf8');
+
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const pubPath = path.join(tmpDir, 'pub.pem');
+    fs.writeFileSync(pubPath, pubPem, 'utf8');
+    const pubFp = crypto.createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+
+    const man = {
+      schema_version: '1.1.0',
+      schema: 'automation/schemas/event-log.schema.json',
+      file: 'prod-log.json',
+      algorithm: 'sha256',
+      sha256: computeEventLogSha256(rawLog),
+      bytes: Buffer.byteLength(rawLog, 'utf8'),
+      dataset_version: '2.1.0',
+      seed: null,
+      period_start: prodDataset.period_start,
+      period_end: prodDataset.period_end,
+      extracted_at: prodDataset.extracted_at,
+      source_system: prodDataset.source_system,
+      events_count: prodEvents.length,
+      cases_summary: prodDataset.cases_summary,
+      signature_algorithm: 'ed25519',
+    };
+    man.signature = crypto.sign(null, Buffer.from(canonicalizeManifestPayload(man), 'utf8'), privateKey).toString('base64');
+    const manPath = path.join(tmpDir, 'prod-manifest.json');
+    fs.writeFileSync(manPath, JSON.stringify(man, null, 2), 'utf8');
+
+    const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
+    // Pinned production dataset with seed: null achieves PASS
+    const passOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [minerScript, '--in', logPath, '--manifest', manPath, '--pubkey', pubPath, '--trusted-pubkey-sha256', pubFp, '--reconcile-ids', ledgerPath, '--min-cases', '1', '--json'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(passOut.status, 'PASS');
+    assert.equal(passOut.ipe_provenance.is_synthetic, false);
+    assert.equal(passOut.ipe_provenance.seed, null);
+
+    // Explicit --allow-unpinned-pubkey permits ad-hoc run (reports UNPINNED_SIGNATURE, never PASS)
+    const unpinnedOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [minerScript, '--in', logPath, '--manifest', manPath, '--pubkey', pubPath, '--allow-unpinned-pubkey', '--min-cases', '1', '--json'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(unpinnedOut.status, 'UNPINNED_SIGNATURE');
+
+    // v2.0.0 ledger missing period_start fails closed (exit 2)
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [minerScript, '--in', logPath, '--manifest', manPath, '--pubkey', pubPath, '--trusted-pubkey-sha256', pubFp, '--reconcile-ids', badLedgerPath, '--min-cases', '1', '--json'],
+          { stdio: 'pipe' },
+        ),
+      (err) => err.status === 2 && /missing required 'period_start'/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Derived DMN Markdown mirrors carry SPDX header
+  for (const mdFile of ['DMN-01-change-risk-matrix.md', 'DMN-02-incident-severity-routing.md']) {
+    const content = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'decisions', mdFile), 'utf8');
+    assert.ok(content.startsWith('<!-- SPDX-License-Identifier: MIT -->\n'), `${mdFile} missing SPDX header`);
+  }
 });

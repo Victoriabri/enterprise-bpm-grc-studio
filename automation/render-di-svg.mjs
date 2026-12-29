@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseXmlStrict } from './dmn-evaluator.mjs';
-import { XML_NCNAME_RE, XSD_DOUBLE_RE, resolveXmlQName, validateIdRef } from './xml-ast.mjs';
+import { XML_NCNAME_RE, XSD_DOUBLE_RE, resolveXmlQName, validateIdRef, walkAst } from './xml-ast.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_XML_BYTES = 1_048_576;
@@ -93,14 +93,6 @@ function guardXmlInput(rawXml, label = 'XML') {
     throw new Error(`${label} exceeds ${MAX_XML_BYTES} byte cap`);
   }
   return parseXmlStrict(rawXml, label);
-}
-
-function walkAst(node, visitor) {
-  if (!node) return;
-  visitor(node);
-  for (const ch of node.children ?? []) {
-    walkAst(ch, visitor);
-  }
 }
 
 function findDirectChild(node, localName, expectedNs = null) {
@@ -328,9 +320,7 @@ export function renderBpmnToSvg(rawXml) {
   const seenShapeRefs = new Set();
   const seenEdgeRefs = new Set();
 
-  const walkSemantic = (node) => {
-    if (!node || typeof node !== 'object') return;
-    if (node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;
+  walkAst(astRoot, (node) => {
     if (node.attrs?.id) {
       if (!XML_NCNAME_RE.test(node.attrs.id)) {
         throw new Error(`Invalid XML NCName id '${node.attrs.id}' in BPMN model`);
@@ -352,11 +342,7 @@ export function renderBpmnToSvg(rawXml) {
         defaultFlowIds.add(defRef.local);
       }
     }
-    for (const ch of node.children ?? []) {
-      walkSemantic(ch);
-    }
-  };
-  walkSemantic(astRoot);
+  });
 
   for (const diag of astRoot.children ?? []) {
     if (diag.namespaceUri !== BPMNDI_NS || diag.localName !== 'BPMNDiagram') continue;
@@ -796,9 +782,7 @@ export function renderDmnToSvg(rawXml) {
   const seenEdgeRefs = new Set();
   let diagName = null;
 
-  const walkDmnSemantic = (node) => {
-    if (!node || typeof node !== 'object') return;
-    if (node.namespaceUri === DMN15_NS && node.localName === 'extensionElements') return;
+  walkAst(astRoot, (node) => {
     if (node.attrs?.id) {
       if (seenIds.has(node.attrs.id)) {
         throw new Error(`Duplicate XML id '${node.attrs.id}' in DMN model`);
@@ -810,11 +794,7 @@ export function renderDmnToSvg(rawXml) {
         elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs });
       }
     }
-    for (const ch of node.children ?? []) {
-      walkDmnSemantic(ch);
-    }
-  };
-  walkDmnSemantic(astRoot);
+  });
 
   for (const dmndi of astRoot.children ?? []) {
     if (dmndi.namespaceUri !== DMNDI_NS || dmndi.localName !== 'DMNDI') continue;
