@@ -122,12 +122,15 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
       continue;
     }
 
-    // Find tag closing '>' respecting quoted attribute values
+    // Find tag closing '>' respecting quoted attribute values (XML 1.0 §3.1 forbids '<' inside attributes)
     let gt = -1;
     let quote = null;
     for (let j = lt + 1; j < n; j += 1) {
       const ch = xml[j];
       if (quote) {
+        if (ch === '<') {
+          throw new Error(`Forbidden '<' inside XML attribute value in ${fileLabel}`);
+        }
         if (ch === quote) quote = null;
       } else if (ch === '"' || ch === "'") {
         quote = ch;
@@ -507,7 +510,7 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
     const typeRefNode = ch.children.find((c) => c.localName === 'typeRef');
     const avNode = ch.children.find((c) => c.localName === 'allowedValues');
     const allowedValues = avNode
-      ? splitFeelList(childText(avNode, 'text')).map(parseFeelLiteral)
+      ? splitFeelList(childText(avNode, 'text')).map((item) => parseFeelLiteral(item))
       : null;
     itemDefs.set(name, {
       baseType: typeRefNode ? typeRefNode.text.trim() : null,
@@ -549,7 +552,7 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
         const baseType = def?.baseType ?? declaredType;
         const ivNode = inp.children.find((c) => c.localName === 'inputValues');
         const allowedValues = ivNode
-          ? splitFeelList(childText(ivNode, 'text')).map(parseFeelLiteral)
+          ? splitFeelList(childText(ivNode, 'text')).map((item) => parseFeelLiteral(item))
           : (def?.allowedValues ?? null);
         return {
           id: inp.attrs.id ?? '',
@@ -665,6 +668,8 @@ export function loadDmnTableFromFile(filePath) {
   return parseDmnDecisionTable(readDmnFileSafe(filePath), filePath);
 }
 
+const FEEL_RESERVED_KEYWORD_RE = /\b(?:and|or|not|if|then|else|in|between|for|some|every|return|instance)\b/;
+
 function resolveInputValue(input, expr) {
   const s = String(expr ?? '').trim();
   if (!s || !SIMPLE_INPUT_EXPR_RE.test(s)) {
@@ -672,6 +677,9 @@ function resolveInputValue(input, expr) {
   }
   if (Object.prototype.hasOwnProperty.call(input, s)) {
     return input[s];
+  }
+  if (/\s/.test(s) && FEEL_RESERVED_KEYWORD_RE.test(s)) {
+    throw new Error(`Unsupported FEEL inputExpression '${expr ?? ''}'`);
   }
   if (s.includes('.')) {
     const parts = s.split('.').map((p) => p.trim());

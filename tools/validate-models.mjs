@@ -110,8 +110,10 @@ function checkAntiXxeAndWellFormed(xml, fileLabel, errors) {
   return true;
 }
 
+const XML_ATTRS_CHUNK = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*?';
+
 function extractTags(xml, tagName) {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${tagName}>)`, 'g');
+  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_-]+:)?${tagName}>)`, 'g');
   const results = [];
   let m;
   while ((m = re.exec(xml)) !== null) {
@@ -121,7 +123,7 @@ function extractTags(xml, tagName) {
 }
 
 function extractOpenTags(xml, tagName) {
-  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b([^>]*?)/?>`, 'g');
+  const re = new RegExp(`<(?:[A-Za-z0-9_-]+:)?${tagName}\\b(${XML_ATTRS_CHUNK})/?>`, 'g');
   const results = [];
   let m;
   while ((m = re.exec(xml)) !== null) {
@@ -135,7 +137,7 @@ function extractOpenTags(xml, tagName) {
  */
 function extractDirectChildTags(body) {
   const children = [];
-  const tokenRe = /<(\/)?(?:[A-Za-z0-9_-]+:)?([A-Za-z_][\w.-]*)\b[^>]*?(\/)?>/g;
+  const tokenRe = /<(\/)?(?:[A-Za-z0-9_-]+:)?([A-Za-z_][\w.-]*)\b(?:"[^"]*"|'[^']*'|[^>"'])*?(\/)?>/g;
   let depth = 0;
   let m;
   while ((m = tokenRe.exec(body)) !== null) {
@@ -274,7 +276,7 @@ function isValidFeelOutputExpr(raw) {
  */
 function parseNumericInterval(expr) {
   const t = (expr ?? '').trim();
-  const rangeMatch = /^([\[\(\]])\s*(-?\d+(?:\.\d+)?)\s*\.\.\s*(-?\d+(?:\.\d+)?)\s*([\]\)\[])$/.exec(t);
+  const rangeMatch = /^([\[\(\]])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*\.\.\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*([\]\)\[])$/.exec(t);
   if (rangeMatch) {
     return {
       lo: Number(rangeMatch[2]),
@@ -283,7 +285,7 @@ function parseNumericInterval(expr) {
       hiInc: rangeMatch[4] === ']',
     };
   }
-  const cmpMatch = /^(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)$/.exec(t);
+  const cmpMatch = /^(<=|>=|<|>|=(?!=))\s*(-?(?:\d+(?:\.\d+)?|\.\d+))$/.exec(t);
   if (cmpMatch) {
     const [, op, numRaw] = cmpMatch;
     const n = Number(numRaw);
@@ -291,8 +293,9 @@ function parseNumericInterval(expr) {
     if (op === '<') return { lo: -Infinity, loInc: false, hi: n, hiInc: false };
     if (op === '>=') return { lo: n, loInc: true, hi: Infinity, hiInc: false };
     if (op === '>') return { lo: n, loInc: false, hi: Infinity, hiInc: false };
+    if (op === '=') return { lo: n, loInc: true, hi: n, hiInc: true };
   }
-  if (/^-?\d+(?:\.\d+)?$/.test(t)) {
+  if (/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(t)) {
     const n = Number(t);
     return { lo: n, loInc: true, hi: n, hiInc: true };
   }
@@ -306,6 +309,16 @@ function intervalsOverlap(a, b) {
   return true;
 }
 
+function normalizeFeelCellToken(token) {
+  const trimmed = String(token ?? '').trim();
+  const raw = trimmed.startsWith('=') && !trimmed.startsWith('==') ? trimmed.slice(1).trim() : trimmed;
+  try {
+    return JSON.stringify(parseFeelLiteral(raw));
+  } catch {
+    return raw;
+  }
+}
+
 function nonNumericCellsCanOverlap(exprA, exprB) {
   const a = (exprA ?? '').trim();
   const b = (exprB ?? '').trim();
@@ -314,17 +327,17 @@ function nonNumericCellsCanOverlap(exprA, exprB) {
   const notB = extractTopLevelNot(b);
   if (notA !== null && notB !== null) return true;
   if (notA !== null) {
-    const excludedA = new Set(splitFeelList(notA));
-    const listB = splitFeelList(b);
+    const excludedA = new Set(splitFeelList(notA).map(normalizeFeelCellToken));
+    const listB = splitFeelList(b).map(normalizeFeelCellToken);
     return listB.some((item) => !excludedA.has(item));
   }
   if (notB !== null) {
-    const excludedB = new Set(splitFeelList(notB));
-    const listA = splitFeelList(a);
+    const excludedB = new Set(splitFeelList(notB).map(normalizeFeelCellToken));
+    const listA = splitFeelList(a).map(normalizeFeelCellToken);
     return listA.some((item) => !excludedB.has(item));
   }
-  const setA = new Set(splitFeelList(a));
-  const setB = splitFeelList(b);
+  const setA = new Set(splitFeelList(a).map(normalizeFeelCellToken));
+  const setB = splitFeelList(b).map(normalizeFeelCellToken);
   return setB.some((item) => setA.has(item));
 }
 
@@ -758,6 +771,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   // Message flows: must cross pools and obey OMG BPMN 2.0.2 Table 9.1 endpoint rules
   const FORBIDDEN_MSG_SOURCES = new Set([
     'startEvent',
+    'boundaryEvent',
     'exclusiveGateway',
     'parallelGateway',
     'inclusiveGateway',
@@ -768,6 +782,7 @@ export function validateBpmnXml(rawXml, fileLabel = '<memory.bpmn>') {
   ]);
   const FORBIDDEN_MSG_TARGETS = new Set([
     'endEvent',
+    'intermediateThrowEvent',
     'exclusiveGateway',
     'parallelGateway',
     'inclusiveGateway',
@@ -1123,8 +1138,8 @@ export function validateDmnXml(rawXml, fileLabel = '<memory.dmn>') {
       if (!ref) continue;
       dmnEdges.add(ref);
       const wps = extractOpenTags(e.body, 'waypoint');
-      if (wps.length < 2) {
-        errors.push({ code: 'DMN_DMNDI_INSUFFICIENT_WAYPOINTS', file: fileLabel, detail: `DMNEdge for '${ref}' requires >= 2 <di:waypoint> elements` });
+      if (wps.length < 2 || wps.some((wp) => !Number.isFinite(Number(wp.attrs.x)) || !Number.isFinite(Number(wp.attrs.y)))) {
+        errors.push({ code: 'DMN_DMNDI_INSUFFICIENT_WAYPOINTS', file: fileLabel, detail: `DMNEdge for '${ref}' requires >= 2 numeric <di:waypoint> elements` });
       }
     }
     for (const reqId of requiredReqIds) {
@@ -1459,10 +1474,16 @@ export function validateModelDirectories({ bpmnDir, dmnDir, rcmPath = null }) {
   }
 
   let rcmAnchorsChecked = 0;
-  if (rcmPath && fs.existsSync(rcmPath)) {
+  if (rcmPath) {
     const resolvedRcm = path.resolve(rcmPath);
-    if (fs.lstatSync(resolvedRcm).isSymbolicLink() || fs.realpathSync(resolvedRcm) !== resolvedRcm) {
-      throw new Error(`Symlink rejected for RCM file: ${rcmPath}`);
+    let rcmStat;
+    try {
+      rcmStat = fs.lstatSync(resolvedRcm);
+    } catch {
+      throw new Error(`RCM file not found: ${rcmPath}`);
+    }
+    if (rcmStat.isSymbolicLink() || !rcmStat.isFile() || fs.realpathSync(resolvedRcm) !== resolvedRcm) {
+      throw new Error(`Unsafe or symlinked RCM file rejected: ${rcmPath}`);
     }
     const rcmText = fs.readFileSync(resolvedRcm, 'utf8');
     for (const line of rcmText.split('\n')) {
@@ -1515,8 +1536,12 @@ function parseCliArgs(argv) {
       args.bpmnDir = path.resolve(argv[++i]);
     } else if (token === '--dmn-dir' && argv[i + 1]) {
       args.dmnDir = path.resolve(argv[++i]);
-    } else if (token === '--rcm' && argv[i + 1]) {
-      args.rcmPath = path.resolve(argv[++i]);
+    } else if (token === '--rcm') {
+      const next = argv[++i];
+      if (!next || next.startsWith('--')) {
+        throw new Error('--rcm requires a file path');
+      }
+      args.rcmPath = path.resolve(next);
     } else if (token === '--json') {
       args.json = true;
     } else if (token === '--help' || token === '-h') {

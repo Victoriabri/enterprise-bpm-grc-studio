@@ -729,10 +729,19 @@ export function renderAllModels({
       throw new Error(`Symlink rejected for model directory: ${dir}`);
     }
   }
-  if (fs.existsSync(outDir) && fs.lstatSync(outDir).isSymbolicLink()) {
-    throw new Error(`Symlink rejected for output directory: ${outDir}`);
+  const resolvedOutDir = path.resolve(outDir);
+  try {
+    const outDirStat = fs.lstatSync(resolvedOutDir);
+    if (outDirStat.isSymbolicLink() || fs.realpathSync(resolvedOutDir) !== resolvedOutDir) {
+      throw new Error(`Symlink rejected for output directory: ${outDir}`);
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
   }
-  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(resolvedOutDir, { recursive: true });
+  if (fs.realpathSync(resolvedOutDir) !== resolvedOutDir) {
+    throw new Error(`Symlinked ancestor directory rejected for output directory: ${outDir}`);
+  }
   const generated = [];
 
   const inputs = [
@@ -743,9 +752,13 @@ export function renderAllModels({
   for (const srcPath of inputs) {
     const svg = renderModelFileToSvg(srcPath);
     const baseName = path.basename(srcPath).replace(/\.(bpmn|dmn)$/, '.svg');
-    const outPath = path.join(outDir, baseName);
-    if (fs.existsSync(outPath) && fs.lstatSync(outPath).isSymbolicLink()) {
-      throw new Error(`Symlink rejected for output file: ${outPath}`);
+    const outPath = path.join(resolvedOutDir, baseName);
+    try {
+      if (fs.lstatSync(outPath).isSymbolicLink()) {
+        throw new Error(`Symlink rejected for output file: ${outPath}`);
+      }
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
     }
     fs.writeFileSync(outPath, svg, 'utf8');
     generated.push({ source: srcPath, output: outPath, bytes: Buffer.byteLength(svg, 'utf8') });
