@@ -772,3 +772,86 @@ test('Audit-R3 WP-1 (F-03, F-04, F-09..F-15): BPMN transaction/subProcess LCA/VÃ
     /Duplicate XML id/i,
   );
 });
+
+test('Audit-R4 WP-1 (AUD-01, AUD-04..AUD-07, AUD-10..AUD-13): SSOT AST/QName, CWE-400 Caps, BPMN/SVG IDREF & DMN/FEEL Parity', () => {
+  // AUD-01: Same-NS <bpmn:sequenceFlow> inside <bpmn:extensionElements> is forbidden
+  const sameNsExt = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns="https://example.org/e1" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:tns="https://example.org/e1" id="D_E1" targetNamespace="https://example.org/e1">
+  <bpmn:collaboration id="C1">
+    <bpmn:extensionElements><bpmn:sequenceFlow id="SF_Smuggle" sourceRef="S1" targetRef="E1"/></bpmn:extensionElements>
+    <bpmn:participant id="P1_Pool" name="P" processRef="tns:P1"/>
+  </bpmn:collaboration>
+  <bpmn:process id="P1" isExecutable="false"><bpmn:startEvent id="S1"/><bpmn:endEvent id="E1"/><bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="E1"/></bpmn:process>
+  <bpmndi:BPMNDiagram id="DG1"><bpmndi:BPMNPlane id="PL1" bpmnElement="C1">
+    <bpmndi:BPMNShape id="Sh_Pool" bpmnElement="P1_Pool" isHorizontal="true"><dc:Bounds x="20" y="20" width="300" height="120"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_S1" bpmnElement="S1"><dc:Bounds x="60" y="62" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_E1" bpmnElement="E1"><dc:Bounds x="220" y="62" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_SF1" bpmnElement="SF1"><di:waypoint x="96" y="80"/><di:waypoint x="220" y="80"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</bpmn:definitions>`;
+  assert.ok(validateBpmnXml(sameNsExt, 'same-ns-ext.bpmn').some((e) => e.code === 'BPMN_EXTENSION_SAME_NS_FORBIDDEN'));
+
+  // AUD-04 (CWE-400): 1,000-rule UNIQUE DMN hits complexity/error cap cleanly without O(R^2) explosion
+  const rules = Array.from({ length: 1000 }, (_, i) =>
+    `<rule id="R_${i}"><inputEntry id="IE_${i}"><text>-</text></inputEntry><outputEntry id="OE_${i}"><text>"A"</text></outputEntry></rule>`,
+  ).join('');
+  const dmnDos = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="Def_DoS" name="DoS" namespace="urn:dos">
+  <decision id="Dec_1" name="D"><decisionTable id="DT_1" hitPolicy="UNIQUE">
+    <input id="In_1"><inputExpression id="IE_0" typeRef="string"><text>x</text></inputExpression></input>
+    <output id="Out_1" name="res" typeRef="string"><defaultOutputEntry><text>"A"</text></defaultOutputEntry></output>
+    ${rules}
+  </decisionTable></decision>
+</definitions>`;
+  const dosErrs = validateDmnXml(dmnDos, 'dos.dmn');
+  assert.ok(dosErrs.length <= 260, `Expected bounded errors, got ${dosErrs.length}`);
+  assert.ok(dosErrs.some((e) => e.code === 'DMN_RULE_PAIR_CAP_EXCEEDED'));
+
+  // AUD-10: SVG renderer accepts valid default="SF_Default" IDREF with BPMN default NS and rejects Shape/Edge confusion & hex coords
+  const validDefaultNs = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:tns="https://example.org/ce5" id="Defs_CE5" targetNamespace="https://example.org/ce5">
+  <process id="Proc_CE5" isExecutable="false">
+    <startEvent id="S1"/><exclusiveGateway id="GW1" default="SF_Default"/><endEvent id="E1"/>
+    <sequenceFlow id="SF_In" sourceRef="S1" targetRef="GW1"/><sequenceFlow id="SF_Default" sourceRef="GW1" targetRef="E1"/>
+  </process>
+  <bpmndi:BPMNDiagram id="Diag_CE5"><bpmndi:BPMNPlane id="Plane_CE5" bpmnElement="tns:Proc_CE5">
+    <bpmndi:BPMNShape id="Sh_S1" bpmnElement="tns:S1"><dc:Bounds x="60" y="102" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_GW1" bpmnElement="tns:GW1"><dc:Bounds x="150" y="95" width="50" height="50"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="Sh_E1" bpmnElement="tns:E1"><dc:Bounds x="270" y="102" width="36" height="36"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="Ed_In" bpmnElement="tns:SF_In"><di:waypoint x="96" y="120"/><di:waypoint x="150" y="120"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="Ed_Def" bpmnElement="tns:SF_Default"><di:waypoint x="200" y="120"/><di:waypoint x="270" y="120"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</definitions>`;
+  assert.ok(renderBpmnToSvg(validDefaultNs).includes('<svg'));
+
+  const badHexSvg = validDefaultNs.replace('x="60"', 'x="0x3c"');
+  assert.throws(() => renderBpmnToSvg(badHexSvg), /non-XSD numeric coordinate/i);
+
+  // AUD-07 & AUD-13: Kleene disjoint not(true) vs [1, 2], COLLECT MIN hetero, COLLECT COUNT -5, keyword 'true', and x in ([1..5))
+  const kleeneList = `<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/" xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/" id="D_KL" name="KL" namespace="urn:kl">
+  <decision id="Dec1" name="Dec1"><decisionTable id="DT1" hitPolicy="UNIQUE">
+    <input id="I1"><inputExpression id="IE1" typeRef="Any"><text>v</text></inputExpression></input>
+    <output id="O1" name="res" typeRef="string"><defaultOutputEntry><text>"DEF"</text></defaultOutputEntry></output>
+    <rule id="R1"><inputEntry><text>not(true)</text></inputEntry><outputEntry><text>"NOT_TRUE"</text></outputEntry></rule>
+    <rule id="R2"><inputEntry><text>[1, 2]</text></inputEntry><outputEntry><text>"LIST_12"</text></outputEntry></rule>
+  </decisionTable></decision>
+  <dmndi:DMNDI><dmndi:DMNDiagram id="DG1"><dmndi:DMNShape id="S1" dmnElementRef="Dec1"><dc:Bounds x="10" y="10" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+</definitions>`;
+  assert.deepEqual(validateDmnXml(kleeneList, 'kleene-list.dmn'), []);
+  assert.equal(isValidBpmnFeelCondition('x in ([1..5))'), true);
+  assert.equal(isValidBpmnFeelCondition('x in ([1..5), [10..20])'), true);
+
+  // AUD-14: Derived DMN Markdown mirrors contain real input names and zero `undefined`
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const dmn1Md = fs.readFileSync(path.join(repoRoot, 'docs', 'decisions', 'DMN-01-change-risk-matrix.md'), 'utf8');
+  const dmn2Md = fs.readFileSync(path.join(repoRoot, 'docs', 'decisions', 'DMN-02-incident-severity-routing.md'), 'utf8');
+  assert.equal(dmn1Md.includes('`undefined`'), false);
+  assert.equal(dmn2Md.includes('`undefined`'), false);
+  assert.ok(dmn1Md.includes('Input: `change_scope`'));
+  assert.ok(dmn2Md.includes('Input: `security_or_data_exposure`'));
+});

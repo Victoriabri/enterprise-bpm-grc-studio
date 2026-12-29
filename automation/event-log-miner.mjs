@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { evaluateDmnTable, loadDmnTableFromFile, parseXmlStrict, resolveXmlQName } from './dmn-evaluator.mjs';
+import { evaluateDmnTable, loadDmnTableFromFile, parseXmlStrict } from './dmn-evaluator.mjs';
+import { resolveXmlQName, walkAst as safeWalkAst } from './xml-ast.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_CHG01_BPMN = path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn');
@@ -667,9 +668,11 @@ function round4(n) {
 }
 
 function walkAst(node, visitor, inSubProcess = false) {
+  if (!node || typeof node !== 'object') return;
+  if (node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;
   visitor(node, inSubProcess);
   const nextInSub = inSubProcess || (node.namespaceUri === BPMN_NS && node.localName === 'subProcess');
-  for (const ch of node.children) {
+  for (const ch of node.children ?? []) {
     walkAst(ch, visitor, nextInSub);
   }
 }
@@ -1012,12 +1015,15 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   const parallelForks = graph.parallelForks ?? [];
   const findForkForMilestone = (ms) => parallelForks.find((f) => f.branches.some((br) => br.has(ms))) ?? null;
 
-  // Track active parallel fork session with per-branch cursors (supports multi-step interleaved & sequential branches)
+  // Track active parallel fork session with per-branch cursors & causal timestamps (supports multi-step interleaved & sequential branches)
   let activeFork = null;
   let branchCursors = [];
+  let branchLastEvents = [];
+  let forkEntryCompleteMs = Number.NEGATIVE_INFINITY;
+  let pendingJoinMaxCompleteMs = Number.NEGATIVE_INFINITY;
   const hasPendingBranches = () =>
     Boolean(activeFork) && branchCursors.some((cur, idx) => cur < activeFork.branchChains[idx].length);
-  const enterForkIfMatched = (ms) => {
+  const enterForkIfMatched = (ms, ev = null, prevCompleteMs = Number.NEGATIVE_INFINITY) => {
     const fork = findForkForMilestone(ms);
     if (!fork) return false;
     const chains = fork.branchChains ?? fork.branches.map((br) => [[...br][0]]);
@@ -1025,19 +1031,24 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     if (hitIdx === -1) return false;
     activeFork = { ...fork, branchChains: chains };
     branchCursors = chains.map(() => 0);
+    branchLastEvents = chains.map(() => null);
+    forkEntryCompleteMs = Number.isFinite(prevCompleteMs) ? prevCompleteMs : Number.NEGATIVE_INFINITY;
     branchCursors[hitIdx] = 1;
+    branchLastEvents[hitIdx] = ev;
     if (!hasPendingBranches()) {
+      pendingJoinMaxCompleteMs = ev && Number.isFinite(ev._completeMs) ? ev._completeMs : forkEntryCompleteMs;
       activeFork = null;
       branchCursors = [];
+      branchLastEvents = [];
     }
     return true;
   };
-  enterForkIfMatched(trace[0]);
+  const traceEvents = Array.isArray(options.events) && options.events.length === trace.length ? options.events : null;
+  enterForkIfMatched(trace[0], traceEvents ? traceEvents[0] : null, Number.NEGATIVE_INFINITY);
 
   let mainPrev = trace[0];
   let mainEventCount = isNonInterrupting(trace[0]) ? 0 : 1;
   let consecutiveDualApprovals = trace[0] === 'APPROVAL_GRANTED' ? 1 : 0;
-  const traceEvents = Array.isArray(options.events) && options.events.length === trace.length ? options.events : null;
   let prevMainEvent = traceEvents ? traceEvents[0] : null;
   let maxPriorCompleteMs = traceEvents && Number.isFinite(traceEvents[0]?._completeMs) ? traceEvents[0]._completeMs : Number.NEGATIVE_INFINITY;
   const recordedViolationKeys = new Set();
@@ -1076,15 +1087,31 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
         }
       }
       if (matchedBranchIdx !== -1) {
+        const prevBranchEv = branchLastEvents[matchedBranchIdx];
+        const prevBranchCompleteMs =
+          prevBranchEv && Number.isFinite(prevBranchEv._completeMs) ? prevBranchEv._completeMs : forkEntryCompleteMs;
+        if (curEv && Number.isFinite(curEv._startMs) && Number.isFinite(prevBranchCompleteMs) && curEv._startMs < prevBranchCompleteMs) {
+          const prevLabel = prevBranchEv?.activity ?? mainPrev;
+          pushViolation(`causal_overlap:${prevLabel}->${to}`);
+          missingTokens += 1;
+          remainingTokens += 1;
+        }
         branchCursors[matchedBranchIdx] += 1;
+        branchLastEvents[matchedBranchIdx] = curEv;
         mainPrev = to;
         prevMainEvent = curEv;
         if (curEv && Number.isFinite(curEv._completeMs)) {
           maxPriorCompleteMs = Math.max(maxPriorCompleteMs, curEv._completeMs);
         }
         if (!hasPendingBranches()) {
+          let joinMax = forkEntryCompleteMs;
+          for (const bev of branchLastEvents) {
+            if (bev && Number.isFinite(bev._completeMs)) joinMax = Math.max(joinMax, bev._completeMs);
+          }
+          pendingJoinMaxCompleteMs = joinMax;
           activeFork = null;
           branchCursors = [];
+          branchLastEvents = [];
         }
         continue;
       }
@@ -1100,25 +1127,28 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
       }
       activeFork = null;
       branchCursors = [];
+      branchLastEvents = [];
     }
 
-    // Causal precedence check on sequential main-chain transitions (prevents CLOSED finishing before REQUEST_SUBMITTED)
+    // Causal precedence check on sequential main-chain transitions (including post-join barrier)
     if (
       curEv &&
       prevMainEvent &&
       Number.isFinite(curEv._startMs) &&
       Number.isFinite(prevMainEvent._completeMs)
     ) {
+      const isJoinOverlap = Number.isFinite(pendingJoinMaxCompleteMs) && curEv._startMs < pendingJoinMaxCompleteMs;
       const isEndOverlap =
         graph.endMilestones.has(to) &&
         Number.isFinite(maxPriorCompleteMs) &&
         (curEv._startMs < maxPriorCompleteMs || (Number.isFinite(curEv._completeMs) && curEv._completeMs < maxPriorCompleteMs));
-      if (curEv._startMs < prevMainEvent._completeMs || isEndOverlap) {
+      if (curEv._startMs < prevMainEvent._completeMs || isJoinOverlap || isEndOverlap) {
         pushViolation(`causal_overlap:${mainPrev}->${to}`);
         missingTokens += 1;
         remainingTokens += 1;
       }
     }
+    pendingJoinMaxCompleteMs = Number.NEGATIVE_INFINITY;
 
     // CHG-01 legal 24h CAB SLA timeout (Boundary_CabSlaTimeout_01): RISK_EVALUATED -> CLOSED when sla_escalated & >= 24h
     const isLegalChg01SlaTimeout =
@@ -1137,18 +1167,19 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     if (!isLegalChg01SlaTimeout && !isLegalChg01DualApproval && (!allowedNext || !allowedNext.has(to))) {
       pushViolation(`illegal_transition:${mainPrev}->${to}`);
       const hops = graph.shortestHops?.get(mainPrev)?.get(to);
-      const penalty = Number.isInteger(hops) && hops > 1 ? hops : 1;
+      const penalty = Number.isInteger(hops) && hops > 1 ? hops : (hops === undefined ? Math.max(graph.minPathLen ?? 3, 3) : 1);
       missingTokens += penalty;
       remainingTokens += penalty;
     }
     consecutiveDualApprovals = to === 'APPROVAL_GRANTED' ? (mainPrev === 'APPROVAL_GRANTED' ? consecutiveDualApprovals + 1 : 1) : 0;
+    const prevCompleteForFork = prevMainEvent && Number.isFinite(prevMainEvent._completeMs) ? prevMainEvent._completeMs : Number.NEGATIVE_INFINITY;
     mainPrev = to;
     prevMainEvent = curEv;
     if (curEv && Number.isFinite(curEv._completeMs)) {
       maxPriorCompleteMs = Math.max(maxPriorCompleteMs, curEv._completeMs);
     }
     if (!activeFork) {
-      enterForkIfMatched(to);
+      enterForkIfMatched(to, curEv, prevCompleteForFork);
     }
   }
 
@@ -1179,6 +1210,7 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     if (pirIdx === -1 || pirIdx > closedIdx) {
       violations.push('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED');
       missingTokens += 1;
+      remainingTokens += 1;
     }
   }
 
@@ -1193,7 +1225,8 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
     const isSlaEscalated = options.lastOutcome === 'sla_escalated';
     if (elapsedMs < SLA_THRESHOLDS_MS['CHG-01'] || !isSlaEscalated) {
       violations.push('illegal_transition:REQUEST_SUBMITTED->CLOSED_without_24h_sla_timeout');
-      missingTokens += 1;
+      missingTokens += 2;
+      remainingTokens += 2;
     }
   }
 
@@ -1579,12 +1612,19 @@ export function mineEventLog(events, options = {}) {
       if (riskEvents.length === 0 && (approveEvents.length > 0 || deployEvents.length > 0)) {
         // Fail-closed: approval/deployment without RISK_EVALUATED defaults to DMN-01 DEFAULT (CAB_DUAL_APPROVAL)
         effectiveRiskRule = 'DMN-01 DEFAULT';
+        if (approveEvents.length > 0) {
+          pushCaseViolation({
+            case_id: c.case_id,
+            process_id: 'CHG-01',
+            reason: 'missing_risk_evaluated',
+          });
+        }
       }
 
-      // Causal check: every APPROVAL_GRANTED must start at or after at least one completed RISK_EVALUATED
+      // Causal check: every APPROVAL_GRANTED must start at or after ALL completed RISK_EVALUATED events
       if (riskEvents.length > 0 && approveEvents.length > 0) {
-        const minRiskCompleteMs = Math.min(...riskEvents.map((r) => r._completeMs));
-        if (approveEvents.some((a) => a._startMs < minRiskCompleteMs)) {
+        const maxRiskCompleteMs = Math.max(...riskEvents.map((r) => r._completeMs));
+        if (approveEvents.some((a) => a._startMs < maxRiskCompleteMs)) {
           pushCaseViolation({
             case_id: c.case_id,
             process_id: 'CHG-01',
@@ -1594,11 +1634,15 @@ export function mineEventLog(events, options = {}) {
       }
 
       // Collect requester actors from ALL events in the case (F-03) + submitEvents resources, and deploy actors in O(D)
+      // Enforce symmetric ASCII actor checks on requester & deployer actors (AUD-02)
       const reqActors = new Set();
       const reqSkeletons = new Set();
       for (const ev of c.events) {
         const r1 = normActor(ev.requester_id);
         if (r1) {
+          if (!ACTOR_ASCII_RE.test(r1)) {
+            pushCaseViolation({ case_id: c.case_id, process_id: 'CHG-01', requester_actor: r1, reason: 'invalid_actor_identifier' });
+          }
           reqActors.add(r1);
           reqSkeletons.add(toConfusableSkeleton(r1));
         }
@@ -1606,6 +1650,12 @@ export function mineEventLog(events, options = {}) {
       for (const se of submitEvents) {
         const r2 = normActor(se.resource);
         if (r2) {
+          if (!ACTOR_ASCII_RE.test(r2)) {
+            pushCaseViolation({ case_id: c.case_id, process_id: 'CHG-01', requester_actor: r2, reason: 'invalid_actor_identifier' });
+          }
+          if (isNonHumanServiceAccount(r2) && !normActor(se.requester_id)) {
+            pushCaseViolation({ case_id: c.case_id, process_id: 'CHG-01', requester_actor: r2, reason: 'non_human_requester' });
+          }
           reqActors.add(r2);
           reqSkeletons.add(toConfusableSkeleton(r2));
         }
@@ -1615,6 +1665,9 @@ export function mineEventLog(events, options = {}) {
       for (const dep of deployEvents) {
         const da = normActor(dep.resource);
         if (da) {
+          if (!ACTOR_ASCII_RE.test(da)) {
+            pushCaseViolation({ case_id: c.case_id, process_id: 'CHG-01', deployer_actor: da, reason: 'invalid_actor_identifier' });
+          }
           deployActors.add(da);
           deploySkeletons.add(toConfusableSkeleton(da));
         }
@@ -1729,8 +1782,8 @@ export function mineEventLog(events, options = {}) {
         }
       }
 
-      // If no deploy was authorized, audit the final active approval epoch (after last APPROVAL_REJECTED)
-      if (deployEpochSnapshots.length === 0) {
+      // Always drain remaining decisionEvents (closes post-deploy self-approval blind spot, AUD-02)
+      if (deployEpochSnapshots.length === 0 || decIdx < decisionEvents.length) {
         while (decIdx < decisionEvents.length) {
           const dev = decisionEvents[decIdx++];
           if (dev.activity === 'APPROVAL_GRANTED') {
@@ -1739,11 +1792,13 @@ export function mineEventLog(events, options = {}) {
             curEpoch = makeEpoch();
           }
         }
-        deployEpochSnapshots.push({
-          count: curEpoch.approvals.length,
-          distinctApprovers: new Set(curEpoch.distinctApprovers),
-          allAutoGate: curEpoch.allAutoGate,
-        });
+        if (deployEpochSnapshots.length === 0) {
+          deployEpochSnapshots.push({
+            count: curEpoch.approvals.length,
+            distinctApprovers: new Set(curEpoch.distinctApprovers),
+            allAutoGate: curEpoch.allAutoGate,
+          });
+        }
         for (const aev of curEpoch.approvals) {
           if (!auditedApprovalSeqs.has(aev._seq)) {
             auditedApprovalSeqs.add(aev._seq);
@@ -1801,6 +1856,17 @@ export function mineEventLog(events, options = {}) {
                 });
               }
             }
+            const ALLOWED_APPROVAL_OUTCOMES = new Set(['approved', 'primary_approved', 'secondary_approved', 'auto_standard', 'ok']);
+            const appOutcome = String(approveEv.outcome ?? '').trim().toLowerCase();
+            if (appOutcome && !ALLOWED_APPROVAL_OUTCOMES.has(appOutcome)) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'CHG-01',
+                outcome: approveEv.outcome,
+                reason: 'invalid_approval_outcome',
+              });
+            }
+            const isAppBot = appRawId !== null && isNonHumanServiceAccount(appRawId);
             if (appResource === 'auto-gate' && !appRawId) {
               pushCaseViolation({
                 case_id: c.case_id,
@@ -1808,12 +1874,12 @@ export function mineEventLog(events, options = {}) {
                 effective_rule: effectiveRiskRule,
                 reason: 'autogate_non_standard_approval',
               });
-            } else if (isResBot && !appRawId) {
+            } else if (isAppBot || (isResBot && !appRawId)) {
               pushCaseViolation({
                 case_id: c.case_id,
                 process_id: 'CHG-01',
                 effective_rule: effectiveRiskRule,
-                approver_actor: appResource,
+                approver_actor: isAppBot ? appRawId : appResource,
                 reason: 'non_human_approver',
               });
             }
@@ -1973,13 +2039,26 @@ export function mineEventLog(events, options = {}) {
               if (!ACTOR_ASCII_RE.test(a2)) {
                 pushCaseViolation({ case_id: c.case_id, process_id: 'INC-01', approver_actor: a2, reason: 'invalid_actor_identifier' });
               }
+              if (isNonHumanServiceAccount(a2) && !a1) {
+                pushCaseViolation({ case_id: c.case_id, process_id: 'INC-01', executor_actor: a2, reason: 'inc01_non_human_executor' });
+              }
               execActors.add(a2);
               execSkeletons.add(toConfusableSkeleton(a2));
             }
             if (e._startMs < minExecStartMs) minExecStartMs = e._startMs;
             if (e._completeMs > maxExecCompleteMs) maxExecCompleteMs = e._completeMs;
           }
+          const ALLOWED_PIR_OUTCOMES = new Set(['pir_published', 'approved', 'published', 'ok']);
           for (const pirEv of pirEvents) {
+            const pirOutcome = String(pirEv.outcome ?? '').trim().toLowerCase();
+            if (pirOutcome && !ALLOWED_PIR_OUTCOMES.has(pirOutcome)) {
+              pushCaseViolation({
+                case_id: c.case_id,
+                process_id: 'INC-01',
+                outcome: pirEv.outcome,
+                reason: 'invalid_pir_outcome',
+              });
+            }
             const pirApp = normActor(pirEv.approver_id);
             const pirRes = normActor(pirEv.resource);
             // F-06: Enforce strict ASCII actor identifiers on INC-01 PIR reviewers (parity with CHG-01)
@@ -2291,9 +2370,15 @@ export function mineEventLog(events, options = {}) {
 
   const hasFindings = allNonConformantCases.length > 0 || sodAuditViolations.length > 0;
   const prov = options.provenance ?? null;
-  let reportStatus = 'PASS';
-  if (prov && (hasFindings || !prov.signature_verified)) {
-    reportStatus = prov.is_synthetic ? 'SYNTHETIC_FIXTURE_FINDINGS' : 'FINDINGS_DETECTED';
+  let reportStatus = 'UNVERIFIED_PROVENANCE';
+  if (hasFindings) {
+    reportStatus = prov?.is_synthetic ? 'SYNTHETIC_FIXTURE_FINDINGS' : 'FINDINGS_DETECTED';
+  } else if (prov && prov.manifest_verified && prov.signature_verified && prov.pubkey_pinned !== false && !prov.is_synthetic) {
+    reportStatus = 'PASS';
+  } else if (prov && prov.manifest_verified && prov.signature_verified && prov.pubkey_pinned === false && !prov.is_synthetic) {
+    reportStatus = 'UNPINNED_SIGNATURE';
+  } else if (prov?.is_synthetic) {
+    reportStatus = 'SYNTHETIC_FIXTURE_PASS';
   }
 
   return {
@@ -2415,6 +2500,8 @@ function parseCliArgs(argv) {
       args.expectedSha256 = argv[++i];
     } else if (token === '--pubkey' && argv[i + 1]) {
       args.pubkeyFile = argv[++i];
+    } else if (token === '--trusted-pubkey-sha256' && argv[i + 1]) {
+      args.trustedPubkeySha256 = argv[++i];
     } else if (token === '--reconcile-ids' && argv[i + 1]) {
       args.reconcileIdsFile = argv[++i];
     } else if (token === '--allow-unverified') {
@@ -2525,6 +2612,7 @@ if (isMain) {
         'source_system',
         'events_count',
         'cases_summary',
+        'ledger_sha256',
         'signature',
         'signature_algorithm',
         'key_id',
@@ -2602,11 +2690,26 @@ if (isMain) {
       throw new Error('IPE-01 fail-closed: Ed25519 signature and --pubkey are required for --manifest (pass --allow-unsigned-manifest only for unsigned synthetic fixtures)');
     }
     let signatureVerified = false;
+    let pubkeyPinned = false;
+    let pubkeySpkiSha256 = null;
     if (cli.pubkeyFile) {
       if (!parsedManifest) {
         throw new Error('IPE-01 fail-closed: --pubkey requires --manifest');
       }
       const pubPem = readSafeCliFile(cli.pubkeyFile, 'Ed25519 public key', 65_536);
+      const spkiDer = crypto.createPublicKey(pubPem).export({ type: 'spki', format: 'der' });
+      pubkeySpkiSha256 = crypto.createHash('sha256').update(spkiDer).digest('hex');
+      if (cli.trustedPubkeySha256 !== undefined && cli.trustedPubkeySha256 !== null) {
+        if (typeof cli.trustedPubkeySha256 !== 'string' || !HEX64_RE.test(cli.trustedPubkeySha256)) {
+          throw new Error('IPE-01 fail-closed: invalid --trusted-pubkey-sha256 format');
+        }
+        const aBuf = Buffer.from(cli.trustedPubkeySha256.toLowerCase(), 'hex');
+        const bBuf = Buffer.from(pubkeySpkiSha256, 'hex');
+        if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+          throw new Error('IPE-01 fail-closed: --pubkey SPKI SHA-256 fingerprint does not match --trusted-pubkey-sha256');
+        }
+        pubkeyPinned = true;
+      }
       const sigRes = verifyManifestSignature(parsedManifest, pubPem);
       if (!sigRes.valid) {
         throw new Error(`IPE-01 Ed25519 signature verification failed (${sigRes.reason})`);
@@ -2663,6 +2766,17 @@ if (isMain) {
     let ledgerInfo = { performed: false, level: null, delta: null, ledger_cases_count: null, ledger_events_count: null };
     if (cli.reconcileIdsFile) {
       const ledgerRaw = readSafeCliFile(cli.reconcileIdsFile, 'reconciliation ledger', MAX_LOG_BYTES);
+      if (parsedManifest?.ledger_sha256 !== undefined) {
+        if (typeof parsedManifest.ledger_sha256 !== 'string' || !HEX64_RE.test(parsedManifest.ledger_sha256)) {
+          throw new Error('IPE-01 manifest fail-closed: invalid ledger_sha256 format');
+        }
+        const actualLedgerSha = computeEventLogSha256(ledgerRaw);
+        const aBuf = Buffer.from(parsedManifest.ledger_sha256.toLowerCase(), 'hex');
+        const bBuf = Buffer.from(actualLedgerSha, 'hex');
+        if (aBuf.length !== bBuf.length || !crypto.timingSafeEqual(aBuf, bBuf)) {
+          throw new Error('IPE-01 manifest fail-closed: reconciliation ledger SHA-256 does not match manifest ledger_sha256');
+        }
+      }
       const ledgerParsed = JSON.parse(ledgerRaw);
       if (
         !ledgerParsed ||
@@ -2707,7 +2821,9 @@ if (isMain) {
         ledger_events_count: rec.ledger_events_count,
       };
     }
-    const srcStr = `${parsed.source_system ?? ''} ${parsed.origin ?? ''}`.toLowerCase();
+    const srcStr = `${parsed.source_system ?? ''} ${parsed.origin ?? ''} ${parsed.generator ?? ''}`.toLowerCase();
+    const isSyntheticDataset =
+      (parsed.seed !== null && parsed.seed !== undefined) || /synthetic|prng|generate-synthetic-log/.test(srcStr);
     const report = mineEventLog(events, {
       processId: cli.processId,
       minCases: cli.minCases,
@@ -2716,7 +2832,7 @@ if (isMain) {
       provenance: {
         source_system: parsed.source_system ?? null,
         origin: parsed.origin ?? null,
-        is_synthetic: /synthetic|prng/.test(srcStr),
+        is_synthetic: isSyntheticDataset,
         dataset_version: parsed.dataset_version ?? null,
         seed: parsed.seed ?? null,
         period_start: parsed.period_start ?? null,
@@ -2725,6 +2841,8 @@ if (isMain) {
         event_log_sha256: actualSha256,
         manifest_verified: Boolean(parsedManifest),
         signature_verified: signatureVerified,
+        pubkey_pinned: pubkeyPinned,
+        pubkey_spki_sha256: pubkeySpkiSha256,
         signature_key_id: parsedManifest?.key_id ?? null,
         unsigned_manifest_allowed: Boolean(cli.allowUnsignedManifest),
         ledger_reconciliation: ledgerInfo,

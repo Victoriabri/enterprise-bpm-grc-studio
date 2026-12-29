@@ -807,7 +807,7 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   const { events } = sampleDataset;
 
   const full = mineEventLog(events);
-  assert.equal(full.status, 'PASS');
+  assert.equal(full.status, 'FINDINGS_DETECTED');
   assert.equal(full.conformance_source, 'bpmn_graph');
   assert.equal(full.cases_count, 320);
   assert.equal(full.variants_count, 12);
@@ -836,9 +836,9 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   assert.equal(incSkip.cycle_time_minutes.p90, null);
   assert.equal(incSkip.conformance.overall.avg_fitness, null);
 
-  // INC-01 only log yields PASS with explicit NULL for CHG-01 metrics and valid INC-01 conformance
+  // INC-01 only log with 4 non-conformant missing-PIR cases yields FINDINGS_DETECTED with explicit NULL for CHG-01 metrics
   const incPass = mineEventLog(events, { processId: 'INC-01', minCases: 5 });
-  assert.equal(incPass.status, 'PASS');
+  assert.equal(incPass.status, 'FINDINGS_DETECTED');
   assert.equal(incPass.cases_count, 100);
   assert.equal(incPass.chg01_conformance_pct, null);
   assert.equal(incPass.chg01_first_pass_pct, null);
@@ -905,7 +905,7 @@ test('Process Mining metrics: exact Waiting vs Service vs Lead Time, DFG bottlen
   ];
 
   const report = mineEventLog(fixture, { minCases: 1 });
-  assert.equal(report.status, 'PASS');
+  assert.equal(report.status, 'FINDINGS_DETECTED');
 
   // Exact Waiting vs Service vs Lead Time for CHG-EXACT-24H
   const chgExact = report.case_metrics.find((c) => c.case_id === 'CHG-EXACT-24H');
@@ -3373,4 +3373,87 @@ test('Audit-R2 WP-2 (F-01..F-07, F-21): O(A+D) SoD sweep, fail-closed dmn_inputs
   assert.equal(provOut.ipe_provenance.is_synthetic, true);
   assert.equal(provOut.ipe_provenance.ledger_reconciliation.level, 'case_and_event_digest');
   assert.equal(provOut.ipe_provenance.ledger_reconciliation.delta, 0);
+});
+
+test('Audit-R4 WP-2 (AUD-01, AUD-02, AUD-03, AUD-09): extensionElements pruning, Symmetric SoD, IPE-01 Trust Anchor & Parallel Causality', () => {
+  // AUD-01: <bpmn:sequenceFlow> inside <bpmn:extensionElements> must be ignored by extractBpmnTransitionGraph
+  const chgBpmn = fs.readFileSync(path.join(REPO_ROOT, 'models', 'bpmn', 'CHG-01-change-approval-collaboration.bpmn'), 'utf8');
+  const smuggled = chgBpmn.replace(
+    /(<bpmn:collaboration[^>]*>)/,
+    '$1<bpmn:extensionElements><bpmn:sequenceFlow id="SF_Smuggled" sourceRef="Task_SubmitRFC_01" targetRef="Task_ExecuteRelease_01"/></bpmn:extensionElements>',
+  );
+  const gSmuggled = extractBpmnTransitionGraph(smuggled, CHG01_MILESTONE_NODE_MAP);
+  const rSmuggled = checkTraceConformanceAgainstBpmn(['REQUEST_SUBMITTED', 'CHANGE_DEPLOYED', 'CLOSED'], gSmuggled, { processId: 'CHG-01' });
+  assert.equal(rSmuggled.conformant, false);
+
+  // AUD-02: Bot requester, rejected outcomes, U+0261 homoglyph in requester_id, post-risk & post-deploy self-approval
+  const ts = (m) => new Date(Date.parse('2026-10-01T10:00:00.000Z') + m * 60_000).toISOString();
+  const botAndOutcome = [
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: ts(0), complete_ts: ts(1), resource: 'webhook-gateway', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: ts(2), complete_ts: ts(3), resource: 'dmn-engine', dmn_rule: 'DMN-01 R2', outcome: 'HIGH', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: false, service_tier: 'tier-2' } },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: ts(4), complete_ts: ts(5), resource: 'alice.eng', approver_id: 'alice.eng', dmn_rule: null, outcome: 'REJECTED_BY_CAB' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: ts(6), complete_ts: ts(7), resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9101', process_id: 'CHG-01', activity: 'CLOSED', start_ts: ts(8), complete_ts: ts(9), resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  const rBot = mineEventLog(botAndOutcome, { minCases: 1 });
+  assert.equal(rBot.status, 'FINDINGS_DETECTED');
+  assert.ok(rBot.sod_audit.violations.some((v) => v.reason === 'non_human_requester'));
+  assert.ok(rBot.sod_audit.violations.some((v) => v.reason === 'invalid_approval_outcome'));
+
+  const homoglyphReq = [
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: ts(0), complete_ts: ts(1), resource: 'eng.gateway', requester_id: 'alice.en\u0261', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: ts(2), complete_ts: ts(3), resource: 'dmn-engine', dmn_rule: 'DMN-01 R2', outcome: 'HIGH', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: false, service_tier: 'tier-2' } },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: ts(4), complete_ts: ts(5), resource: 'alice.eng', approver_id: 'alice.eng', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: ts(6), complete_ts: ts(7), resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9102', process_id: 'CHG-01', activity: 'CLOSED', start_ts: ts(8), complete_ts: ts(9), resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  const rHomo = mineEventLog(homoglyphReq, { minCases: 1 });
+  assert.equal(rHomo.status, 'FINDINGS_DETECTED');
+  assert.ok(rHomo.sod_audit.violations.some((v) => v.reason === 'invalid_actor_identifier'));
+
+  const postDeploySelf = [
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: ts(0), complete_ts: ts(1), resource: 'alice.eng', requester_id: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: ts(2), complete_ts: ts(3), resource: 'dmn-engine', dmn_rule: 'DMN-01 R8', outcome: 'LOW', dmn_inputs: { change_scope: 'standard_config', touches_regulated_data: false, has_automated_rollback: true, service_tier: 'tier-2' } },
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: ts(4), complete_ts: ts(5), resource: 'bob.cab', approver_id: 'bob.cab', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: ts(6), complete_ts: ts(7), resource: 'dmn-engine', dmn_rule: 'DMN-01 R2', outcome: 'HIGH', dmn_inputs: { change_scope: 'application_code', touches_regulated_data: false, has_automated_rollback: false, service_tier: 'tier-2' } },
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: ts(8), complete_ts: ts(9), resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: ts(10), complete_ts: ts(11), resource: 'alice.eng', approver_id: 'alice.eng', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-2026-9103', process_id: 'CHG-01', activity: 'CLOSED', start_ts: ts(12), complete_ts: ts(13), resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  const rPost = mineEventLog(postDeploySelf, { minCases: 1 });
+  assert.ok(rPost.sod_audit.violations.some((v) => v.reason === 'approval_before_risk_eval_complete'));
+  assert.ok(rPost.sod_audit.violations.some((v) => v.reason === 'requester_equals_approver'));
+
+  // AUD-09: Deploy after reject fitness <= 0.50 & parallel intra-branch causal overlap detected
+  const chgGraph = extractBpmnTransitionGraph(chgBpmn, CHG01_MILESTONE_NODE_MAP);
+  const depAfterRej = checkTraceConformanceAgainstBpmn(
+    ['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'APPROVAL_REJECTED', 'CHANGE_DEPLOYED', 'CLOSED'],
+    chgGraph,
+    { processId: 'CHG-01' },
+  );
+  assert.ok(depAfterRej.fitness <= 0.5, `Expected fitness <= 0.5, got ${depAfterRej.fitness}`);
+  const parXml = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="D" targetNamespace="urn:p">
+  <bpmn:process id="P" isExecutable="true">
+    <bpmn:startEvent id="S"/><bpmn:parallelGateway id="PG1"/>
+    <bpmn:task id="A1"/><bpmn:task id="A2"/><bpmn:task id="B1"/>
+    <bpmn:parallelGateway id="PG2"/><bpmn:endEvent id="E"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="S" targetRef="PG1"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="PG1" targetRef="A1"/><bpmn:sequenceFlow id="f3" sourceRef="A1" targetRef="A2"/>
+    <bpmn:sequenceFlow id="f4" sourceRef="A2" targetRef="PG2"/><bpmn:sequenceFlow id="f5" sourceRef="PG1" targetRef="B1"/>
+    <bpmn:sequenceFlow id="f6" sourceRef="B1" targetRef="PG2"/><bpmn:sequenceFlow id="f7" sourceRef="PG2" targetRef="E"/>
+  </bpmn:process>
+</bpmn:definitions>`;
+  const parGraph = extractBpmnTransitionGraph(parXml, { S: ['S'], A1: ['A1'], A2: ['A2'], B1: ['B1'], E: ['E'] });
+  const parRes = checkTraceConformanceAgainstBpmn(['S', 'A1', 'A2', 'B1', 'E'], parGraph, {
+    events: [
+      { activity: 'S', _startMs: 0, _completeMs: 10 },
+      { activity: 'A1', _startMs: 20, _completeMs: 100 },
+      { activity: 'A2', _startMs: 30, _completeMs: 40 },
+      { activity: 'B1', _startMs: 20, _completeMs: 50 },
+      { activity: 'E', _startMs: 110, _completeMs: 120 },
+    ],
+  });
+  assert.equal(parRes.conformant, false);
+  assert.ok(parRes.violations.some((v) => v.includes('causal_overlap:A1->A2')));
 });
