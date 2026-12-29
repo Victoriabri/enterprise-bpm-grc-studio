@@ -177,12 +177,14 @@ function parseBounds(block) {
   const m = /<(?:[A-Za-z0-9_-]+:)?Bounds\b([^>]*?)\/?>/.exec(block);
   if (!m) return null;
   const a = parseAttrs(m[1]);
-  return {
-    x: Number(a.x ?? 0),
-    y: Number(a.y ?? 0),
-    width: Number(a.width ?? 0),
-    height: Number(a.height ?? 0),
-  };
+  const x = Number(a.x ?? 0);
+  const y = Number(a.y ?? 0);
+  const width = Number(a.width ?? 0);
+  const height = Number(a.height ?? 0);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    throw new Error('Invalid non-finite numeric coordinate in dc:Bounds');
+  }
+  return { x, y, width, height };
 }
 
 function parseWaypoints(block) {
@@ -191,7 +193,12 @@ function parseWaypoints(block) {
   let m;
   while ((m = re.exec(block)) !== null) {
     const a = parseAttrs(m[1]);
-    pts.push({ x: Number(a.x ?? 0), y: Number(a.y ?? 0) });
+    const x = Number(a.x ?? 0);
+    const y = Number(a.y ?? 0);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('Invalid non-finite numeric coordinate in di:waypoint');
+    }
+    pts.push({ x, y });
   }
   return pts;
 }
@@ -717,6 +724,12 @@ export function renderAllModels({
   dmnDir = path.join(REPO_ROOT, 'models', 'dmn'),
   outDir = path.join(REPO_ROOT, 'docs', 'diagrams'),
 } = {}) {
+  for (const dir of [bpmnDir, dmnDir]) {
+    const resolved = path.resolve(dir);
+    if (fs.lstatSync(resolved).isSymbolicLink() || fs.realpathSync(resolved) !== resolved) {
+      throw new Error(`Symlink rejected for model directory: ${dir}`);
+    }
+  }
   if (fs.existsSync(outDir) && fs.lstatSync(outDir).isSymbolicLink()) {
     throw new Error(`Symlink rejected for output directory: ${outDir}`);
   }

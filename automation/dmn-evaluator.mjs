@@ -530,15 +530,20 @@ export function parseDmnModel(rawXml, fileLabel = '<memory.dmn>') {
         };
       });
 
+    const FORBIDDEN_OUTPUT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
     const outputs = tbl.children
       .filter((c) => c.localName === 'output')
       .map((out) => {
         const ovNode = out.children.find((c) => c.localName === 'outputValues');
         const defNode = out.children.find((c) => c.localName === 'defaultOutputEntry');
         const rawOv = ovNode ? splitFeelList(childText(ovNode, 'text')) : null;
+        const outName = out.attrs.name ?? out.attrs.label ?? out.attrs.id ?? '';
+        if (FORBIDDEN_OUTPUT_KEYS.has(outName)) {
+          throw new Error(`DMN_FORBIDDEN_OUTPUT_NAME: forbidden output name '${outName}'`);
+        }
         return {
           id: out.attrs.id ?? '',
-          name: out.attrs.name ?? out.attrs.label ?? out.attrs.id ?? '',
+          name: outName,
           typeRef: out.attrs.typeRef ?? 'string',
           outputValues: rawOv
             ? rawOv.map((v) => (ISO_INTERVAL_FULL_RE.test(v) || FEEL_CMP_RE.test(v) ? v : parseFeelLiteral(v)))
@@ -664,7 +669,12 @@ function buildRuleOutputObj(table, rule) {
   }
   const out = {};
   for (let i = 0; i < table.outputs.length; i += 1) {
-    out[table.outputs[i].name] = rule.outputEntries[i];
+    Object.defineProperty(out, table.outputs[i].name, {
+      value: rule.outputEntries[i],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return out;
 }
@@ -697,7 +707,12 @@ function buildDefaultOutput(table) {
   }
   const out = {};
   for (const col of table.outputs) {
-    out[col.name] = col.hasDefault ? col.defaultValue : null;
+    Object.defineProperty(out, col.name, {
+      value: col.hasDefault ? col.defaultValue : null,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return { ruleId: null, matched: false, output: out };
 }
@@ -844,10 +859,18 @@ export function evaluateDmnTable(table, input, options = {}) {
       };
     }
     if (table.aggregation === 'COUNT') {
+      // OMG DMN 1.5 §8.2.11 Table 36: COLLECT COUNT (C#) counts distinct output values.
+      const distinctVals = [];
+      for (const r of matchedRules) {
+        const val = r.outputEntries[0];
+        if (!distinctVals.some((existing) => feelDeepEqual(existing, val))) {
+          distinctVals.push(val);
+        }
+      }
       return {
         ruleId: matchedRules.map((r) => r.id),
         matched: true,
-        output: matchedRules.length,
+        output: distinctVals.length,
       };
     }
     const vals = matchedRules.map((r) => r.outputEntries[0]);
