@@ -59,13 +59,25 @@ export function splitFeelList(expr) {
   const items = [];
   let current = '';
   let inString = false;
+  let escaped = false;
   let parenDepth = 0;
   let bracketDepth = 0;
 
   for (let i = 0; i < expr.length; i += 1) {
     const ch = expr[i];
-    if (ch === '"' && expr[i - 1] !== '\\') {
-      inString = !inString;
+    if (inString) {
+      current += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
       current += ch;
       continue;
     }
@@ -192,7 +204,7 @@ function evalSingleFeelAtom(testExpr, value) {
 
   // Literal equality (string, boolean, number, null, list)
   const lit = parseFeelLiteral(t);
-  if (lit === null) return value === null;
+  if (lit === null) return value === null || value === undefined;
   if (value === null || value === undefined) return false;
   if (typeof value === 'number' && !Number.isFinite(value)) return null;
   return feelDeepEqual(value, lit);

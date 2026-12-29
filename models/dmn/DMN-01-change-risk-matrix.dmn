@@ -89,11 +89,15 @@
 
       <output id="Out_Risk" label="Risk Level" name="risk_level" typeRef="tRiskLevel">
         <outputValues id="OV_Risk"><text>"CRITICAL","HIGH","MEDIUM","LOW"</text></outputValues>
+        <defaultOutputEntry id="DOE_Risk"><text>"CRITICAL"</text></defaultOutputEntry>
       </output>
       <output id="Out_Gate" label="Approval Gate" name="approval_gate" typeRef="tApprovalGate">
         <outputValues id="OV_Gate"><text>"CAB_DUAL_APPROVAL","CAB_REVIEW","PEER_AND_OWNER_APPROVAL","AUTO_STANDARD"</text></outputValues>
+        <defaultOutputEntry id="DOE_Gate"><text>"CAB_DUAL_APPROVAL"</text></defaultOutputEntry>
       </output>
-      <output id="Out_Rule" label="DMN Rule ID" name="dmn_rule" typeRef="string"/>
+      <output id="Out_Rule" label="DMN Rule ID" name="dmn_rule" typeRef="string">
+        <defaultOutputEntry id="DOE_Rule"><text>"DMN-01 DEFAULT"</text></defaultOutputEntry>
+      </output>
 
       <rule id="CHG_R1">
         <description>Security/IAM control plane or database schema change touching regulated data</description>
@@ -107,11 +111,11 @@
       </rule>
 
       <rule id="CHG_R2">
-        <description>Any change missing verified automated rollback requires CAB review</description>
-        <inputEntry id="CR2_I1"><text>-</text></inputEntry>
-        <inputEntry id="CR2_I2"><text>-</text></inputEntry>
+        <description>Any valid non-critical-regulated change missing verified automated rollback requires CAB review (explicit domains prevent null downgrade)</description>
+        <inputEntry id="CR2_I1"><text>"iam_security_policy","database_schema","application_code","workflow_automation","standard_config","documentation"</text></inputEntry>
+        <inputEntry id="CR2_I2"><text>true,false</text></inputEntry>
         <inputEntry id="CR2_I3"><text>false</text></inputEntry>
-        <inputEntry id="CR2_I4"><text>-</text></inputEntry>
+        <inputEntry id="CR2_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR2_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR2_O2"><text>"CAB_REVIEW"</text></outputEntry>
         <outputEntry id="CR2_O3"><text>"DMN-01 R2"</text></outputEntry>
@@ -122,7 +126,7 @@
         <inputEntry id="CR3_I1"><text>"iam_security_policy","database_schema"</text></inputEntry>
         <inputEntry id="CR3_I2"><text>false</text></inputEntry>
         <inputEntry id="CR3_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR3_I4"><text>-</text></inputEntry>
+        <inputEntry id="CR3_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR3_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR3_O2"><text>"CAB_REVIEW"</text></outputEntry>
         <outputEntry id="CR3_O3"><text>"DMN-01 R3"</text></outputEntry>
@@ -133,7 +137,7 @@
         <inputEntry id="CR4_I1"><text>"application_code","workflow_automation","standard_config","documentation"</text></inputEntry>
         <inputEntry id="CR4_I2"><text>true</text></inputEntry>
         <inputEntry id="CR4_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR4_I4"><text>-</text></inputEntry>
+        <inputEntry id="CR4_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
         <outputEntry id="CR4_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR4_O2"><text>"CAB_REVIEW"</text></outputEntry>
         <outputEntry id="CR4_O3"><text>"DMN-01 R4"</text></outputEntry>
@@ -181,17 +185,6 @@
         <outputEntry id="CR8_O1"><text>"LOW"</text></outputEntry>
         <outputEntry id="CR8_O2"><text>"AUTO_STANDARD"</text></outputEntry>
         <outputEntry id="CR8_O3"><text>"DMN-01 R8"</text></outputEntry>
-      </rule>
-
-      <rule id="CHG_R9_Default">
-        <description>Fail-closed catch-all default for unclassified or incomplete change requests</description>
-        <inputEntry id="CR9_I1"><text>-</text></inputEntry>
-        <inputEntry id="CR9_I2"><text>-</text></inputEntry>
-        <inputEntry id="CR9_I3"><text>-</text></inputEntry>
-        <inputEntry id="CR9_I4"><text>-</text></inputEntry>
-        <outputEntry id="CR9_O1"><text>"CRITICAL"</text></outputEntry>
-        <outputEntry id="CR9_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
-        <outputEntry id="CR9_O3"><text>"DMN-01 R9"</text></outputEntry>
       </rule>
     </decisionTable>
   </decision>
