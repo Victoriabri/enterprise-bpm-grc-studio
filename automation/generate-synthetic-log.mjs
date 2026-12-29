@@ -274,6 +274,23 @@ function parseCliArgs(argv) {
   return args;
 }
 
+function assertSafeOutputPath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const parent = path.dirname(resolved);
+  const parentStat = fs.lstatSync(parent);
+  if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+    throw new Error(`Unsafe or symlinked output parent directory rejected: ${parent}`);
+  }
+  const realParent = fs.realpathSync(parent);
+  if (realParent !== parent) {
+    throw new Error(`Symlinked ancestor directory rejected for output path: ${resolved}`);
+  }
+  if (fs.existsSync(resolved) && fs.lstatSync(resolved).isSymbolicLink()) {
+    throw new Error(`Symlink rejected for output path: ${resolved}`);
+  }
+  return resolved;
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   try {
@@ -287,13 +304,15 @@ if (isMain) {
     if (cli.stdout) {
       process.stdout.write(serialized);
     } else {
-      fs.writeFileSync(cli.outFile, serialized, 'utf8');
-      const manifest = buildEventLogManifest(dataset, path.basename(cli.outFile));
+      const safeOut = assertSafeOutputPath(cli.outFile);
+      fs.writeFileSync(safeOut, serialized, 'utf8');
+      const manifest = buildEventLogManifest(dataset, path.basename(safeOut));
       if (cli.manifestFile) {
-        fs.writeFileSync(cli.manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+        const safeManifest = assertSafeOutputPath(cli.manifestFile);
+        fs.writeFileSync(safeManifest, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
       }
       console.log(
-        `[OK] Generated ${dataset.cases_summary.total} cases (${dataset.cases_summary['CHG-01']} CHG-01 + ${dataset.cases_summary['INC-01']} INC-01, ${dataset.events.length} events, seed=${dataset.seed}, sha256=${manifest.sha256.slice(0, 12)}...) -> ${cli.outFile}`,
+        `[OK] Generated ${dataset.cases_summary.total} cases (${dataset.cases_summary['CHG-01']} CHG-01 + ${dataset.cases_summary['INC-01']} INC-01, ${dataset.events.length} events, seed=${dataset.seed}, sha256=${manifest.sha256.slice(0, 12)}...) -> ${safeOut}`,
       );
     }
     process.exit(0);

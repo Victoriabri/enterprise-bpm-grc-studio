@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# DEPRECATED: Superseded by automation/n8n-change-governance.blueprint.json (importable n8n D7 draft JSON).
+# DEPRECATED: Superseded by automation/n8n-change-governance.blueprint.json (importable n8n inactive draft JSON).
 # Kept as a non-destructive deprecation stub (zero secrets, zero executable nodes).
 deprecated: true
 superseded_by: automation/n8n-change-governance.blueprint.json

@@ -444,6 +444,12 @@ export function loadBpmnTransitionGraph(bpmnPath = DEFAULT_CHG01_BPMN, milestone
   return extractBpmnTransitionGraph(rawXml, milestoneNodeMap);
 }
 
+const NON_INTERRUPTING_MILESTONES = new Set(['SLA_UPDATE_SENT']);
+
+function cmpAscii(a, b) {
+  return a < b ? -1 : (a > b ? 1 : 0);
+}
+
 /**
  * Check a single activity trace against a BPMN-derived milestone transition graph.
  * Returns conformant flag, exact violations, and token/edge fitness in [0, 1].
@@ -456,13 +462,24 @@ export function checkTraceConformanceAgainstBpmn(trace, graph, options = {}) {
   if (!graph.startMilestones.has(trace[0])) {
     violations.push(`invalid_start:${trace[0]}`);
   }
-  for (let i = 0; i < trace.length - 1; i += 1) {
-    const from = trace[i];
-    const to = trace[i + 1];
-    const allowedNext = graph.transitions.get(from);
-    if (!allowedNext || !allowedNext.has(to)) {
-      violations.push(`illegal_transition:${from}->${to}`);
+  // Non-interrupting boundary milestones (e.g., SLA_UPDATE_SENT from Boundary_SlaUpdate_02)
+  // fire concurrently with their host activity without terminating the main process token.
+  let mainPrev = trace[0];
+  for (let i = 1; i < trace.length; i += 1) {
+    const to = trace[i];
+    if (NON_INTERRUPTING_MILESTONES.has(to)) {
+      // Valid only after incident severity classification and before CLOSED
+      const seenClassify = trace.slice(0, i).includes('SEVERITY_CLASSIFIED');
+      if (!seenClassify || mainPrev === 'CLOSED') {
+        violations.push(`illegal_transition:${mainPrev}->${to}`);
+      }
+      continue;
     }
+    const allowedNext = graph.transitions.get(mainPrev);
+    if (!allowedNext || !allowedNext.has(to)) {
+      violations.push(`illegal_transition:${mainPrev}->${to}`);
+    }
+    mainPrev = to;
   }
   const last = trace[trace.length - 1];
   if (!graph.endMilestones.has(last)) {
@@ -681,6 +698,8 @@ export function mineEventLog(events, options = {}) {
   let chg01Total = 0;
   let chg01Conformant = 0;
   let chg01FirstPass = 0;
+  const sodAuditViolations = [];
+  let sodAuditChecked = 0;
 
   for (const c of casesMap.values()) {
     c.events.sort((a, b) => a._startMs - b._startMs || a._completeMs - b._completeMs);
@@ -689,18 +708,18 @@ export function mineEventLog(events, options = {}) {
     const variantKey = `${c.process_id}: ${trace.join(' -> ')}`;
     variantCounts.set(variantKey, (variantCounts.get(variantKey) ?? 0) + 1);
 
-    let caseServiceMs = 0;
-    let caseWaitMs = 0;
     let minStartMs = c.events[0]._startMs;
     let maxCompleteMs = c.events[0]._completeMs;
+    let runningMaxCompleteMs = c.events[0]._completeMs;
 
     for (let i = 0; i < c.events.length; i += 1) {
       const ev = c.events[i];
       const serviceMs = ev._completeMs - ev._startMs;
-      const waitMs = i === 0 ? 0 : Math.max(0, ev._startMs - c.events[i - 1]._completeMs);
+      // Measure true idle wait against the running high-water mark so concurrent/overlapping
+      // events never produce phantom wait time.
+      const waitMs = i === 0 ? 0 : Math.max(0, ev._startMs - runningMaxCompleteMs);
+      if (ev._completeMs > runningMaxCompleteMs) runningMaxCompleteMs = ev._completeMs;
 
-      caseServiceMs += serviceMs;
-      caseWaitMs += waitMs;
       if (ev._startMs < minStartMs) minStartMs = ev._startMs;
       if (ev._completeMs > maxCompleteMs) maxCompleteMs = ev._completeMs;
 
@@ -726,10 +745,34 @@ export function mineEventLog(events, options = {}) {
     }
 
     const caseLeadMs = maxCompleteMs - minStartMs;
+    const activeUnionMs = computeActiveUnionDurationMs(c.events);
+    // Use union active time so service_time_ms never exceeds lead_time_ms under concurrency
+    // (for sequential non-overlapping events, activeUnionMs equals the sum of event durations).
+    const caseServiceMs = activeUnionMs;
+    const caseWaitMs = Math.max(0, caseLeadMs - activeUnionMs);
     durationsMin.push(caseLeadMs / 60000);
     overallLeadMs.push(caseLeadMs);
     overallServiceMs.push(caseServiceMs);
     overallWaitMs.push(caseWaitMs);
+
+    // RCM-02 automated Segregation of Duties audit on CHG-01 cases (IPE-01)
+    if (c.process_id === 'CHG-01') {
+      const submitEv = c.events.find((e) => e.activity === 'REQUEST_SUBMITTED');
+      const approveEv = c.events.find((e) => e.activity === 'APPROVAL_GRANTED');
+      if (submitEv && approveEv) {
+        sodAuditChecked += 1;
+        const reqActor = submitEv.requester_id ?? submitEv.resource;
+        const appActor = approveEv.approver_id ?? approveEv.resource;
+        if (reqActor && appActor && reqActor === appActor) {
+          sodAuditViolations.push({
+            case_id: c.case_id,
+            requester_actor: reqActor,
+            approver_actor: appActor,
+            reason: 'requester_equals_approver',
+          });
+        }
+      }
+    }
 
     if (!processTemporalBuckets.has(c.process_id)) {
       processTemporalBuckets.set(c.process_id, { lead: [], service: [], waiting: [] });
@@ -828,7 +871,6 @@ export function mineEventLog(events, options = {}) {
       }
     }
 
-    const activeUnionMs = computeActiveUnionDurationMs(c.events);
     const deployEvent = c.process_id === 'CHG-01' ? c.events.find((e) => e.activity === 'CHANGE_DEPLOYED') : null;
 
     const metricRecord = {
@@ -882,9 +924,9 @@ export function mineEventLog(events, options = {}) {
     });
   }
 
-  // Build temporal decomposition aggregates
+  // Build temporal decomposition aggregates (deterministic ASCII ordering)
   const byProcessTemporal = Object.create(null);
-  for (const [pid, b] of [...processTemporalBuckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [pid, b] of [...processTemporalBuckets.entries()].sort((a, b) => cmpAscii(a[0], b[0]))) {
     byProcessTemporal[pid] = {
       lead_time_ms: computeStats(b.lead),
       service_time_ms: computeStats(b.service),
@@ -893,7 +935,7 @@ export function mineEventLog(events, options = {}) {
   }
 
   const byActivityTemporal = Object.create(null);
-  for (const [act, b] of [...activityBuckets.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [act, b] of [...activityBuckets.entries()].sort((a, b) => cmpAscii(a[0], b[0]))) {
     byActivityTemporal[act] = {
       count: b.service.length,
       service_time_ms: computeStats(b.service),
@@ -901,7 +943,7 @@ export function mineEventLog(events, options = {}) {
     };
   }
 
-  // Build DFG & bottlenecks
+  // Build DFG & bottlenecks (ranked by total accumulated waiting time, then p95, then frequency)
   const dfgEdges = [...dfgBuckets.values()]
     .map((e) => {
       const stats = computeStats(e.waits);
@@ -917,15 +959,15 @@ export function mineEventLog(events, options = {}) {
         total_wait_ms: totalWait,
       };
     })
-    .sort((a, b) => b.frequency - a.frequency || a.process_id.localeCompare(b.process_id) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+    .sort((a, b) => b.frequency - a.frequency || cmpAscii(a.process_id, b.process_id) || cmpAscii(a.from, b.from) || cmpAscii(a.to, b.to));
 
   const topBottlenecks = [...dfgEdges]
-    .sort((a, b) => (b.avg_wait_ms ?? 0) - (a.avg_wait_ms ?? 0) || (b.p95_wait_ms ?? 0) - (a.p95_wait_ms ?? 0) || b.frequency - a.frequency)
+    .sort((a, b) => (b.total_wait_ms ?? 0) - (a.total_wait_ms ?? 0) || (b.p95_wait_ms ?? 0) - (a.p95_wait_ms ?? 0) || b.frequency - a.frequency)
     .slice(0, 5);
 
   // Build SLA summary
   const slaByProcess = Object.create(null);
-  for (const [pid, total] of [...slaProcessTotals.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [pid, total] of [...slaProcessTotals.entries()].sort((a, b) => cmpAscii(a[0], b[0]))) {
     const breached = slaProcessBreaches.get(pid) ?? 0;
     slaByProcess[pid] = {
       threshold_ms: SLA_THRESHOLDS_MS[pid],
@@ -940,7 +982,7 @@ export function mineEventLog(events, options = {}) {
   let overallChecked = 0;
   let overallConformant = 0;
   let overallFitnessSum = 0;
-  for (const [pid, cb] of [...conformanceByProcess.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  for (const [pid, cb] of [...conformanceByProcess.entries()].sort((a, b) => cmpAscii(a[0], b[0]))) {
     overallChecked += cb.total;
     overallConformant += cb.conformant;
     overallFitnessSum += cb.fitnessSum;
@@ -954,7 +996,7 @@ export function mineEventLog(events, options = {}) {
 
   durationsMin.sort((a, b) => a - b);
   const topVariants = [...variantCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => b[1] - a[1] || cmpAscii(a[0], b[0]))
     .map(([variant, count]) => ({ variant, count }));
 
   const publicCaseMetrics = caseMetrics.map(({ _startMs, _completeMs, _deployCompleteMs, _hadRollback, ...rest }) => rest);
@@ -1018,6 +1060,11 @@ export function mineEventLog(events, options = {}) {
     chg01_conformance_pct: chg01Total > 0 ? round2((chg01Conformant / chg01Total) * 100) : null,
     chg01_first_pass_pct: chg01Total > 0 ? round2((chg01FirstPass / chg01Total) * 100) : null,
     chg01_non_conformant_cases: chg01NonConformantCases,
+    sod_audit: {
+      checked_cases: sodAuditChecked,
+      violations_count: sodAuditViolations.length,
+      violations: sodAuditViolations,
+    },
     dmn_rule_distribution: dmnCounts,
   };
 }
@@ -1075,37 +1122,55 @@ if (isMain) {
       );
       process.exit(0);
     }
+    const MAX_LOG_BYTES = 16 * 1024 * 1024;
     const defaultInput = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'sample-event-log.json');
     const targetPath = path.resolve(cli.inFile ?? defaultInput);
     const stat = fs.lstatSync(targetPath);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`Symlink rejected for event log: ${targetPath}`);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`Unsafe or symlinked path rejected for event log: ${targetPath}`);
+    }
+    if (fs.realpathSync(targetPath) !== targetPath) {
+      throw new Error(`Symlinked ancestor directory rejected for event log: ${targetPath}`);
+    }
+    if (stat.size > MAX_LOG_BYTES) {
+      throw new Error(`Event log exceeds ${MAX_LOG_BYTES} byte cap: ${targetPath}`);
     }
     const raw = fs.readFileSync(targetPath, 'utf8');
     let expectedSha = cli.expectedSha256;
     if (cli.manifestFile) {
       const mPath = path.resolve(cli.manifestFile);
       const mStat = fs.lstatSync(mPath);
-      if (mStat.isSymbolicLink()) {
-        throw new Error(`Symlink rejected for manifest: ${mPath}`);
+      if (mStat.isSymbolicLink() || !mStat.isFile()) {
+        throw new Error(`Unsafe or symlinked path rejected for manifest: ${mPath}`);
+      }
+      if (fs.realpathSync(mPath) !== mPath) {
+        throw new Error(`Symlinked ancestor directory rejected for manifest: ${mPath}`);
+      }
+      if (mStat.size > MAX_LOG_BYTES) {
+        throw new Error(`Manifest exceeds ${MAX_LOG_BYTES} byte cap: ${mPath}`);
       }
       const manifest = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+      // Fail-closed: if --manifest is supplied, sha256 MUST be a valid 64-hex string
+      if (!manifest || typeof manifest.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(manifest.sha256)) {
+        throw new Error('IPE-01 manifest fail-closed: missing or invalid sha256 field');
+      }
       expectedSha = manifest.sha256;
     }
-    if (expectedSha) {
+    if (expectedSha !== null && expectedSha !== undefined) {
       const check = verifyEventLogIntegrity(raw, expectedSha);
       if (!check.valid) {
         throw new Error(`Event log SHA-256 verification failed (${check.reason})`);
       }
     }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      const schemaCheck = validateEventLogDataset(parsed);
-      if (!schemaCheck.valid) {
-        throw new Error(`IPE-01 event log schema validation failed: ${schemaCheck.errors.slice(0, 3).join('; ')}`);
-      }
+    if (Array.isArray(parsed)) {
+      throw new Error('IPE-01 event log schema validation failed: raw JSON array rejected (expected canonical dataset object)');
     }
-    const events = Array.isArray(parsed) ? parsed : parsed.events;
+    const schemaCheck = validateEventLogDataset(parsed);
+    if (!schemaCheck.valid) {
+      throw new Error(`IPE-01 event log schema validation failed: ${schemaCheck.errors.slice(0, 3).join('; ')}`);
+    }
+    const events = parsed.events;
     const report = mineEventLog(events, {
       processId: cli.processId,
       minCases: cli.minCases,

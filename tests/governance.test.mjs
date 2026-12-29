@@ -212,7 +212,7 @@ test('RCM-05: BPMN boundary rules, CHG-01 -> INC-01 CallActivity contract, and s
   assert.match(chgXml, /id="Task_VerifyReleaseHealth_01"/);
   assert.match(chgXml, /id="Throw_CompRollback_01"/);
 
-  // Sanitized D7 n8n JSON blueprint guarantees (active=false, outbound disabled=true, error_router_required=true, zero REPLACE_ME, no expression in settings.errorWorkflow, explicit 401/403/400 Respond to Webhook nodes)
+  // Sanitized inactive n8n JSON blueprint guarantees (active=false, outbound disabled=true, error_router_required=true, zero REPLACE_ME, no expression in settings.errorWorkflow, explicit 401/403/400/500 Respond to Webhook nodes)
   const n8nRaw = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8');
   const n8nJson = JSON.parse(n8nRaw);
   assert.equal(n8nJson.active, false);
@@ -601,7 +601,7 @@ test('RCM-03: S-FEEL 1.5 trivalent logic, ISO-31-11 intervals, and all 7 DMN 1.5
   assert.deepEqual(evaluateDmnTable(outputOrder, { x: -1 }).output, []);
 });
 
-test('Ola 2a DMN 1.5 engine hardening: stack XML parser, DRD requiredDecision, single-output scalar, boolean ordering, no !=, and strict FEEL errors', () => {
+test('DMN 1.5 engine hardening: stack XML parser, DRD requiredDecision, single-output scalar, boolean ordering, no !=, and strict FEEL errors', () => {
   // 1. Stack-based XML parser rejects mismatched/unclosed tags and XXE
   assert.throws(() => parseXmlStrict('<definitions><decision></definitions>'), /Mismatched closing tag/i);
   assert.throws(() => parseXmlStrict('<definitions><decision>'), /Unclosed XML tag/i);
@@ -639,9 +639,9 @@ test('Ola 2a DMN 1.5 engine hardening: stack XML parser, DRD requiredDecision, s
       <informationRequirement id="IR_Cost"><requiredDecision href="#Dec_CostGate"/></informationRequirement>
       <decisionTable id="DT_Final" hitPolicy="UNIQUE">
         <input id="IF1"><inputExpression typeRef="string"><text>cost_status</text></inputExpression></input>
-        <output id="OF1" name="gate" typeRef="string"><defaultOutputEntry><text>"H3"</text></defaultOutputEntry></output>
-        <rule id="RF1"><inputEntry><text>"ZERO_COST"</text></inputEntry><outputEntry><text>"H1"</text></outputEntry></rule>
-        <rule id="RF2"><inputEntry><text>"OVER_BUDGET"</text></inputEntry><outputEntry><text>"H3"</text></outputEntry></rule>
+        <output id="OF1" name="gate" typeRef="string"><defaultOutputEntry><text>"MANUAL_APPROVAL"</text></defaultOutputEntry></output>
+        <rule id="RF1"><inputEntry><text>"ZERO_COST"</text></inputEntry><outputEntry><text>"AUTO"</text></outputEntry></rule>
+        <rule id="RF2"><inputEntry><text>"OVER_BUDGET"</text></inputEntry><outputEntry><text>"MANUAL_APPROVAL"</text></outputEntry></rule>
       </decisionTable>
     </decision>
     <decision id="Dec_CycleA" name="CycleA">
@@ -665,8 +665,8 @@ test('Ola 2a DMN 1.5 engine hardening: stack XML parser, DRD requiredDecision, s
   const drdModel = parseDmnModel(drdXml);
   assert.equal(evaluateDmnDecision(drdModel, 'Dec_CostGate', { monthly_eur: 0 }).output, 'ZERO_COST');
   assert.equal(evaluateDmnDecision(drdModel, 'Dec_CostGate', { monthly_eur: null }).output, 'OVER_BUDGET');
-  assert.equal(evaluateDmnDecision(drdModel, 'Dec_FinalGate', { monthly_eur: 0 }).output, 'H1');
-  assert.equal(evaluateDmnDecision(drdModel, 'Dec_FinalGate', { monthly_eur: 25 }).output, 'H3');
+  assert.equal(evaluateDmnDecision(drdModel, 'Dec_FinalGate', { monthly_eur: 0 }).output, 'AUTO');
+  assert.equal(evaluateDmnDecision(drdModel, 'Dec_FinalGate', { monthly_eur: 25 }).output, 'MANUAL_APPROVAL');
   assert.throws(() => evaluateDmnDecision(drdModel, 'Dec_CycleA', {}), /DMN_DRD_CYCLE/);
 
   // 5. Multi-output COLLECT aggregation, PRIORITY without outputValues, and unsupported inputExpression all fail closed
@@ -813,7 +813,7 @@ test('RCM-06: event-log-miner derives CHG-01 transitions from BPMN XML graph and
   assert.equal(incPass.conformance.by_process['INC-01'].total_cases, 100);
 });
 
-test('Ola 3a: deterministic synthetic generator reproduces 320 cases bit-for-bit without Math.random()', () => {
+test('Process Mining generator: deterministic synthetic log reproduces 320 cases bit-for-bit without Math.random()', () => {
   const genSrc = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'generate-synthetic-log.mjs'), 'utf8');
   assert.doesNotMatch(genSrc, /Math\.random\s*\(/, 'Generator must not use Math.random()');
 
@@ -830,7 +830,7 @@ test('Ola 3a: deterministic synthetic generator reproduces 320 cases bit-for-bit
   assert.equal(incCases.size, 100);
 });
 
-test('Ola 3a: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresholds (24h/30m), INC-01 conformance, and CHG<->INC correlation', () => {
+test('Process Mining metrics: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresholds (24h; 15m/2h/1BD), INC-01 conformance, and CHG<->INC correlation', () => {
   // Hand-crafted fixture with exact known millisecond timings:
   // Case 1 (CHG-01): conformant, exact 24h lead time (NOT breached)
   //   REQUEST_SUBMITTED: 00:00 -> 00:10 (service=10m, wait=0)
@@ -948,7 +948,7 @@ test('Ola 3a: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresh
   );
 });
 
-test('Ola 3a: INC-01 BPMN transition graph derived directly from XML allows valid paths and blocks bypasses', () => {
+test('Process Mining INC-01: BPMN transition graph derived directly from XML allows valid paths and blocks bypasses', () => {
   const incGraph = loadBpmnTransitionGraph(
     path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'),
     INC01_MILESTONE_NODE_MAP,
@@ -963,7 +963,7 @@ test('Ola 3a: INC-01 BPMN transition graph derived directly from XML allows vali
   assert.equal(checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'CONTAINED', 'CLOSED'], incGraph).conformant, false);
 });
 
-test('Ola 3a: deterministic 0-deps SVG renderer matches committed docs/diagrams/*.svg with Okabe-Ito palette and anti-XXE guard', () => {
+test('SVG renderer: deterministic 0-deps output matches committed docs/diagrams/*.svg with Okabe-Ito palette and anti-XXE guard', () => {
   const models = [
     { src: path.join(BPMN_DIR, 'CHG-01-change-approval-collaboration.bpmn'), svg: 'CHG-01-change-approval-collaboration.svg' },
     { src: path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'), svg: 'INC-01-incident-triage-escalation.svg' },
@@ -998,7 +998,7 @@ test('Ola 3a: deterministic 0-deps SVG renderer matches committed docs/diagrams/
   }
 });
 
-test('Ola 4a: IPE-01 event-log.schema.json, SHA-256 manifest verification, and RCM-02 mandatory approver_id', () => {
+test('IPE-01 & RCM-02: event-log.schema.json, SHA-256 manifest verification, and mandatory approver_id', () => {
   // 1. event-log.schema.json exists, is valid Draft 2020-12 JSON Schema, and matches sample-event-log.json
   const schemaPath = path.join(REPO_ROOT, 'automation', 'schemas', 'event-log.schema.json');
   const eventLogSchema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
@@ -1051,7 +1051,7 @@ test('Ola 4a: IPE-01 event-log.schema.json, SHA-256 manifest verification, and R
   assert.equal(whMissing.code, 'SCHEMA_VALIDATION_FAILED');
 });
 
-test('Ola 4a: Process Mining severity-based INC-01 SLA, concurrent flow_efficiency <= 100%, and RCM-05 PIR conformance', () => {
+test('Process Mining severity-based INC-01 SLA, concurrent flow_efficiency <= 100%, and RCM-05 PIR conformance', () => {
   const t0 = Date.parse('2026-12-01T00:00:00.000Z');
   const min = (m) => new Date(t0 + m * 60_000).toISOString();
 
@@ -1110,10 +1110,18 @@ test('Ola 4a: Process Mining severity-based INC-01 SLA, concurrent flow_efficien
   );
   assert.equal(pirBypassViaSla.conformant, false);
   assert.ok(pirBypassViaSla.violations.includes('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED'));
-  assert.ok(pirBypassViaSla.violations.includes('illegal_transition:SLA_UPDATE_SENT->CLOSED'));
+  assert.ok(pirBypassViaSla.violations.includes('illegal_transition:REMEDIATED->CLOSED'));
+
+  // Valid non-interrupting SLA_UPDATE_SENT followed by PIR_PUBLISHED -> CLOSED MUST pass conformance
+  const validSlaTrace = checkTraceConformanceAgainstBpmn(
+    ['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'REMEDIATED', 'SLA_UPDATE_SENT', 'PIR_PUBLISHED', 'CLOSED'],
+    incGraph,
+  );
+  assert.equal(validSlaTrace.conformant, true);
+  assert.equal(validSlaTrace.violations.length, 0);
 });
 
-test('Ola 4a: DMN 1.5 engine XML hardening, DRD sibling isolation, PRIORITY intervals, defaultOutputEntry, and non-greedy not()', () => {
+test('DMN 1.5 engine XML hardening, DRD sibling isolation, PRIORITY intervals, defaultOutputEntry, and non-greedy not()', () => {
   // 1. Single-pass entity decoding (no double-unescaping &#x26;lt; -> <)
   const entRoot = parseXmlStrict('<root><text>&#x26;lt;</text></root>');
   assert.equal(entRoot.children[0].text, '&lt;');
@@ -1209,7 +1217,7 @@ test('Ola 4a: DMN 1.5 engine XML hardening, DRD sibling isolation, PRIORITY inte
   assert.equal(evalFeelUnaryTest('not((1..5])', 5), false);
 });
 
-test('Ola 4a: SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBounds.width wrapping, and n8n D7 DMN-01 R1..R8 parity', () => {
+test('SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBounds.width wrapping, and n8n DMN-01 R1..R8 parity', () => {
   // 1. Regular subProcess has solid border; event subProcess has dashed border; icons & default slash rendered
   const sampleBpmn = `<?xml version="1.0" encoding="UTF-8"?>
   <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI">
@@ -1255,7 +1263,7 @@ test('Ola 4a: SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, 
   const tspanCount = (edgeBlock.match(/<tspan\b/g) ?? []).length;
   assert.ok(tspanCount >= 2, 'Narrow labelBounds.width must wrap edge label into multiple <tspan> lines');
 
-  // 2. Execute n8n D7 Code node directly to verify Buffer/string rawBody, 401/403/400 status (no throws), and full DMN-01 R1..R8 parity
+  // 2. Execute n8n inactive draft Code node directly to verify Buffer/string rawBody, 401/403/400 status (no throws), and full DMN-01 R1..R8 parity
   const n8nJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8'));
   const codeNode = n8nJson.nodes.find((n) => n.id === 'node-hmac-sod-dmn');
   const runCodeNode = (inputJson) => {
@@ -1309,7 +1317,7 @@ test('Ola 4a: SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, 
   }
 });
 
-test('Ola 5 micro-surgical polish: DMN arity/§8.3.2/not(), validator != & DI overlap, SVG msg-start/unescape, and IPE-01 manifest', () => {
+test('DMN arity/§8.3.2/not(), validator != & DI overlap, SVG msg-start/unescape, and IPE-01 manifest', () => {
   // 1. DMN evaluator: reject empty not() / not(-)
   assert.throws(() => evalFeelUnaryTest('not()', 1), /Invalid FEEL not\(\)/i);
   assert.throws(() => evalFeelUnaryTest('not(-)', 1), /Invalid FEEL not\(\)/i);
@@ -1363,4 +1371,144 @@ test('Ola 5 micro-surgical polish: DMN arity/§8.3.2/not(), validator != & DI ov
   const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), 'utf8'));
   const rawLog = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.json'), 'utf8');
   assert.equal(verifyEventLogIntegrity(rawLog, manifest.sha256).valid, true);
+});
+
+test('Red-Team P0/P1 regressions: DMN C# distinct, validator XOR->AND & not() overlap, n8n _httpStatus hijack, webhook 409/anti-replay, IPE-01 fail-closed & SoD audit', () => {
+  // 1. DMN 1.5 §8.2.11 COLLECT COUNT (C#) counts distinct output values, not matched rule count
+  const cCountTbl = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="D_CC" name="CC" namespace="urn:test">
+      <decision id="Dec_CC" name="CC"><decisionTable id="DT_CC" hitPolicy="COLLECT" aggregation="COUNT">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="tag" typeRef="string"/>
+        <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry></rule>
+        <rule id="R2"><inputEntry><text>&gt; 1</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry></rule>
+        <rule id="R3"><inputEntry><text>&gt; 2</text></inputEntry><outputEntry><text>"MED"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.equal(evaluateDmnTable(cCountTbl, { x: 5 }).output, 2);
+
+  // 2. DMN rejects forbidden prototype-polluting output column names (__proto__, constructor, prototype)
+  assert.throws(() => parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="D_P" name="P" namespace="urn:test">
+      <decision id="Dec_P" name="P"><decisionTable id="DT_P" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="__proto__" typeRef="string"/>
+        <output id="O2" name="ok" typeRef="string"/>
+        <rule id="R1"><inputEntry><text>1</text></inputEntry><outputEntry><text>"safe"</text></outputEntry><outputEntry><text>"yes"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`), /DMN_FORBIDDEN_OUTPUT_NAME/);
+
+  // 3. Validator catches XOR-split -> AND-join deadlock, default with conditionExpression, and UNIQUE not() overlap
+  const deadlockBpmn = `
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+      xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+      xmlns:di="http://www.omg.org/spec/DD/20100524/DI">
+      <bpmn:process id="P1" isExecutable="false">
+        <bpmn:startEvent id="S1"/>
+        <bpmn:exclusiveGateway id="GX" default="SF2"/>
+        <bpmn:serviceTask id="T1"/><bpmn:serviceTask id="T2"/>
+        <bpmn:parallelGateway id="GA"/>
+        <bpmn:endEvent id="E1"/>
+        <bpmn:sequenceFlow id="SF0" sourceRef="S1" targetRef="GX"/>
+        <bpmn:sequenceFlow id="SF1" sourceRef="GX" targetRef="T1"><bpmn:conditionExpression>x = 1</bpmn:conditionExpression></bpmn:sequenceFlow>
+        <bpmn:sequenceFlow id="SF2" sourceRef="GX" targetRef="T2"><bpmn:conditionExpression>x = 2</bpmn:conditionExpression></bpmn:sequenceFlow>
+        <bpmn:sequenceFlow id="SF3" sourceRef="T1" targetRef="GA"/>
+        <bpmn:sequenceFlow id="SF4" sourceRef="T2" targetRef="GA"/>
+        <bpmn:sequenceFlow id="SF5" sourceRef="GA" targetRef="E1"/>
+      </bpmn:process>
+    </bpmn:definitions>`;
+  const dlErrs = validateBpmnXml(deadlockBpmn, 'deadlock.bpmn').map((e) => e.code);
+  assert.ok(dlErrs.includes('BPMN_GATEWAY_DEADLOCK_XOR_TO_AND'));
+  assert.ok(dlErrs.includes('BPMN_DEFAULT_HAS_CONDITION'));
+
+  const notOverlapDmn = `
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/" id="D_NO" name="NO" namespace="urn:test">
+      <decision id="Dec_NO" name="NO"><decisionTable id="DT_NO" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="string"><text>tier</text></inputExpression></input>
+        <output id="O1" name="out" typeRef="string"><defaultOutputEntry><text>"X"</text></defaultOutputEntry></output>
+        <rule id="R1"><inputEntry><text>not("tier-1")</text></inputEntry><outputEntry><text>"A"</text></outputEntry></rule>
+        <rule id="R2"><inputEntry><text>"tier-2"</text></inputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`;
+  assert.ok(validateDmnXml(notOverlapDmn, 'overlap.dmn').some((e) => e.code === 'DMN_UNIQUE_RULE_OVERLAP'));
+  assert.equal(isValidFeelUnaryTest('not(-)'), false);
+
+  // 4. n8n blueprint blocks _httpStatus hijack via signed payload and preserves $json via node reference
+  const bp = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8'));
+  const codeNode = bp.nodes.find((n) => n.id === 'node-hmac-sod-dmn');
+  const runCodeNode = (inputJson) => {
+    const fn = new Function('require', '$env', '$input', codeNode.parameters.jsCode);
+    return fn(
+      (mod) => { if (mod === 'node:crypto') return crypto; throw new Error(`unexpected ${mod}`); },
+      { JIRA_WEBHOOK_SECRET: TEST_SECRET },
+      { first: () => ({ json: inputJson }) },
+    )[0].json;
+  };
+  const hijackBody = JSON.stringify({
+    change_id: 'CHG-2026-9001',
+    requester_id: 'alice.eng',
+    approver_id: 'bob.cab',
+    change_scope: 'documentation',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-3',
+    summary: 'Attempting status override',
+    _httpStatus: 999,
+  });
+  const hijackOut = runCodeNode({ rawBody: hijackBody, headers: { 'x-signature-256': computeHmacSignature(hijackBody, TEST_SECRET) } });
+  assert.equal(hijackOut._httpStatus, 400);
+  assert.equal(hijackOut.code, 'SCHEMA_VALIDATION_FAILED');
+  assert.ok(bp.nodes.some((n) => n.id === 'node-respond-500'));
+  const respondNode = bp.nodes.find((n) => n.id === 'node-respond');
+  assert.match(respondNode.parameters.responseBody, /\$\('Verify HMAC, Schema, SoD and DMN-01 Risk \(R1\.\.R8\)'\)\.first\(\)\.json/);
+
+  // 5. Webhook 409 IDEMPOTENCY_CONFLICT + anti-replay timestamp binding + secret length >= 16
+  assert.equal(verifyHmacSignature('{}', 'sha256=' + '0'.repeat(64), 'short'), false);
+  const store = createMockTicketStore();
+  const bodyA = JSON.stringify({
+    change_id: 'CHG-2026-9002', requester_id: 'alice.eng', approver_id: 'bob.cab',
+    change_scope: 'documentation', touches_regulated_data: false, has_automated_rollback: true,
+    service_tier: 'tier-3', summary: 'Original summary text',
+  });
+  const bodyB = JSON.stringify({
+    change_id: 'CHG-2026-9002', requester_id: 'alice.eng', approver_id: 'bob.cab',
+    change_scope: 'iam_security_policy', touches_regulated_data: true, has_automated_rollback: false,
+    service_tier: 'tier-1', summary: 'Mutated payload same ID',
+  });
+  const nowMs = 1_770_000_000_000;
+  const tsSec = Math.floor(nowMs / 1000);
+  const sigA = computeHmacSignature(bodyA, TEST_SECRET, tsSec);
+  assert.equal(processJiraWebhook({ rawBody: bodyA, signatureHeader: sigA, secret: TEST_SECRET, ticketStore: store, timestampHeader: String(tsSec), nowMs, requireTimestamp: true }).status, 201);
+  // Stale timestamp (> 300s) rejected fail-closed
+  assert.equal(processJiraWebhook({ rawBody: bodyA, signatureHeader: sigA, secret: TEST_SECRET, ticketStore: store, timestampHeader: String(tsSec), nowMs: nowMs + 400_000, requireTimestamp: true }).status, 401);
+  // Mutated payload with same change_id -> 409 IDEMPOTENCY_CONFLICT
+  const sigB = computeHmacSignature(bodyB, TEST_SECRET, tsSec);
+  const conflict = processJiraWebhook({ rawBody: bodyB, signatureHeader: sigB, secret: TEST_SECRET, ticketStore: store, timestampHeader: String(tsSec), nowMs, requireTimestamp: true });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.code, 'IDEMPOTENCY_CONFLICT');
+
+  // 6. event-log-miner sod_audit catches self-approval in IPE-01 and CLI fails closed on manifest without sha256
+  const sodEvents = [
+    { case_id: 'CHG-SOD-1', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-03-01T10:00:00Z', complete_ts: '2026-03-01T10:01:00Z', resource: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-SOD-1', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-03-01T10:01:00Z', complete_ts: '2026-03-01T10:02:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R5', outcome: 'ok' },
+    { case_id: 'CHG-SOD-1', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-03-01T10:02:00Z', complete_ts: '2026-03-01T10:05:00Z', resource: 'alice.eng', dmn_rule: null, outcome: 'approved' },
+    { case_id: 'CHG-SOD-1', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-03-01T10:05:00Z', complete_ts: '2026-03-01T10:15:00Z', resource: 'ci-runner', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-SOD-1', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-03-01T10:15:00Z', complete_ts: '2026-03-01T10:16:00Z', resource: 'audit-bot', dmn_rule: null, outcome: 'success' },
+  ];
+  const sodReport = mineEventLog(sodEvents, { minCases: 1 });
+  assert.equal(sodReport.sod_audit.checked_cases, 1);
+  assert.equal(sodReport.sod_audit.violations_count, 1);
+  assert.equal(sodReport.sod_audit.violations[0].case_id, 'CHG-SOD-1');
+
+  // 7. SVG renderer rejects non-finite coordinates
+  assert.throws(() => renderBpmnToSvg(`
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+      xmlns:dc="http://www.omg.org/spec/DD/20100524/DC">
+      <bpmn:process id="P1"><bpmn:serviceTask id="T1" name="Bad"/></bpmn:process>
+      <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="PL1" bpmnElement="P1">
+        <bpmndi:BPMNShape id="S1" bpmnElement="T1"><dc:Bounds x="NaN" y="10" width="120" height="60"/></bpmndi:BPMNShape>
+      </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+    </bpmn:definitions>`), /non-finite/i);
 });
