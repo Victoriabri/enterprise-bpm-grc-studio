@@ -54,6 +54,7 @@
   <knowledgeSource id="KS_IncidentPolicy" name="Enterprise ITSM Incident &amp; SLA Policy"/>
 
   <decision id="Decision_IncidentSeverity" name="Incident Severity and SLA Routing">
+    <description>Classifies incident severity, response SLA, and mandatory PIR obligation fail-closed via OMG DMN 1.5 UNIQUE hit policy (RCM-03).</description>
     <variable id="Var_IncidentSeverity" name="Incident Severity and SLA Routing" typeRef="tIncidentSeverityResult"/>
     <informationRequirement id="IR_IS_1"><requiredInput href="#Input_SecExposure"/></informationRequirement>
     <informationRequirement id="IR_IS_2"><requiredInput href="#Input_Tier1Outage"/></informationRequirement>

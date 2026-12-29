@@ -39,13 +39,16 @@ import {
   INC01_MILESTONE_NODE_MAP,
   INC01_SLA_BY_SEVERITY_MS,
   SLA_THRESHOLDS_MS,
+  canonicalizeManifestPayload,
   checkTraceConformanceAgainstBpmn,
   computeEventLogSha256,
   extractBpmnTransitionGraph,
   loadBpmnTransitionGraph,
   mineEventLog,
+  reconcileEventLogCaseIds,
   validateEventLogDataset,
   verifyEventLogIntegrity,
+  verifyManifestSignature,
 } from '../automation/event-log-miner.mjs';
 import {
   DEFAULT_CHG_COUNT,
@@ -1215,10 +1218,9 @@ test('DMN 1.5 engine XML hardening, DRD sibling isolation, PRIORITY intervals, d
   assert.equal(invalidRes.ruleId, null);
   assert.equal(invalidRes.output, 'FAIL_CLOSED');
 
-  // 9. Non-greedy not(1), not(2) and ISO-31-11 half-open intervals inside not(...)
-  assert.equal(evalFeelUnaryTest('not(1), not(2)', 1), true);
-  assert.equal(evalFeelUnaryTest('not(1), not(2)', 2), true);
-  assert.equal(evalFeelUnaryTest('not(1), not(2)', 3), true);
+  // 9. OMG DMN 1.5 §10.3.1.2 rule 15: top-level not(...) only (nested/list not() rejected); ISO-31-11 intervals inside not(...)
+  assert.throws(() => evalFeelUnaryTest('not(1), not(2)', 1), /not\(\.\.\.\) is forbidden/i);
+  assert.throws(() => evalFeelUnaryTest('not(not(1))', 1), /not\(\.\.\.\) is forbidden/i);
   assert.equal(evalFeelUnaryTest('not(1, 2)', 1), false);
   assert.equal(evalFeelUnaryTest('not(1, 2)', 3), true);
   assert.equal(evalFeelUnaryTest('not([1..5))', 3), false);
@@ -1311,11 +1313,19 @@ test('SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBou
   assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': validSig } })._httpStatus, 200);
   assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': validSig } }).decision.dmn_rule, 'DMN-01 R6');
 
-  // Oversized body (> 65536 bytes) -> 400 PAYLOAD_TOO_LARGE without throwing
+  // Oversized body (> 65536 bytes) -> 413 PAYLOAD_TOO_LARGE without throwing (parity with webhook-handler.mjs)
   const hugeRaw = 'x'.repeat(65537);
   const hugeOut = runCodeNode({ rawBody: hugeRaw, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(hugeRaw, TEST_SECRET, tsSec) } });
-  assert.equal(hugeOut._httpStatus, 400);
+  assert.equal(hugeOut._httpStatus, 413);
   assert.equal(hugeOut.code, 'PAYLOAD_TOO_LARGE');
+
+  // CAB_DUAL_APPROVAL without secondary_approver_id -> status: PENDING_DUAL_APPROVAL (parity with webhook-handler.mjs)
+  const pendingDualRaw = JSON.stringify({ ...basePayload, change_scope: 'iam_security_policy', touches_regulated_data: true, service_tier: 'tier-1' });
+  const pendingDualOut = runCodeNode({ rawBody: pendingDualRaw, headers: { 'x-timestamp': String(tsSec), 'x-signature-256': computeHmacSignature(pendingDualRaw, TEST_SECRET, tsSec) } });
+  assert.equal(pendingDualOut._httpStatus, 200);
+  assert.equal(pendingDualOut.status, 'PENDING_DUAL_APPROVAL');
+  assert.equal(pendingDualOut.decision.approval_gate, 'CAB_DUAL_APPROVAL');
+  assert.ok(n8nJson.nodes.some((n) => n.id === 'node-respond-413' && n.parameters?.options?.responseCode === 413));
 
   // Self-approval -> 403 without throwing
   const sodRaw = JSON.stringify({ ...basePayload, approver_id: basePayload.requester_id });
@@ -1667,9 +1677,10 @@ test('Audit Remediation Regressions: CE-1..CE-9, Dual Approval SoD, RCM anchors,
   assert.ok(ce6Issues.some((e) => e.code === 'BPMN_ERROR_BOUNDARY_NON_INTERRUPTING'));
   assert.ok(ce6Issues.some((e) => e.code === 'BPMN_CONDITION_SYNTAX_NON_FEEL'));
 
-  // CE-7: FEEL recursion depth cap prevents stack overflow DoS
+  // CE-7: FEEL recursion depth cap prevents stack overflow DoS & nested not() rejected immediately
   assert.throws(() => parseFeelLiteral('['.repeat(60) + ']'.repeat(60)), /FEEL_MAX_DEPTH_EXCEEDED/);
-  assert.throws(() => evalFeelUnaryTest('not('.repeat(60) + '1' + ')'.repeat(60), 1), /FEEL_MAX_DEPTH_EXCEEDED/);
+  assert.throws(() => evalFeelUnaryTest('['.repeat(60) + ']'.repeat(60), []), /FEEL_MAX_DEPTH_EXCEEDED/);
+  assert.throws(() => evalFeelUnaryTest('not(not(1))', 1), /not\(\.\.\.\) is forbidden/i);
 
   // CE-8: Parity between validator and evaluator on not([1..5))
   assert.equal(isValidFeelUnaryTest('not([1..5))'), true);
@@ -1955,4 +1966,288 @@ test('Formal OMG, AppSec, and Process Mining adversarial hardening regressions',
   const res413 = processJiraWebhook({ rawBody: oversized, signatureHeader: 'sha256=' + 'a'.repeat(64), secret: TEST_SECRET });
   assert.equal(res413.status, 413);
   assert.equal(res413.code, 'PAYLOAD_TOO_LARGE');
+});
+
+test('Round 4 Audit Remediation Regressions (AUD-01..AUD-11 / CE-1..CE-6): XML CWE-436, BPMN soundness, S-FEEL parity, Process Mining SoD/tie-breaking, IPE-01 Ed25519 & reconciliation, AST SVG', () => {
+  // CE-1 (AUD-01): CDATA-Comment differential cannot hide illegal DMN rule from validator
+  const ce1Dmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+    xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
+    xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
+    <decision id="D1" name="Gate">
+      <decisionTable id="T1" hitPolicy="FIRST">
+        <input id="I1"><inputExpression typeRef="string"><text>scope</text></inputExpression></input>
+        <output id="O1" name="gate" typeRef="string">
+          <outputValues><text>"CAB_DUAL_APPROVAL","CAB_REVIEW"</text></outputValues>
+          <defaultOutputEntry><text>"CAB_DUAL_APPROVAL"</text></defaultOutputEntry>
+        </output>
+        <description><![CDATA[<!--]]></description>
+        <rule id="R_HIDDEN">
+          <inputEntry><text>"iam_security_policy"</text></inputEntry>
+          <outputEntry><text>"AUTO_STANDARD"</text></outputEntry>
+        </rule>
+        <description><![CDATA[-->]]></description>
+        <rule id="R1">
+          <inputEntry><text>"iam_security_policy"</text></inputEntry>
+          <outputEntry><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
+        </rule>
+      </decisionTable>
+    </decision>
+    <dmndi:DMNDI><dmndi:DMNDiagram id="Diag1"><dmndi:DMNShape id="S1" dmnElementRef="D1"><dc:Bounds x="0" y="0" width="120" height="60"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+  </definitions>`;
+  assert.ok(validateDmnXml(ce1Dmn, 'ce1.dmn').some((e) => e.code === 'DMN_OUTPUT_VALUE_NOT_ALLOWED'));
+
+  // CE-2 (AUD-01): CDATA-Comment differential cannot hide illegal generic task / boundary in BPMN or SVG
+  const ce2Bpmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+    id="D_CE2" targetNamespace="https://example.org/ce2">
+    <bpmn:process id="P1">
+      <bpmn:documentation><![CDATA[<!--]]></bpmn:documentation>
+      <bpmn:task id="T_HiddenGeneric" name="Illegal Generic Task"/>
+      <bpmn:boundaryEvent id="BE_Bad" attachedToRef="T_HiddenGeneric" cancelActivity="false"><bpmn:errorEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:documentation><![CDATA[-->]]></bpmn:documentation>
+      <bpmn:startEvent id="S1"/>
+      <bpmn:serviceTask id="T1" name="Visible Task"/>
+      <bpmn:endEvent id="E1"/>
+      <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="T1"/>
+      <bpmn:sequenceFlow id="SF2" sourceRef="T1" targetRef="E1"/>
+    </bpmn:process>
+    <bpmndi:BPMNDiagram id="Diag1"><bpmndi:BPMNPlane id="Pl1" bpmnElement="P1">
+      <bpmndi:BPMNShape id="Sh_S1" bpmnElement="S1"><dc:Bounds x="50" y="50" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_T1" bpmnElement="T1"><dc:Bounds x="150" y="30" width="100" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_E1" bpmnElement="E1"><dc:Bounds x="320" y="50" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Ed_SF1" bpmnElement="SF1"><di:waypoint x="86" y="68"/><di:waypoint x="150" y="68"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Ed_SF2" bpmnElement="SF2"><di:waypoint x="250" y="68"/><di:waypoint x="320" y="68"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+  </bpmn:definitions>`;
+  const ce2Codes = new Set(validateBpmnXml(ce2Bpmn, 'ce2.bpmn').map((e) => e.code));
+  assert.ok(ce2Codes.has('BPMN_GENERIC_TASK_ANALYTIC'));
+  assert.ok(ce2Codes.has('BPMN_ERROR_BOUNDARY_NON_INTERRUPTING'));
+
+  // Commented <!DOCTYPE benign> must NOT trigger false-positive XXE in validator or SVG renderer
+  const benignCommentBpmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <!-- <!DOCTYPE benign> -->
+  <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+    id="D_Benign" targetNamespace="https://example.org/benign">
+    <bpmn:process id="P_B"><bpmn:startEvent id="S1"/><bpmn:endEvent id="E1"/><bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="E1"/></bpmn:process>
+    <bpmndi:BPMNDiagram id="Dg_B"><bpmndi:BPMNPlane id="Pl_B" bpmnElement="P_B">
+      <bpmndi:BPMNShape id="Sh_S1" bpmnElement="S1"><dc:Bounds x="20" y="20" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_E1" bpmnElement="E1"><dc:Bounds x="120" y="20" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Ed_SF1" bpmnElement="SF1"><di:waypoint x="56" y="38"/><di:waypoint x="120" y="38"/></bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+  </bpmn:definitions>`;
+  assert.deepEqual(validateBpmnXml(benignCommentBpmn, 'benign.bpmn'), []);
+  assert.match(renderBpmnToSvg(benignCommentBpmn), /<svg /);
+
+  // CE-3 (AUD-03): AND->XOR->3-input AND deadlock, orphan DI shape, Start in>0, End out>0, mixed gateway, lack-of-sync on activity
+  const ce3Bpmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+    xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    id="Defs_DL" targetNamespace="https://example.org/dl">
+    <bpmn:process id="Proc_DL" isExecutable="false">
+      <bpmn:startEvent id="S1"/>
+      <bpmn:parallelGateway id="GW_AND_Split"/>
+      <bpmn:serviceTask id="TaskA"/>
+      <bpmn:exclusiveGateway id="GW_XOR_Split" default="SF_B1"/>
+      <bpmn:serviceTask id="TaskB1"/>
+      <bpmn:serviceTask id="TaskB2"/>
+      <bpmn:parallelGateway id="GW_AND_Join"/>
+      <bpmn:endEvent id="E1"/>
+      <bpmn:sequenceFlow id="SF1" sourceRef="S1" targetRef="GW_AND_Split"/>
+      <bpmn:sequenceFlow id="SF2" sourceRef="GW_AND_Split" targetRef="TaskA"/>
+      <bpmn:sequenceFlow id="SF3" sourceRef="GW_AND_Split" targetRef="GW_XOR_Split"/>
+      <bpmn:sequenceFlow id="SF_B1" sourceRef="GW_XOR_Split" targetRef="TaskB1"/>
+      <bpmn:sequenceFlow id="SF_B2" sourceRef="GW_XOR_Split" targetRef="TaskB2">
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">flag = true</bpmn:conditionExpression>
+      </bpmn:sequenceFlow>
+      <bpmn:sequenceFlow id="SF4" sourceRef="TaskA" targetRef="GW_AND_Join"/>
+      <bpmn:sequenceFlow id="SF5" sourceRef="TaskB1" targetRef="GW_AND_Join"/>
+      <bpmn:sequenceFlow id="SF6" sourceRef="TaskB2" targetRef="GW_AND_Join"/>
+      <bpmn:sequenceFlow id="SF7" sourceRef="GW_AND_Join" targetRef="E1"/>
+    </bpmn:process>
+    <bpmndi:BPMNDiagram id="Diag_DL"><bpmndi:BPMNPlane id="Plane_DL" bpmnElement="Proc_DL">
+      <bpmndi:BPMNShape id="Sh_Orphan" bpmnElement="NonExistent_Node"><dc:Bounds x="800" y="800" width="50" height="50"/></bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+  </bpmn:definitions>`;
+  const ce3Codes = new Set(validateBpmnXml(ce3Bpmn, 'ce3.bpmn').map((e) => e.code));
+  assert.ok(ce3Codes.has('BPMN_GATEWAY_DEADLOCK_XOR_TO_AND'));
+  assert.ok(ce3Codes.has('BPMN_DI_ORPHAN_ELEMENT'));
+
+  // CE-4 (AUD-02): Legal CHG-01 24h timeout after RISK_EVALUATED, arrival-order tie-breaking, SoD bypasses (R8 human, missing submit, retroactive approve, R1 missing dual)
+  const chgGraph = loadBpmnTransitionGraph();
+  const legalTimeout = checkTraceConformanceAgainstBpmn(
+    ['REQUEST_SUBMITTED', 'RISK_EVALUATED', 'CLOSED'],
+    chgGraph,
+    { processId: 'CHG-01', caseLeadMs: 90_000_000, lastOutcome: 'sla_escalated' },
+  );
+  assert.equal(legalTimeout.conformant, true);
+
+  const incGraph = loadBpmnTransitionGraph(path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'), INC01_MILESTONE_NODE_MAP);
+  assert.equal(
+    checkTraceConformanceAgainstBpmn(['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'CONTAINED', 'SLA_UPDATE_SENT', 'PIR_PUBLISHED', 'CLOSED'], incGraph).conformant,
+    true,
+  );
+
+  const advEvents = [
+    // Case 1: Deploy before approval (same timestamp -> must preserve arrival order!) + human self-approval on DMN-01 R8
+    { case_id: 'CHG-ADV-1', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00.000Z', complete_ts: '2026-10-01T10:01:00.000Z', resource: 'alice', requester_id: 'alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-ADV-1', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00.000Z', complete_ts: '2026-10-01T10:02:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R8', outcome: 'LOW' },
+    { case_id: 'CHG-ADV-1', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:05:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-ADV-1', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:05:00.000Z', complete_ts: '2026-10-01T10:05:00.000Z', resource: 'alice', approver_id: 'alice', dmn_rule: 'DMN-01 R8', outcome: 'APPROVED' },
+    { case_id: 'CHG-ADV-1', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:06:00.000Z', complete_ts: '2026-10-01T10:06:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+    // Case 2: No REQUEST_SUBMITTED, approver === deployer
+    { case_id: 'CHG-ADV-2', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T08:05:00.000Z', complete_ts: '2026-10-01T08:06:00.000Z', resource: 'bob.cab', approver_id: 'bob.cab', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-ADV-2', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T08:07:00.000Z', complete_ts: '2026-10-01T08:08:00.000Z', resource: 'bob.cab', dmn_rule: null, outcome: 'ok' },
+    // Case 3: Retroactive approval AFTER deploy
+    { case_id: 'CHG-ADV-3', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T08:00:00.000Z', complete_ts: '2026-10-01T08:01:00.000Z', resource: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-ADV-3', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T08:02:00.000Z', complete_ts: '2026-10-01T08:03:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-ADV-3', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T09:00:00.000Z', complete_ts: '2026-10-01T09:01:00.000Z', resource: 'cab-01', dmn_rule: null, outcome: 'APPROVED' },
+    // Case 4: DMN-01 R1 with only 1 approver (missing dual approval)
+    { case_id: 'CHG-ADV-4', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T11:00:00.000Z', complete_ts: '2026-10-01T11:01:00.000Z', resource: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-ADV-4', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T11:02:00.000Z', complete_ts: '2026-10-01T11:03:00.000Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', outcome: 'CRITICAL' },
+    { case_id: 'CHG-ADV-4', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T11:04:00.000Z', complete_ts: '2026-10-01T11:05:00.000Z', resource: 'cab-01', approver_id: 'cab-01', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-ADV-4', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T11:06:00.000Z', complete_ts: '2026-10-01T11:07:00.000Z', resource: 'release-pipeline', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-ADV-4', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T11:08:00.000Z', complete_ts: '2026-10-01T11:09:00.000Z', resource: 'auto-gate', dmn_rule: null, outcome: 'success' },
+  ];
+  const advRep = mineEventLog(advEvents, { minCases: 1 });
+  assert.equal(advRep.sod_audit.auto_standard_excluded, 0);
+  assert.equal(advRep.sod_audit.unapproved_deploy_bypasses, 2);
+  const advReasons = new Set(advRep.sod_audit.violations.map((v) => v.reason));
+  assert.ok(advReasons.has('requester_equals_approver'));
+  assert.ok(advReasons.has('missing_request_submitted'));
+  assert.ok(advReasons.has('approver_equals_deployer'));
+  assert.ok(advReasons.has('missing_dual_approval_for_dmn01_r1'));
+  assert.ok(advRep.conformance.non_conformant_cases.some((n) => n.case_id === 'CHG-ADV-1'));
+
+  // CE-5 (AUD-05 & AUD-08): FEEL parity (= "SEV-1", not(not(1)), COLLECT multi-output, dotted prefix, not([1..10]) overlap)
+  assert.equal(isValidFeelUnaryTest('= "SEV-1"'), true);
+  assert.equal(evalFeelUnaryTest('= "SEV-1"', 'SEV-1'), true);
+  assert.equal(isValidFeelUnaryTest('not(not(1))'), false);
+  assert.throws(() => evalFeelUnaryTest('not(not(1))', 1), /not\(\.\.\.\) is forbidden/i);
+
+  const badCollect = `<?xml version="1.0" encoding="UTF-8"?>
+  <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+    xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
+    xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
+    <decision id="Dec_1" name="Dec_1">
+      <decisionTable id="Tbl_1" hitPolicy="COLLECT" aggregation="SUM">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="a" typeRef="number"><defaultOutputEntry><text>0</text></defaultOutputEntry></output>
+        <output id="O2" name="b" typeRef="number"><defaultOutputEntry><text>0</text></defaultOutputEntry></output>
+        <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>1</text></outputEntry><outputEntry><text>2</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <dmndi:DMNDI><dmndi:DMNDiagram id="Dg1"><dmndi:DMNShape id="S1" dmnElementRef="Dec_1"><dc:Bounds x="0" y="0" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+  </definitions>`;
+  assert.ok(validateDmnXml(badCollect, 'badc.dmn').some((e) => e.code === 'DMN_COLLECT_MULTI_OUTPUT'));
+
+  const dottedPrefixDmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <dmn.15:definitions xmlns:dmn.15="https://www.omg.org/spec/DMN/20230324/MODEL/"
+    xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
+    xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
+    <dmn.15:decision id="D1">
+      <dmn.15:decisionTable id="T1" hitPolicy="FIRST">
+        <dmn.15:input id="I1"><dmn.15:inputExpression typeRef="boolean"><dmn.15:text>flag</dmn.15:text></dmn.15:inputExpression></dmn.15:input>
+        <dmn.15:output id="O1" name="res" typeRef="string"><dmn.15:defaultOutputEntry><dmn.15:text>"HIGH"</dmn.15:text></dmn.15:defaultOutputEntry></dmn.15:output>
+        <dmn.15:rule id="R1"><dmn.15:inputEntry><dmn.15:text>true</dmn.15:text></dmn.15:inputEntry><dmn.15:outputEntry><dmn.15:text>"LOW"</dmn.15:text></dmn.15:outputEntry></dmn.15:rule>
+      </dmn.15:decisionTable>
+    </dmn.15:decision>
+    <dmndi:DMNDI><dmndi:DMNDiagram id="Diag1"><dmndi:DMNShape id="S1" dmnElementRef="D1"><dc:Bounds x="0" y="0" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+  </dmn.15:definitions>`;
+  assert.deepEqual(validateDmnXml(dottedPrefixDmn, 'dotted.dmn'), []);
+
+  const notIntervalOverlapDmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
+    xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
+    xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/">
+    <decision id="D_NI"><decisionTable id="T_NI" hitPolicy="UNIQUE">
+      <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+      <output id="O1" name="y" typeRef="string"><defaultOutputEntry><text>"DEF"</text></defaultOutputEntry></output>
+      <rule id="R1"><inputEntry><text>not([1..10])</text></inputEntry><outputEntry><text>"OUT"</text></outputEntry></rule>
+      <rule id="R2"><inputEntry><text>&gt; 5</text></inputEntry><outputEntry><text>"HIGH"</text></outputEntry></rule>
+    </decisionTable></decision>
+    <dmndi:DMNDI><dmndi:DMNDiagram id="Dg_NI"><dmndi:DMNShape id="S_NI" dmnElementRef="D_NI"><dc:Bounds x="0" y="0" width="100" height="50"/></dmndi:DMNShape></dmndi:DMNDiagram></dmndi:DMNDI>
+  </definitions>`;
+  assert.ok(validateDmnXml(notIntervalOverlapDmn, 'ni.dmn').some((e) => e.code === 'DMN_NUMERIC_RANGE_OVERLAP'));
+
+  // CE-6 (AUD-08): Nested subProcess & complexGateway rendered cleanly via AST
+  const nestedBpmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+    xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+    id="D_Svg" targetNamespace="https://example.org/svg">
+    <bpmn:process id="P_Svg">
+      <bpmn:subProcess id="Sub_Outer" name="Outer"><bpmn:subProcess id="Sub_Inner" name="Inner"/></bpmn:subProcess>
+      <bpmn:complexGateway id="GW_Complex" name="Complex"/>
+    </bpmn:process>
+    <bpmndi:BPMNDiagram id="Dg"><bpmndi:BPMNPlane id="Pl" bpmnElement="P_Svg">
+      <bpmndi:BPMNShape id="S_O" bpmnElement="Sub_Outer"><dc:Bounds x="10" y="10" width="300" height="200"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="S_I" bpmnElement="Sub_Inner"><dc:Bounds x="30" y="40" width="120" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="S_G" bpmnElement="GW_Complex"><dc:Bounds x="350" y="80" width="50" height="50"/></bpmndi:BPMNShape>
+    </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+  </bpmn:definitions>`;
+  const ce6Svg = renderBpmnToSvg(nestedBpmn);
+  assert.match(ce6Svg, /data-element-id="Sub_Inner" data-type="subProcess"/);
+  assert.match(ce6Svg, /data-element-id="GW_Complex" data-type="complexGateway"/);
+
+  // AUD-04: IPE-01 Ed25519 manifest signature & population reconciliation (library + CLI E2E)
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+  const sampleLogPath = path.join(REPO_ROOT, 'automation', 'sample-event-log.json');
+  const sampleManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), 'utf8'));
+  const sampleDataset = JSON.parse(fs.readFileSync(sampleLogPath, 'utf8'));
+  const payloadBuf = Buffer.from(canonicalizeManifestPayload(sampleManifest), 'utf8');
+  const signedManifest = {
+    ...sampleManifest,
+    signature_algorithm: 'ed25519',
+    signature: crypto.sign(null, payloadBuf, privateKey).toString('base64'),
+  };
+  assert.equal(verifyManifestSignature(signedManifest, pubPem).valid, true);
+  assert.equal(verifyManifestSignature({ ...signedManifest, bytes: 1 }, pubPem).valid, false);
+  assert.equal(verifyManifestSignature(sampleManifest, pubPem).valid, false);
+
+  const allCaseIds = [...new Set(sampleDataset.events.map((e) => e.case_id))];
+  assert.equal(reconcileEventLogCaseIds(sampleDataset.events, allCaseIds).valid, true);
+  assert.equal(reconcileEventLogCaseIds(sampleDataset.events, allCaseIds.slice(1)).delta, 1);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-ed25519-'));
+  try {
+    const pubPath = path.join(tmpDir, 'pubkey.pem');
+    const signedManPath = path.join(tmpDir, 'signed.manifest.json');
+    const ledgerPath = path.join(tmpDir, 'ledger.json');
+    const badLedgerPath = path.join(tmpDir, 'bad-ledger.json');
+    fs.writeFileSync(pubPath, pubPem, 'utf8');
+    fs.writeFileSync(signedManPath, JSON.stringify(signedManifest, null, 2), 'utf8');
+    fs.writeFileSync(ledgerPath, JSON.stringify(allCaseIds), 'utf8');
+    fs.writeFileSync(badLedgerPath, JSON.stringify(allCaseIds.slice(1)), 'utf8');
+
+    const minerScript = path.join(REPO_ROOT, 'automation', 'event-log-miner.mjs');
+    const okOut = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--reconcile-ids', ledgerPath, '--json'],
+        { encoding: 'utf8' },
+      ),
+    );
+    assert.equal(okOut.status, 'PASS');
+    assert.throws(
+      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', signedManPath, '--pubkey', pubPath, '--reconcile-ids', badLedgerPath, '--json'], { stdio: 'pipe' }),
+      (err) => err.status === 2 && /reconciliation failed/i.test(String(err.stderr)),
+    );
+    assert.throws(
+      () => execFileSync(process.execPath, [minerScript, '--in', sampleLogPath, '--manifest', path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), '--pubkey', pubPath, '--json'], { stdio: 'pipe' }),
+      (err) => err.status === 2 && /signature verification failed/i.test(String(err.stderr)),
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

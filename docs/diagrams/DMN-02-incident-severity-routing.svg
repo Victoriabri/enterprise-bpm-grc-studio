@@ -9,6 +9,9 @@
     <marker id="dmn-auth-dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <circle cx="5" cy="5" r="3.5" fill="#E69F00"/>
     </marker>
+    <marker id="dmn-know-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="#0072B2" stroke-width="1.6"/>
+    </marker>
   </defs>
   <rect x="34" y="54" width="812" height="322" fill="#FFFFFF"/>
   <g data-element-id="IR_IS_1" data-type="informationRequirement">

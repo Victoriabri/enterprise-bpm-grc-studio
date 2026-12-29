@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { parseXmlStrict, unescapeXml } from './dmn-evaluator.mjs';
+import { parseXmlStrict } from './dmn-evaluator.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_XML_BYTES = 1_048_576;
@@ -43,16 +43,6 @@ function escapeXml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function parseAttrs(raw) {
-  const attrs = Object.create(null);
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(raw)) !== null) {
-    attrs[m[1]] = unescapeXml(m[2] !== undefined ? m[2] : m[3]);
-  }
-  return attrs;
-}
-
 function guardXmlInput(rawXml, label = 'XML') {
   if (typeof rawXml !== 'string') {
     throw new TypeError(`${label} must be a string`);
@@ -60,10 +50,19 @@ function guardXmlInput(rawXml, label = 'XML') {
   if (Buffer.byteLength(rawXml, 'utf8') > MAX_XML_BYTES) {
     throw new Error(`${label} exceeds ${MAX_XML_BYTES} byte cap`);
   }
-  if (/<!DOCTYPE\b/i.test(rawXml) || /<!ENTITY\b/i.test(rawXml) || /<!NOTATION\b/i.test(rawXml)) {
-    throw new Error(`Forbidden XXE declaration in ${label}`);
+  return parseXmlStrict(rawXml, label);
+}
+
+function walkAst(node, visitor) {
+  if (!node) return;
+  visitor(node);
+  for (const ch of node.children ?? []) {
+    walkAst(ch, visitor);
   }
-  parseXmlStrict(rawXml, label);
+}
+
+function findDirectChild(node, localName) {
+  return (node?.children ?? []).find((c) => c.localName === localName) ?? null;
 }
 
 function wrapLines(text, maxCharsPerLine, maxLines = 4) {
@@ -96,9 +95,10 @@ function maxCharsForBounds(bounds, fontSize, fallbackChars) {
   return Math.max(8, Math.floor((bounds.width - 4) / (fontSize * 0.58)));
 }
 
-function renderEventIcon(body, cx, cy, stroke, isThrowing) {
+function renderEventIcon(node, cx, cy, stroke, isThrowing) {
   const fill = isThrowing ? stroke : 'none';
-  if (/<(?:[A-Za-z0-9_-]+:)?messageEventDefinition\b/.test(body)) {
+  const hasDef = (defName) => (node?.children ?? []).some((c) => c.localName === defName);
+  if (hasDef('messageEventDefinition')) {
     const flapStroke = isThrowing ? OKABE_ITO.canvasBg : stroke;
     return [
       `<g data-icon="message">`,
@@ -107,7 +107,7 @@ function renderEventIcon(body, cx, cy, stroke, isThrowing) {
       `</g>`,
     ].join('');
   }
-  if (/<(?:[A-Za-z0-9_-]+:)?timerEventDefinition\b/.test(body)) {
+  if (hasDef('timerEventDefinition')) {
     return [
       `<g data-icon="timer">`,
       `<circle cx="${cx}" cy="${cy}" r="7.5" fill="none" stroke="${stroke}" stroke-width="1.3"/>`,
@@ -115,15 +115,15 @@ function renderEventIcon(body, cx, cy, stroke, isThrowing) {
       `</g>`,
     ].join('');
   }
-  if (/<(?:[A-Za-z0-9_-]+:)?errorEventDefinition\b/.test(body)) {
+  if (hasDef('errorEventDefinition')) {
     const d = `M ${cx - 6} ${cy + 5} L ${cx - 2} ${cy - 5} L ${cx + 2} ${cy + 1} L ${cx + 6} ${cy - 5} L ${cx + 2} ${cy + 5} L ${cx - 2} ${cy - 1} Z`;
     return `<path data-icon="error" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-linejoin="round"/>`;
   }
-  if (/<(?:[A-Za-z0-9_-]+:)?escalationEventDefinition\b/.test(body)) {
+  if (hasDef('escalationEventDefinition')) {
     const d = `M ${cx} ${cy - 7} L ${cx + 6} ${cy + 5} L ${cx} ${cy + 1.5} L ${cx - 6} ${cy + 5} Z`;
     return `<path data-icon="escalation" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="1.3" stroke-linejoin="round"/>`;
   }
-  if (/<(?:[A-Za-z0-9_-]+:)?compensateEventDefinition\b/.test(body)) {
+  if (hasDef('compensateEventDefinition')) {
     const d = `M ${cx - 7} ${cy} L ${cx - 1} ${cy - 5} L ${cx - 1} ${cy + 5} Z M ${cx} ${cy} L ${cx + 6} ${cy - 5} L ${cx + 6} ${cy + 5} Z`;
     return `<path data-icon="compensate" d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="1.2" stroke-linejoin="round"/>`;
   }
@@ -166,20 +166,10 @@ function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, 
   return `<text text-anchor="middle" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="${fontSize}" font-weight="${fontWeight}" fill="${fill}">${tspans}</text>`;
 }
 
-const XML_ATTRS_CHUNK = '(?:"[^"]*"|\'[^\']*\'|[^>"\'])*?';
-
-function sanitizeXmlForExtraction(rawXml) {
-  return rawXml
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, inner) =>
-      inner.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
-    );
-}
-
-function parseBounds(block) {
-  const m = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?Bounds\\b(${XML_ATTRS_CHUNK})\\/?>`).exec(block);
-  if (!m) return null;
-  const a = parseAttrs(m[1]);
+function parseBoundsFromAst(node) {
+  const bNode = findDirectChild(node, 'Bounds');
+  if (!bNode) return null;
+  const a = bNode.attrs ?? {};
   const x = Number(a.x ?? 0);
   const y = Number(a.y ?? 0);
   const width = Number(a.width ?? 0);
@@ -190,12 +180,11 @@ function parseBounds(block) {
   return { x, y, width, height };
 }
 
-function parseWaypoints(block) {
+function parseWaypointsFromAst(node) {
   const pts = [];
-  const re = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?waypoint\\b(${XML_ATTRS_CHUNK})\\/?>`, 'g');
-  let m;
-  while ((m = re.exec(block)) !== null) {
-    const a = parseAttrs(m[1]);
+  for (const ch of node?.children ?? []) {
+    if (ch.localName !== 'waypoint') continue;
+    const a = ch.attrs ?? {};
     const x = Number(a.x ?? 0);
     const y = Number(a.y ?? 0);
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
@@ -206,29 +195,15 @@ function parseWaypoints(block) {
   return pts;
 }
 
-function extractTagBlocks(xml, localName) {
-  const re = new RegExp(
-    `<(?:[A-Za-z0-9_.-]+:)?${localName}\\b(${XML_ATTRS_CHUNK})(?:/>|>([\\s\\S]*?)</(?:[A-Za-z0-9_.-]+:)?${localName}>)`,
-    'g',
-  );
-  const out = [];
-  let m;
-  while ((m = re.exec(xml)) !== null) {
-    out.push({ attrs: parseAttrs(m[1] ?? ''), body: m[2] ?? '' });
-  }
-  return out;
-}
-
 /**
  * Render an OMG BPMN 2.0.2 XML model with <bpmndi:BPMNDiagram> to deterministic SVG.
  */
 export function renderBpmnToSvg(rawXml) {
-  guardXmlInput(rawXml, 'BPMN XML');
-  const xml = sanitizeXmlForExtraction(rawXml);
+  const astRoot = guardXmlInput(rawXml, 'BPMN XML');
 
-  // Index semantic BPMN elements by id
+  // Index semantic BPMN elements by id via strict XML AST (safe for nested subProcesses & CDATA)
   const elements = new Map();
-  const semanticTags = [
+  const semanticTags = new Set([
     'collaboration',
     'participant',
     'lane',
@@ -242,57 +217,61 @@ export function renderBpmnToSvg(rawXml) {
     'eventBasedGateway',
     'parallelGateway',
     'inclusiveGateway',
+    'complexGateway',
     'sendTask',
+    'receiveTask',
     'serviceTask',
     'userTask',
+    'scriptTask',
+    'manualTask',
     'businessRuleTask',
     'callActivity',
     'task',
+    'textAnnotation',
+    'dataObjectReference',
+    'dataStoreReference',
     'sequenceFlow',
     'messageFlow',
     'association',
-  ];
+  ]);
 
   const defaultFlowIds = new Set();
-  for (const tag of semanticTags) {
-    for (const item of extractTagBlocks(xml, tag)) {
-      if (item.attrs.id) {
-        elements.set(item.attrs.id, { tag, attrs: item.attrs, body: item.body });
-      }
-      if (item.attrs.default) {
-        defaultFlowIds.add(item.attrs.default);
-      }
-    }
-  }
-
   const shapes = [];
-  for (const sh of extractTagBlocks(xml, 'BPMNShape')) {
-    const bounds = parseBounds(sh.body);
-    if (!bounds) continue;
-    const labelMatch = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\\b${XML_ATTRS_CHUNK}>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_.-]+:)?BPMNLabel>`).exec(sh.body);
-    const labelBounds = labelMatch ? parseBounds(labelMatch[1]) : null;
-    shapes.push({
-      id: sh.attrs.id ?? '',
-      ref: sh.attrs.bpmnElement ?? '',
-      isHorizontal: sh.attrs.isHorizontal === 'true',
-      bounds,
-      labelBounds,
-    });
-  }
-
   const edges = [];
-  for (const ed of extractTagBlocks(xml, 'BPMNEdge')) {
-    const waypoints = parseWaypoints(ed.body);
-    if (waypoints.length < 2) continue;
-    const labelMatch = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?BPMNLabel\\b${XML_ATTRS_CHUNK}>([\\s\\S]*?)<\\/(?:[A-Za-z0-9_.-]+:)?BPMNLabel>`).exec(ed.body);
-    const labelBounds = labelMatch ? parseBounds(labelMatch[1]) : null;
-    edges.push({
-      id: ed.attrs.id ?? '',
-      ref: ed.attrs.bpmnElement ?? '',
-      waypoints,
-      labelBounds,
-    });
-  }
+
+  walkAst(astRoot, (node) => {
+    if (semanticTags.has(node.localName)) {
+      if (node.attrs?.id) {
+        elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs, node });
+      }
+      if (node.attrs?.default) {
+        defaultFlowIds.add(node.attrs.default);
+      }
+    } else if (node.localName === 'BPMNShape') {
+      const bounds = parseBoundsFromAst(node);
+      if (!bounds) return;
+      const labelNode = findDirectChild(node, 'BPMNLabel');
+      const labelBounds = labelNode ? parseBoundsFromAst(labelNode) : null;
+      shapes.push({
+        id: node.attrs?.id ?? '',
+        ref: node.attrs?.bpmnElement ?? '',
+        isHorizontal: node.attrs?.isHorizontal === 'true',
+        bounds,
+        labelBounds,
+      });
+    } else if (node.localName === 'BPMNEdge') {
+      const waypoints = parseWaypointsFromAst(node);
+      if (waypoints.length < 2) return;
+      const labelNode = findDirectChild(node, 'BPMNLabel');
+      const labelBounds = labelNode ? parseBoundsFromAst(labelNode) : null;
+      edges.push({
+        id: node.attrs?.id ?? '',
+        ref: node.attrs?.bpmnElement ?? '',
+        waypoints,
+        labelBounds,
+      });
+    }
+  });
 
   if (shapes.length === 0) {
     throw new Error('BPMN XML contains no <bpmndi:BPMNShape> elements');
@@ -352,7 +331,7 @@ export function renderBpmnToSvg(rawXml) {
 
   // Render shapes in document z-order (pools -> lanes -> subprocesses -> tasks/gateways/events)
   for (const s of shapes) {
-    const el = elements.get(s.ref) ?? { tag: 'task', attrs: { name: s.ref }, body: '' };
+    const el = elements.get(s.ref) ?? { tag: 'task', attrs: { name: s.ref }, node: null };
     const { x, y, width: w, height: h } = s.bounds;
     const name = el.attrs.name ?? '';
 
@@ -397,6 +376,8 @@ export function renderBpmnToSvg(rawXml) {
         parts.push(`    <path data-icon="parallel" d="M ${cx} ${cy - 9} L ${cx} ${cy + 9} M ${cx - 9} ${cy} L ${cx + 9} ${cy}" stroke="${OKABE_ITO.ink}" stroke-width="2.4" stroke-linecap="round"/>`);
       } else if (el.tag === 'inclusiveGateway') {
         parts.push(`    <circle data-icon="inclusive" cx="${cx}" cy="${cy}" r="9" fill="none" stroke="${OKABE_ITO.ink}" stroke-width="2.4"/>`);
+      } else if (el.tag === 'complexGateway') {
+        parts.push(`    <path data-icon="complex" d="M ${cx} ${cy - 9} L ${cx} ${cy + 9} M ${cx - 9} ${cy} L ${cx + 9} ${cy} M ${cx - 6.5} ${cy - 6.5} L ${cx + 6.5} ${cy + 6.5} M ${cx + 6.5} ${cy - 6.5} L ${cx - 6.5} ${cy + 6.5}" stroke="${OKABE_ITO.ink}" stroke-width="2" stroke-linecap="round"/>`);
       } else if (el.tag === 'eventBasedGateway') {
         const pent = [
           [0, -6],
@@ -452,7 +433,7 @@ export function renderBpmnToSvg(rawXml) {
       if (doubleRing) {
         parts.push(`    <circle cx="${cx}" cy="${cy}" r="${Math.max(4, r - 3.5)}" fill="none" stroke="${stroke}" stroke-width="1.3"${dash}/>`);
       }
-      const iconSvg = renderEventIcon(el.body, cx, cy, stroke, isThrowing);
+      const iconSvg = renderEventIcon(el.node, cx, cy, stroke, isThrowing);
       if (iconSvg) {
         parts.push(`    ${iconSvg}`);
       }
@@ -461,6 +442,35 @@ export function renderBpmnToSvg(rawXml) {
         const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 15;
         const maxChars = maxCharsForBounds(s.labelBounds, 9.5, 18);
         parts.push(`    ${renderCenteredText(wrapLines(name, maxChars, 3), lx, ly, 9.5, OKABE_ITO.ink, '500')}`);
+      }
+      parts.push(`  </g>`);
+    } else if (el.tag === 'textAnnotation') {
+      const annText = findDirectChild(el.node, 'text')?.text?.trim() || name;
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="textAnnotation">`);
+      parts.push(`    <path d="M ${x + 12} ${y} H ${x} V ${y + h} H ${x + 12}" fill="none" stroke="${OKABE_ITO.border}" stroke-width="1.8"/>`);
+      const maxChars = Math.max(12, Math.floor((w - 16) / 6.2));
+      parts.push(`    ${renderCenteredText(wrapLines(annText, maxChars, 4), x + w / 2, y + h / 2, 10, OKABE_ITO.mutedInk, '500')}`);
+      parts.push(`  </g>`);
+    } else if (el.tag === 'dataObjectReference') {
+      const fold = Math.min(12, Math.floor(w * 0.25));
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="dataObjectReference">`);
+      parts.push(`    <path d="M ${x} ${y} H ${x + w - fold} L ${x + w} ${y + fold} V ${y + h} H ${x} Z" fill="${OKABE_ITO.skyFill}" stroke="${OKABE_ITO.blue}" stroke-width="1.6"/>`);
+      parts.push(`    <path d="M ${x + w - fold} ${y} V ${y + fold} H ${x + w}" fill="none" stroke="${OKABE_ITO.blue}" stroke-width="1.4"/>`);
+      if (name) {
+        const lx = s.labelBounds ? s.labelBounds.x + s.labelBounds.width / 2 : x + w / 2;
+        const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 14;
+        parts.push(`    ${renderCenteredText(wrapLines(name, 18, 2), lx, ly, 9.5, OKABE_ITO.ink, '500')}`);
+      }
+      parts.push(`  </g>`);
+    } else if (el.tag === 'dataStoreReference') {
+      const ry = Math.min(8, Math.max(4, Math.floor(h * 0.16)));
+      parts.push(`  <g data-element-id="${escapeXml(s.ref)}" data-type="dataStoreReference">`);
+      parts.push(`    <path d="M ${x} ${y + ry} V ${y + h - ry} A ${w / 2} ${ry} 0 0 0 ${x + w} ${y + h - ry} V ${y + ry}" fill="${OKABE_ITO.skyFill}" stroke="${OKABE_ITO.blue}" stroke-width="1.6"/>`);
+      parts.push(`    <ellipse cx="${x + w / 2}" cy="${y + ry}" rx="${w / 2}" ry="${ry}" fill="${OKABE_ITO.skyFill}" stroke="${OKABE_ITO.blue}" stroke-width="1.6"/>`);
+      if (name) {
+        const lx = s.labelBounds ? s.labelBounds.x + s.labelBounds.width / 2 : x + w / 2;
+        const ly = s.labelBounds ? s.labelBounds.y + s.labelBounds.height / 2 : y + h + 14;
+        parts.push(`    ${renderCenteredText(wrapLines(name, 18, 2), lx, ly, 9.5, OKABE_ITO.ink, '500')}`);
       }
       parts.push(`  </g>`);
     } else {
@@ -478,6 +488,10 @@ export function renderBpmnToSvg(rawXml) {
         stroke = OKABE_ITO.blue;
         fill = OKABE_ITO.blueFill;
         badge = 'MSG';
+      } else if (el.tag === 'receiveTask') {
+        stroke = OKABE_ITO.blue;
+        fill = OKABE_ITO.skyFill;
+        badge = 'RCV';
       } else if (el.tag === 'serviceTask') {
         stroke = el.attrs.isForCompensation === 'true' ? OKABE_ITO.vermilion : OKABE_ITO.bluishGreen;
         fill = el.attrs.isForCompensation === 'true' ? OKABE_ITO.vermilionFill : OKABE_ITO.greenFill;
@@ -486,6 +500,14 @@ export function renderBpmnToSvg(rawXml) {
         stroke = OKABE_ITO.bluishGreen;
         fill = OKABE_ITO.greenFill;
         badge = 'USR';
+      } else if (el.tag === 'scriptTask') {
+        stroke = OKABE_ITO.reddishPurple;
+        fill = OKABE_ITO.poolBg;
+        badge = 'SCR';
+      } else if (el.tag === 'manualTask') {
+        stroke = OKABE_ITO.orange;
+        fill = OKABE_ITO.orangeFill;
+        badge = 'MAN';
       } else if (el.tag === 'callActivity') {
         stroke = OKABE_ITO.vermilion;
         fill = OKABE_ITO.vermilionFill;
@@ -570,39 +592,47 @@ export function renderBpmnToSvg(rawXml) {
  * Render an OMG DMN 1.5 XML model with <dmndi:DMNDI> to deterministic SVG.
  */
 export function renderDmnToSvg(rawXml) {
-  guardXmlInput(rawXml, 'DMN XML');
-  const xml = sanitizeXmlForExtraction(rawXml);
+  const astRoot = guardXmlInput(rawXml, 'DMN XML');
 
+  const dmnSemanticTags = new Set([
+    'decision',
+    'inputData',
+    'knowledgeSource',
+    'businessKnowledgeModel',
+    'informationRequirement',
+    'authorityRequirement',
+    'knowledgeRequirement',
+  ]);
   const elements = new Map();
-  for (const tag of ['decision', 'inputData', 'knowledgeSource', 'businessKnowledgeModel', 'informationRequirement', 'authorityRequirement']) {
-    for (const item of extractTagBlocks(xml, tag)) {
-      if (item.attrs.id) {
-        elements.set(item.attrs.id, { tag, attrs: item.attrs });
-      }
-    }
-  }
-
   const shapes = [];
-  for (const sh of extractTagBlocks(xml, 'DMNShape')) {
-    const bounds = parseBounds(sh.body);
-    if (!bounds) continue;
-    shapes.push({
-      id: sh.attrs.id ?? '',
-      ref: sh.attrs.dmnElementRef ?? '',
-      bounds,
-    });
-  }
-
   const edges = [];
-  for (const ed of extractTagBlocks(xml, 'DMNEdge')) {
-    const waypoints = parseWaypoints(ed.body);
-    if (waypoints.length < 2) continue;
-    edges.push({
-      id: ed.attrs.id ?? '',
-      ref: ed.attrs.dmnElementRef ?? '',
-      waypoints,
-    });
-  }
+  let diagName = null;
+
+  walkAst(astRoot, (node) => {
+    if (dmnSemanticTags.has(node.localName)) {
+      if (node.attrs?.id) {
+        elements.set(node.attrs.id, { tag: node.localName, attrs: node.attrs });
+      }
+    } else if (node.localName === 'DMNDiagram' && diagName === null && node.attrs?.name) {
+      diagName = node.attrs.name;
+    } else if (node.localName === 'DMNShape') {
+      const bounds = parseBoundsFromAst(node);
+      if (!bounds) return;
+      shapes.push({
+        id: node.attrs?.id ?? '',
+        ref: node.attrs?.dmnElementRef ?? '',
+        bounds,
+      });
+    } else if (node.localName === 'DMNEdge') {
+      const waypoints = parseWaypointsFromAst(node);
+      if (waypoints.length < 2) return;
+      edges.push({
+        id: node.attrs?.id ?? '',
+        ref: node.attrs?.dmnElementRef ?? '',
+        waypoints,
+      });
+    }
+  });
 
   if (shapes.length === 0) {
     throw new Error('DMN XML contains no <dmndi:DMNShape> elements');
@@ -633,9 +663,7 @@ export function renderDmnToSvg(rawXml) {
   const vw = Math.ceil(maxX - minX + pad * 2);
   const vh = Math.ceil(maxY - minY + pad * 2);
 
-  const diagMatch = new RegExp(`<(?:[A-Za-z0-9_.-]+:)?DMNDiagram\\b(${XML_ATTRS_CHUNK})>`).exec(xml);
-  const diagAttrs = diagMatch ? parseAttrs(diagMatch[1]) : {};
-  const titleText = diagAttrs.name ?? 'OMG DMN 1.5 DRD Diagram';
+  const titleText = diagName ?? 'OMG DMN 1.5 DRD Diagram';
 
   const parts = [];
   parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
@@ -651,6 +679,9 @@ export function renderDmnToSvg(rawXml) {
   parts.push(`    <marker id="dmn-auth-dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">`);
   parts.push(`      <circle cx="5" cy="5" r="3.5" fill="${OKABE_ITO.orange}"/>`);
   parts.push(`    </marker>`);
+  parts.push(`    <marker id="dmn-know-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
+  parts.push(`      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${OKABE_ITO.blue}" stroke-width="1.6"/>`);
+  parts.push(`    </marker>`);
   parts.push(`  </defs>`);
   parts.push(`  <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${OKABE_ITO.canvasBg}"/>`);
 
@@ -659,9 +690,10 @@ export function renderDmnToSvg(rawXml) {
     const el = elements.get(e.ref) ?? { tag: 'informationRequirement' };
     const ptsAttr = e.waypoints.map((p) => `${p.x},${p.y}`).join(' ');
     const isAuth = el.tag === 'authorityRequirement';
-    const stroke = isAuth ? OKABE_ITO.orange : OKABE_ITO.ink;
-    const dash = isAuth ? ' stroke-dasharray="5 4"' : '';
-    const marker = isAuth ? 'url(#dmn-auth-dot)' : 'url(#dmn-info-arrow)';
+    const isKnow = el.tag === 'knowledgeRequirement';
+    const stroke = isAuth ? OKABE_ITO.orange : isKnow ? OKABE_ITO.blue : OKABE_ITO.ink;
+    const dash = isAuth || isKnow ? ' stroke-dasharray="5 4"' : '';
+    const marker = isAuth ? 'url(#dmn-auth-dot)' : isKnow ? 'url(#dmn-know-arrow)' : 'url(#dmn-info-arrow)';
     parts.push(`  <g data-element-id="${escapeXml(e.ref)}" data-type="${escapeXml(el.tag)}">`);
     parts.push(`    <polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="1.8"${dash} marker-end="${marker}"/>`);
     parts.push(`  </g>`);
