@@ -350,7 +350,6 @@
   },
   "meta": {
     "error_router_required": true,
-    "pudu_error_router_required": true,
     "spdxLicense": "MIT",
     "templateOrigin": "100% synthetic sanitized n8n inactive draft blueprint — replace errorWorkflow ID with your target error router workflow ID and review before enabling egress nodes or activating"
   },
