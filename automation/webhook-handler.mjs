@@ -109,10 +109,8 @@ export function validateChangeRequest(payload) {
   if (typeof payload.requester_id !== 'string' || !ACTOR_ID_RE.test(payload.requester_id)) {
     errors.push('requester_id must be 3-64 lowercase alphanumeric/._- chars');
   }
-  if (payload.approver_id !== undefined) {
-    if (typeof payload.approver_id !== 'string' || !ACTOR_ID_RE.test(payload.approver_id)) {
-      errors.push('approver_id must be 3-64 lowercase alphanumeric/._- chars');
-    }
+  if (typeof payload.approver_id !== 'string' || !ACTOR_ID_RE.test(payload.approver_id)) {
+    errors.push('approver_id is required and must be 3-64 lowercase alphanumeric/._- chars');
   }
   if (!ALLOWED_CHANGE_SCOPES.includes(payload.change_scope)) {
     errors.push(`change_scope must be one of: ${ALLOWED_CHANGE_SCOPES.join(', ')}`);
@@ -135,7 +133,7 @@ export function validateChangeRequest(payload) {
   }
 
   // RCM-02: Segregation of Duties — requester cannot self-approve.
-  if (payload.approver_id !== undefined && payload.approver_id === payload.requester_id) {
+  if (payload.approver_id === payload.requester_id) {
     return {
       valid: false,
       status: 403,
@@ -231,7 +229,7 @@ export function processJiraWebhook({ rawBody, signatureHeader, secret, ticketSto
   const store = ticketStore ?? createMockTicketStore();
   const { duplicate, ticket } = store.upsert(payload.change_id, {
     requester_id: payload.requester_id,
-    approver_id: payload.approver_id ?? null,
+    approver_id: payload.approver_id,
     change_scope: payload.change_scope,
     service_tier: payload.service_tier,
     decision,

@@ -2,6 +2,7 @@
 // Offline Governance, Security, XML Model, DMN Parity & BPMN Graph Mining Test Suite (Zero-Dep node:test)
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,16 +35,21 @@ import {
 import {
   CHG01_MILESTONE_NODE_MAP,
   INC01_MILESTONE_NODE_MAP,
+  INC01_SLA_BY_SEVERITY_MS,
   SLA_THRESHOLDS_MS,
   checkTraceConformanceAgainstBpmn,
+  computeEventLogSha256,
   extractBpmnTransitionGraph,
   loadBpmnTransitionGraph,
   mineEventLog,
+  validateEventLogDataset,
+  verifyEventLogIntegrity,
 } from '../automation/event-log-miner.mjs';
 import {
   DEFAULT_CHG_COUNT,
   DEFAULT_INC_COUNT,
   DEFAULT_SEED,
+  buildEventLogManifest,
   generateSyntheticLog,
 } from '../automation/generate-synthetic-log.mjs';
 import {
@@ -205,17 +211,26 @@ test('RCM-05: BPMN boundary rules, CHG-01 -> INC-01 CallActivity contract, and s
   assert.match(chgXml, /id="Task_VerifyReleaseHealth_01"/);
   assert.match(chgXml, /id="Throw_CompRollback_01"/);
 
-  // Sanitized D7 n8n JSON blueprint guarantees (active=false, outbound disabled=true, meta.error_router_required=true, zero REPLACE_ME)
+  // Sanitized D7 n8n JSON blueprint guarantees (active=false, outbound disabled=true, error_router_required=true, zero REPLACE_ME, no expression in settings.errorWorkflow, explicit 401/403/400 Respond to Webhook nodes)
   const n8nRaw = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8');
   const n8nJson = JSON.parse(n8nRaw);
   assert.equal(n8nJson.active, false);
   assert.equal(n8nJson.meta?.error_router_required, true);
+  assert.ok(
+    !String(n8nJson.settings?.errorWorkflow ?? '').startsWith('={{'),
+    'settings.errorWorkflow must not be an un-evaluated expression',
+  );
   assert.doesNotMatch(n8nRaw, /REPLACE_ME/i);
   assert.match(n8nRaw, /\$env\.JIRA_WEBHOOK_SECRET/);
   assert.doesNotMatch(n8nRaw, /https?:\/\/[a-z0-9.-]+\.[a-z]{2,}/i, 'Blueprint must not contain hardcoded FQDNs');
   const httpNodes = n8nJson.nodes.filter((n) => n.type === 'n8n-nodes-base.httpRequest');
   assert.equal(httpNodes.length, 2);
   assert.ok(httpNodes.every((n) => n.disabled === true), 'All outbound HTTP nodes must be disabled=true');
+  const respondNodes = n8nJson.nodes.filter((n) => n.type === 'n8n-nodes-base.respondToWebhook');
+  const respondCodes = new Set(respondNodes.map((n) => n.parameters?.options?.responseCode));
+  assert.ok(respondCodes.has(401), 'Blueprint must have a 401 Respond to Webhook node');
+  assert.ok(respondCodes.has(403), 'Blueprint must have a 403 Respond to Webhook node');
+  assert.ok(respondCodes.has(400), 'Blueprint must have a 400 Respond to Webhook node');
   assert.equal(
     n8nJson.connections['Notify CAB Review Channel (Disabled in Template)']?.main?.[0]?.[0]?.node,
     'Create Auditable Jira Change Ticket (Disabled in Template)',
@@ -842,18 +857,18 @@ test('Ola 3a: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresh
     { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'COMPENSATED_AND_ESCALATED', start_ts: min(1430), complete_ts: min(1435), resource: 'sre-1', outcome: 'rolled_back' },
     { case_id: 'CHG-BREACH-24H', process_id: 'CHG-01', activity: 'CLOSED', start_ts: min(1435), complete_ts: new Date(t0 + SLA_THRESHOLDS_MS['CHG-01'] + 1).toISOString(), resource: 'sre-1', outcome: 'rolled_back' },
 
-    // INC-EXACT-30M (conformant SEV-1, response/containment exactly 30m -> NOT breached, linked to CHG-BREACH-24H)
-    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(1432), complete_ts: min(1433), resource: 'alert', linked_change_id: 'CHG-BREACH-24H' },
-    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(1435), complete_ts: min(1437), resource: 'dmn' },
-    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(1450), complete_ts: min(1462), resource: 'sec-1' },
-    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'PIR_PUBLISHED', start_ts: min(1500), complete_ts: min(1520), resource: 'sec-1' },
-    { case_id: 'INC-EXACT-30M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(1520), complete_ts: min(1525), resource: 'sec-1' },
+    // INC-EXACT-15M (conformant SEV-1, response/containment exactly 15m -> NOT breached, linked to CHG-BREACH-24H)
+    { case_id: 'INC-EXACT-15M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(1432), complete_ts: min(1433), resource: 'alert', linked_change_id: 'CHG-BREACH-24H' },
+    { case_id: 'INC-EXACT-15M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(1434), complete_ts: min(1435), resource: 'dmn', dmn_rule: 'DMN-02 R1', outcome: 'SEV-1' },
+    { case_id: 'INC-EXACT-15M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(1437), complete_ts: min(1447), resource: 'sec-1' },
+    { case_id: 'INC-EXACT-15M', process_id: 'INC-01', activity: 'PIR_PUBLISHED', start_ts: min(1500), complete_ts: min(1520), resource: 'sec-1' },
+    { case_id: 'INC-EXACT-15M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(1520), complete_ts: min(1525), resource: 'sec-1' },
 
-    // INC-BREACH-30M (non-conformant: skips PIR_PUBLISHED; response/containment = 31m -> breached; orphan linked_change_id)
-    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(100), complete_ts: min(101), resource: 'alert', linked_change_id: 'CHG-ORPHAN-9999' },
-    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(102), complete_ts: min(104), resource: 'dmn' },
-    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(120), complete_ts: min(131), resource: 'sec-1' },
-    { case_id: 'INC-BREACH-30M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(132), complete_ts: min(135), resource: 'sec-1' },
+    // INC-BREACH-16M (non-conformant: skips PIR_PUBLISHED; SEV-1 response/containment = 16m -> breached; orphan linked_change_id)
+    { case_id: 'INC-BREACH-16M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(100), complete_ts: min(101), resource: 'alert', linked_change_id: 'CHG-ORPHAN-9999' },
+    { case_id: 'INC-BREACH-16M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(102), complete_ts: min(104), resource: 'dmn', dmn_rule: 'DMN-02 R1', outcome: 'SEV-1' },
+    { case_id: 'INC-BREACH-16M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(108), complete_ts: min(116), resource: 'sec-1' },
+    { case_id: 'INC-BREACH-16M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(117), complete_ts: min(120), resource: 'sec-1' },
   ];
 
   const report = mineEventLog(fixture, { minCases: 1 });
@@ -868,10 +883,10 @@ test('Ola 3a: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresh
   assert.equal(chgExact.conformant, true);
   assert.equal(chgExact.fitness, 1);
 
-  // Exact SLA breaches: only CHG-BREACH-24H and INC-BREACH-30M
+  // Exact SLA breaches: only CHG-BREACH-24H and INC-BREACH-16M
   assert.equal(report.sla_breaches.total_breaches, 2);
   const breachedIds = new Set(report.sla_breaches.breached_cases.map((b) => b.case_id));
-  assert.deepEqual(breachedIds, new Set(['CHG-BREACH-24H', 'INC-BREACH-30M']));
+  assert.deepEqual(breachedIds, new Set(['CHG-BREACH-24H', 'INC-BREACH-16M']));
 
   // DFG top bottleneck must be RISK_EVALUATED -> APPROVAL_GRANTED (~23h avg wait)
   assert.equal(report.dfg.top_bottlenecks[0].from, 'RISK_EVALUATED');
@@ -879,19 +894,21 @@ test('Ola 3a: exact Waiting vs Service vs Lead Time, DFG bottlenecks, SLA thresh
   assert.equal(report.dfg.top_bottlenecks[0].frequency, 2);
   assert.equal(report.dfg.top_bottlenecks[0].avg_wait_ms, ((1380 + 1400) / 2) * 60_000);
 
-  // INC-01 conformance: INC-EXACT-30M conforms, INC-BREACH-30M fails with illegal_transition:CONTAINED->CLOSED
+  // INC-01 conformance: INC-EXACT-15M conforms, INC-BREACH-16M fails with illegal_transition + missing PIR
   assert.equal(report.conformance.by_process['INC-01'].conformant_cases, 1);
   assert.equal(report.conformance.by_process['INC-01'].conformance_pct, 50);
-  const incViol = report.conformance.non_conformant_cases.find((n) => n.case_id === 'INC-BREACH-30M');
+  const incViol = report.conformance.non_conformant_cases.find((n) => n.case_id === 'INC-BREACH-16M');
   assert.ok(incViol.violations.includes('illegal_transition:CONTAINED->CLOSED'));
-  assert.equal(incViol.fitness, 0.8); // 4 events => 5 checks, 1 violation => 1 - 1/5 = 0.8
+  assert.ok(incViol.violations.includes('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED'));
 
-  // CHG <-> INC correlation
+  // CHG <-> INC correlation: time_to_incident_ms measured from CHANGE_DEPLOYED (1430m -> 1432m = 2m = 120_000ms)
   assert.equal(report.chg_inc_correlation.linked_incidents_count, 2);
   assert.equal(report.chg_inc_correlation.distinct_changes_causing_incidents, 1);
   assert.equal(report.chg_inc_correlation.change_failure_correlation_pct, 50);
   assert.equal(report.chg_inc_correlation.orphan_links.length, 1);
   assert.equal(report.chg_inc_correlation.orphan_links[0].linked_change_id, 'CHG-ORPHAN-9999');
+  const linkedPair = report.chg_inc_correlation.pairs.find((p) => p.incident_case_id === 'INC-EXACT-15M');
+  assert.equal(linkedPair.time_to_incident_ms, 2 * 60_000);
 
   // Fail-closed on inverted or invalid timestamps
   assert.throws(
@@ -977,5 +994,316 @@ test('Ola 3a: deterministic 0-deps SVG renderer matches committed docs/diagrams/
     assert.throws(() => renderModelFileToSvg(linkPath), /Symlink rejected/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Ola 4a: IPE-01 event-log.schema.json, SHA-256 manifest verification, and RCM-02 mandatory approver_id', () => {
+  // 1. event-log.schema.json exists, is valid Draft 2020-12 JSON Schema, and matches sample-event-log.json
+  const schemaPath = path.join(REPO_ROOT, 'automation', 'schemas', 'event-log.schema.json');
+  const eventLogSchema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+  assert.equal(eventLogSchema.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.ok(eventLogSchema.required.includes('events'));
+
+  const sampleRaw = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.json'), 'utf8');
+  const sampleDataset = JSON.parse(sampleRaw);
+  const valOk = validateEventLogDataset(sampleDataset);
+  assert.equal(valOk.valid, true, JSON.stringify(valOk.errors));
+
+  // Negative schema test: unexpected field & mismatched cases_summary
+  const badDataset = { ...sampleDataset, extra_rogue: true };
+  assert.equal(validateEventLogDataset(badDataset).valid, false);
+  const badCounts = { ...sampleDataset, cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 } };
+  assert.equal(validateEventLogDataset(badCounts).valid, false);
+
+  // SHA-256 manifest & fail-closed tamper detection
+  const manifest = buildEventLogManifest(sampleDataset, 'sample-event-log.json');
+  assert.match(manifest.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(manifest.sha256, computeEventLogSha256(sampleRaw));
+  assert.equal(verifyEventLogIntegrity(sampleRaw, manifest.sha256).valid, true);
+  assert.equal(verifyEventLogIntegrity(`${sampleRaw} `, manifest.sha256).valid, false);
+  assert.equal(verifyEventLogIntegrity(sampleRaw, 'not-a-sha256').valid, false);
+
+  // 2. RCM-02 SoD: approver_id is now mandatory in schema and webhook-handler (no bypass by omission)
+  const chgSchema = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'automation', 'schemas', 'change-request.schema.json'), 'utf8'),
+  );
+  assert.ok(chgSchema.required.includes('approver_id'), 'change-request.schema.json must require approver_id');
+
+  const missingApprover = {
+    change_id: 'CHG-2026-9099',
+    requester_id: 'alice.eng',
+    change_scope: 'standard_config',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-2',
+    summary: 'Attempt to bypass SoD by omitting approver_id',
+  };
+  const valMissing = validateChangeRequest(missingApprover);
+  assert.equal(valMissing.valid, false);
+  assert.equal(valMissing.status, 400);
+  assert.equal(valMissing.code, 'SCHEMA_VALIDATION_FAILED');
+
+  const rawMissing = JSON.stringify(missingApprover);
+  const sigMissing = computeHmacSignature(rawMissing, TEST_SECRET);
+  const whMissing = processJiraWebhook({ rawBody: rawMissing, signatureHeader: sigMissing, secret: TEST_SECRET });
+  assert.equal(whMissing.status, 400);
+  assert.equal(whMissing.code, 'SCHEMA_VALIDATION_FAILED');
+});
+
+test('Ola 4a: Process Mining severity-based INC-01 SLA, concurrent flow_efficiency <= 100%, and RCM-05 PIR conformance', () => {
+  const t0 = Date.parse('2026-12-01T00:00:00.000Z');
+  const min = (m) => new Date(t0 + m * 60_000).toISOString();
+
+  // 1. Severity-based INC-01 SLA (SEV-1: 15m, SEV-2: 2h, SEV-3: 1BD=8h)
+  assert.equal(INC01_SLA_BY_SEVERITY_MS['SEV-1'], 15 * 60_000);
+  assert.equal(INC01_SLA_BY_SEVERITY_MS['SEV-2'], 120 * 60_000);
+  assert.equal(INC01_SLA_BY_SEVERITY_MS['SEV-3'], 480 * 60_000);
+
+  const sevFixture = [
+    // SEV-1 resolved in 25m -> BREACHED (> 15m)
+    { case_id: 'INC-SEV1-25M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(0), complete_ts: min(1), resource: 'alert', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'INC-SEV1-25M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(2), complete_ts: min(3), resource: 'dmn', dmn_rule: 'DMN-02 R1', outcome: 'SEV-1' },
+    { case_id: 'INC-SEV1-25M', process_id: 'INC-01', activity: 'CONTAINED', start_ts: min(5), complete_ts: min(25), resource: 'sec', dmn_rule: null, outcome: 'contained' },
+    { case_id: 'INC-SEV1-25M', process_id: 'INC-01', activity: 'PIR_PUBLISHED', start_ts: min(30), complete_ts: min(40), resource: 'sec', dmn_rule: null, outcome: 'pir_published' },
+    { case_id: 'INC-SEV1-25M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(41), complete_ts: min(42), resource: 'sec', dmn_rule: null, outcome: 'success' },
+
+    // SEV-2 resolved in 45m -> NOT breached (<= 2h)
+    { case_id: 'INC-SEV2-45M', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(0), complete_ts: min(1), resource: 'alert', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'INC-SEV2-45M', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(2), complete_ts: min(3), resource: 'dmn', dmn_rule: 'DMN-02 R2', outcome: 'SEV-2' },
+    { case_id: 'INC-SEV2-45M', process_id: 'INC-01', activity: 'REMEDIATED', start_ts: min(10), complete_ts: min(45), resource: 'sre', dmn_rule: null, outcome: 'remediated' },
+    { case_id: 'INC-SEV2-45M', process_id: 'INC-01', activity: 'PIR_PUBLISHED', start_ts: min(50), complete_ts: min(60), resource: 'sre', dmn_rule: null, outcome: 'pir_published' },
+    { case_id: 'INC-SEV2-45M', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(61), complete_ts: min(62), resource: 'sre', dmn_rule: null, outcome: 'success' },
+
+    // SEV-3 logged in 3h (180m) -> NOT breached (<= 8h)
+    { case_id: 'INC-SEV3-3H', process_id: 'INC-01', activity: 'ALERT_RECEIVED', start_ts: min(0), complete_ts: min(1), resource: 'alert', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'INC-SEV3-3H', process_id: 'INC-01', activity: 'SEVERITY_CLASSIFIED', start_ts: min(2), complete_ts: min(3), resource: 'dmn', dmn_rule: 'DMN-02 R4', outcome: 'SEV-3' },
+    { case_id: 'INC-SEV3-3H', process_id: 'INC-01', activity: 'MINOR_LOGGED', start_ts: min(170), complete_ts: min(180), resource: 'sre', dmn_rule: null, outcome: 'logged' },
+    { case_id: 'INC-SEV3-3H', process_id: 'INC-01', activity: 'CLOSED', start_ts: min(181), complete_ts: min(182), resource: 'sre', dmn_rule: null, outcome: 'success' },
+
+    // Concurrent overlapping activities in a 10m window -> flow_efficiency_pct must NEVER exceed 100%
+    { case_id: 'CHG-CONC-01', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: min(0), complete_ts: min(6), resource: 'eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-CONC-01', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: min(0), complete_ts: min(6), resource: 'dmn', dmn_rule: 'DMN-01 R8', outcome: 'LOW' },
+    { case_id: 'CHG-CONC-01', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: min(2), complete_ts: min(8), resource: 'auto', dmn_rule: null, outcome: 'AUTO_STANDARD' },
+    { case_id: 'CHG-CONC-01', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: min(4), complete_ts: min(10), resource: 'pipe', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-CONC-01', process_id: 'CHG-01', activity: 'CLOSED', start_ts: min(4), complete_ts: min(10), resource: 'auto', dmn_rule: null, outcome: 'success' },
+  ];
+
+  const rep = mineEventLog(sevFixture, { minCases: 1 });
+  assert.equal(rep.case_metrics.find((c) => c.case_id === 'INC-SEV1-25M').sla_breached, true);
+  assert.equal(rep.case_metrics.find((c) => c.case_id === 'INC-SEV2-45M').sla_breached, false);
+  assert.equal(rep.case_metrics.find((c) => c.case_id === 'INC-SEV3-3H').sla_breached, false);
+
+  const conc = rep.case_metrics.find((c) => c.case_id === 'CHG-CONC-01');
+  assert.equal(conc.lead_time_ms, 10 * 60_000);
+  assert.equal(conc.active_time_ms, 10 * 60_000);
+  assert.equal(conc.flow_efficiency_pct, 100);
+
+  // 2. RCM-05 false-positive closure: Boundary_SlaUpdate_02 path without PIR_PUBLISHED MUST fail conformance
+  const incGraph = loadBpmnTransitionGraph(
+    path.join(BPMN_DIR, 'INC-01-incident-triage-escalation.bpmn'),
+    INC01_MILESTONE_NODE_MAP,
+  );
+  const pirBypassViaSla = checkTraceConformanceAgainstBpmn(
+    ['ALERT_RECEIVED', 'SEVERITY_CLASSIFIED', 'REMEDIATED', 'SLA_UPDATE_SENT', 'CLOSED'],
+    incGraph,
+  );
+  assert.equal(pirBypassViaSla.conformant, false);
+  assert.ok(pirBypassViaSla.violations.includes('missing_mandatory_milestone:PIR_PUBLISHED_before_CLOSED'));
+  assert.ok(pirBypassViaSla.violations.includes('illegal_transition:SLA_UPDATE_SENT->CLOSED'));
+});
+
+test('Ola 4a: DMN 1.5 engine XML hardening, DRD sibling isolation, PRIORITY intervals, defaultOutputEntry, and non-greedy not()', () => {
+  // 1. Single-pass entity decoding (no double-unescaping &#x26;lt; -> <)
+  const entRoot = parseXmlStrict('<root><text>&#x26;lt;</text></root>');
+  assert.equal(entRoot.children[0].text, '&lt;');
+
+  // 2. Invalid numeric codepoint throws controlled Error (not uncaught RangeError)
+  assert.throws(
+    () => parseXmlStrict('<root><text>&#x99999999;</text></root>'),
+    (err) => !(err instanceof RangeError) && /Invalid XML numeric character reference/i.test(err.message),
+  );
+
+  // 3. UTF-8 BOM support & DOCTYPE inside comment does not false-positive
+  const bomAndComment = parseXmlStrict('\uFEFF<!-- <!DOCTYPE benign> --><definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"/>');
+  assert.equal(bomAndComment.localName, 'definitions');
+
+  // 4. MAX_XML_ELEMENTS cap
+  const tooMany = `<root>${'<a/>'.repeat(10_005)}</root>`;
+  assert.throws(() => parseXmlStrict(tooMany), /XML element count exceeds/i);
+
+  // 5. OMG DMN 1.5 namespace validation rejects foreign namespace
+  assert.throws(
+    () => parseDmnModel('<evil:definitions xmlns:evil="http://evil.example"><evil:decision id="D1"><evil:decisionTable id="T1"/></evil:decision></evil:definitions>'),
+    /Invalid or missing OMG DMN 1\.5 namespace/i,
+  );
+
+  // 6. DRD sibling ctx isolation: Top -> {A, B}; A output must NOT leak into B
+  const siblingDrd = parseDmnModel(`<?xml version="1.0" encoding="UTF-8"?>
+  <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+    <decision id="Dec_A" name="secret_a">
+      <variable id="VA" name="secret_a" typeRef="string"/>
+      <decisionTable id="DT_A" hitPolicy="FIRST">
+        <input id="IA"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="OA" name="v" typeRef="string"/>
+        <rule id="RA"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>"LEAKED"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <decision id="Dec_B" name="res_b">
+      <variable id="VB" name="res_b" typeRef="string"/>
+      <decisionTable id="DT_B" hitPolicy="FIRST">
+        <input id="IB"><inputExpression typeRef="string"><text>secret_a</text></inputExpression></input>
+        <output id="OB" name="v" typeRef="string"><defaultOutputEntry><text>"ISOLATED"</text></defaultOutputEntry></output>
+        <rule id="RB"><inputEntry><text>"LEAKED"</text></inputEntry><outputEntry><text>"CONTAMINATED"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+    <decision id="Dec_Top" name="top">
+      <informationRequirement id="IR1"><requiredDecision href="#Dec_A"/></informationRequirement>
+      <informationRequirement id="IR2"><requiredDecision href="#Dec_B"/></informationRequirement>
+      <decisionTable id="DT_Top" hitPolicy="FIRST">
+        <input id="IT1"><inputExpression typeRef="string"><text>res_b</text></inputExpression></input>
+        <output id="OT" name="v" typeRef="string"/>
+        <rule id="RT1"><inputEntry><text>"ISOLATED"</text></inputEntry><outputEntry><text>"PASS"</text></outputEntry></rule>
+        <rule id="RT2"><inputEntry><text>"CONTAMINATED"</text></inputEntry><outputEntry><text>"FAIL"</text></outputEntry></rule>
+      </decisionTable>
+    </decision>
+  </definitions>`);
+  assert.equal(evaluateDmnDecision(siblingDrd, 'Dec_Top', { x: 1 }).output, 'PASS');
+
+  // 7. compareByPriority with interval/comparator <outputValues>
+  const prioInterval = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_PI"><decisionTable id="T_PI" hitPolicy="PRIORITY">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="score" typeRef="number"><outputValues><text>[0..10], &gt; 10</text></outputValues></output>
+        <rule id="R1"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>25</text></outputEntry></rule>
+        <rule id="R2"><inputEntry><text>&gt; 0</text></inputEntry><outputEntry><text>5</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.equal(evaluateDmnTable(prioInterval, { x: 1 }).output, 5);
+
+  // 8. buildDefaultOutput must NOT hijack catch-all rule with matched:true ignoring <defaultOutputEntry>
+  const defaultVsCatchAll = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_DC"><decisionTable id="T_DC" hitPolicy="FIRST">
+        <input id="I1"><inputExpression typeRef="boolean"><text>flag</text></inputExpression></input>
+        <output id="O1" name="res" typeRef="string"><defaultOutputEntry><text>"FAIL_CLOSED"</text></defaultOutputEntry></output>
+        <rule id="R1"><inputEntry><text>true</text></inputEntry><outputEntry><text>"OK"</text></outputEntry></rule>
+        <rule id="R2"><inputEntry><text>-</text></inputEntry><outputEntry><text>"CATCH_ALL"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  const invalidRes = evaluateDmnTable(defaultVsCatchAll, { flag: 'not-a-bool' }, { enforceCompleteDomain: true });
+  assert.equal(invalidRes.matched, false);
+  assert.equal(invalidRes.ruleId, null);
+  assert.equal(invalidRes.output, 'FAIL_CLOSED');
+
+  // 9. Non-greedy not(1), not(2) and ISO-31-11 half-open intervals inside not(...)
+  assert.equal(evalFeelUnaryTest('not(1), not(2)', 1), true);
+  assert.equal(evalFeelUnaryTest('not(1), not(2)', 2), true);
+  assert.equal(evalFeelUnaryTest('not(1), not(2)', 3), true);
+  assert.equal(evalFeelUnaryTest('not(1, 2)', 1), false);
+  assert.equal(evalFeelUnaryTest('not(1, 2)', 3), true);
+  assert.equal(evalFeelUnaryTest('not([1..5))', 3), false);
+  assert.equal(evalFeelUnaryTest('not([1..5))', 5), true);
+  assert.equal(evalFeelUnaryTest('not((1..5])', 1), true);
+  assert.equal(evalFeelUnaryTest('not((1..5])', 5), false);
+});
+
+test('Ola 4a: SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, labelBounds.width wrapping, and n8n D7 DMN-01 R1..R8 parity', () => {
+  // 1. Regular subProcess has solid border; event subProcess has dashed border; icons & default slash rendered
+  const sampleBpmn = `<?xml version="1.0" encoding="UTF-8"?>
+  <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI">
+    <bpmn:process id="P1">
+      <bpmn:startEvent id="SE_Msg" name="Incoming message"><bpmn:messageEventDefinition/></bpmn:startEvent>
+      <bpmn:subProcess id="Sub_Regular" name="Regular SubProcess"/>
+      <bpmn:subProcess id="Sub_Event" name="Event SubProcess" triggeredByEvent="true"/>
+      <bpmn:boundaryEvent id="BE_Timer" attachedToRef="Sub_Regular" cancelActivity="false"><bpmn:timerEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:boundaryEvent id="BE_Err" attachedToRef="Sub_Regular"><bpmn:errorEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:boundaryEvent id="BE_Esc" attachedToRef="Sub_Regular"><bpmn:escalationEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:boundaryEvent id="BE_Comp" attachedToRef="Sub_Regular"><bpmn:compensateEventDefinition/></bpmn:boundaryEvent>
+      <bpmn:parallelGateway id="GW_And"/>
+      <bpmn:inclusiveGateway id="GW_Or"/>
+      <bpmn:exclusiveGateway id="GW_Xor" default="SF_Def"/>
+      <bpmn:sequenceFlow id="SF_Def" name="Very long default flow label that must wrap cleanly" sourceRef="GW_Xor" targetRef="Sub_Regular"/>
+    </bpmn:process>
+    <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="Pl1" bpmnElement="P1">
+      <bpmndi:BPMNShape id="Sh_SE" bpmnElement="SE_Msg"><dc:Bounds x="20" y="20" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_SubR" bpmnElement="Sub_Regular"><dc:Bounds x="80" y="20" width="160" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_SubE" bpmnElement="Sub_Event"><dc:Bounds x="80" y="120" width="160" height="80"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_T" bpmnElement="BE_Timer"><dc:Bounds x="100" y="82" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_E" bpmnElement="BE_Err"><dc:Bounds x="140" y="82" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_Esc" bpmnElement="BE_Esc"><dc:Bounds x="180" y="82" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_C" bpmnElement="BE_Comp"><dc:Bounds x="210" y="82" width="36" height="36"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_And" bpmnElement="GW_And"><dc:Bounds x="280" y="20" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_Or" bpmnElement="GW_Or"><dc:Bounds x="350" y="20" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Sh_Xor" bpmnElement="GW_Xor"><dc:Bounds x="420" y="20" width="50" height="50"/></bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Ed_Def" bpmnElement="SF_Def">
+        <di:waypoint x="420" y="45"/><di:waypoint x="240" y="45"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="290" y="25" width="70" height="40"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+  </bpmn:definitions>`;
+  const svg = renderBpmnToSvg(sampleBpmn);
+  const regSubBlock = svg.match(/<g data-element-id="Sub_Regular"[\s\S]*?<\/g>/)?.[0] ?? '';
+  const evtSubBlock = svg.match(/<g data-element-id="Sub_Event"[\s\S]*?<\/g>/)?.[0] ?? '';
+  assert.doesNotMatch(regSubBlock, /stroke-dasharray/, 'Regular subProcess must use solid border');
+  assert.match(evtSubBlock, /stroke-dasharray="6 3"/, 'Event subProcess must use dashed border');
+  for (const icon of ['message', 'timer', 'error', 'escalation', 'compensate', 'parallel', 'inclusive', 'exclusive', 'default-flow']) {
+    assert.ok(svg.includes(`data-icon="${icon}"`), `SVG must render BPMN 2.0.2 icon '${icon}'`);
+  }
+  const edgeBlock = svg.match(/<g data-element-id="SF_Def"[\s\S]*?<\/g>/)?.[0] ?? '';
+  const tspanCount = (edgeBlock.match(/<tspan\b/g) ?? []).length;
+  assert.ok(tspanCount >= 2, 'Narrow labelBounds.width must wrap edge label into multiple <tspan> lines');
+
+  // 2. Execute n8n D7 Code node directly to verify Buffer/string rawBody, 401/403/400 status (no throws), and full DMN-01 R1..R8 parity
+  const n8nJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8'));
+  const codeNode = n8nJson.nodes.find((n) => n.id === 'node-hmac-sod-dmn');
+  const runCodeNode = (inputJson) => {
+    const fn = new Function('require', '$env', '$input', codeNode.parameters.jsCode);
+    return fn(
+      (mod) => {
+        if (mod === 'node:crypto') return crypto;
+        throw new Error(`Unexpected require: ${mod}`);
+      },
+      { JIRA_WEBHOOK_SECRET: TEST_SECRET },
+      { first: () => ({ json: inputJson }) },
+    )[0].json;
+  };
+
+  // Missing/bad signature -> 401 without throwing
+  const basePayload = {
+    change_id: 'CHG-2026-4401',
+    requester_id: 'dev.nora',
+    approver_id: 'cab.elena',
+    change_scope: 'application_code',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-2',
+    summary: 'Verify full DMN-01 parity in n8n blueprint',
+  };
+  const rawStr = JSON.stringify(basePayload);
+  const rawBuf = Buffer.from(rawStr, 'utf8');
+  const validSig = computeHmacSignature(rawBuf, TEST_SECRET);
+
+  assert.equal(runCodeNode({ rawBody: rawStr, headers: { 'x-signature-256': 'sha256=00' } })._httpStatus, 401);
+  assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-signature-256': validSig } })._httpStatus, 200);
+  assert.equal(runCodeNode({ rawBody: rawBuf, headers: { 'x-signature-256': validSig } }).decision.dmn_rule, 'DMN-01 R6');
+
+  // Self-approval -> 403 without throwing
+  const sodRaw = JSON.stringify({ ...basePayload, approver_id: basePayload.requester_id });
+  assert.equal(runCodeNode({ rawBody: sodRaw, headers: { 'x-signature-256': computeHmacSignature(sodRaw, TEST_SECRET) } })._httpStatus, 403);
+
+  // Full 72-state DMN-01 R1..R8 parity with canonical XML evaluator
+  for (const scope of ALLOWED_CHANGE_SCOPES) {
+    for (const reg of [true, false]) {
+      for (const rb of [true, false]) {
+        for (const tier of ALLOWED_SERVICE_TIERS) {
+          const p = { ...basePayload, change_scope: scope, touches_regulated_data: reg, has_automated_rollback: rb, service_tier: tier };
+          const r = JSON.stringify(p);
+          const out = runCodeNode({ rawBody: r, headers: { 'x-signature-256': computeHmacSignature(r, TEST_SECRET) } });
+          assert.equal(out._httpStatus, 200);
+          assert.deepEqual(out.decision, evaluateChangeRisk(p), `n8n DMN-01 parity mismatch for ${JSON.stringify(p)}`);
+        }
+      }
+    }
   }
 });
