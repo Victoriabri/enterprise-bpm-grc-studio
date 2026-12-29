@@ -21,7 +21,7 @@ const ISO_INTERVAL_STICKY_RE = /[\[\(\]]\s*-?(?:\d+(?:\.\d+)?|\.\d+)\s*\.\.\s*-?
 const ISO_INTERVAL_FULL_RE = /^([\[\(\]])\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*\.\.\s*(-?(?:\d+(?:\.\d+)?|\.\d+))\s*([\]\)\[])$/;
 const FEEL_STRING_RE = /^"(?:[^"\\]|\\.)*"$/;
 const FEEL_CMP_RE = /^(<=|>=|<|>|=(?!=))\s*(.+)$/;
-const SIMPLE_INPUT_EXPR_RE = /^[A-Za-z_][A-Za-z0-9_ ]*(?:\.[A-Za-z_][A-Za-z0-9_ ]*)*$/;
+export const SIMPLE_INPUT_EXPR_RE = /^[A-Za-z_][A-Za-z0-9_ ]*(?:\.[A-Za-z_][A-Za-z0-9_ ]*)*$/;
 
 const XML10_FORBIDDEN_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/;
 const UNPAIRED_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -140,7 +140,6 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     Object.assign(Object.create(null), {
       '': '',
       xml: 'http://www.w3.org/XML/1998/namespace',
-      xmlns: 'http://www.w3.org/2000/xmlns/',
     }),
   ];
   let root = null;
@@ -327,6 +326,9 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     }
 
     const tagPrefix = prefixOf(tagName);
+    if (tagPrefix === 'xmlns') {
+      throw new Error(`Reserved XML namespace prefix 'xmlns' is forbidden on element <${tagName}> in ${fileLabel}`);
+    }
     if (tagPrefix && !curNs[tagPrefix]) {
       throw new Error(`Undeclared XML namespace prefix '${tagPrefix}' on <${tagName}> in ${fileLabel}`);
     }
@@ -1097,8 +1099,11 @@ function buildDefaultOutput(table) {
     if (table.aggregation) {
       if (hasAnyDefault && table.outputs.length === 1) {
         const defVal = table.outputs[0].defaultValue;
-        // OMG DMN 1.5 §8.2.11 Table 36 & §8.3.2: apply aggregation to [defaultValue]
+        // OMG DMN 1.5 §8.3.2: numeric defaultOutputEntry is returned directly on COUNT (e.g. 0); non-numeric counts as 1
         if (table.aggregation === 'COUNT') {
+          if (typeof defVal === 'number' && Number.isFinite(defVal)) {
+            return { ruleId: null, matched: false, output: defVal };
+          }
           return { ruleId: null, matched: false, output: 1 };
         }
         if (table.aggregation === 'SUM') {

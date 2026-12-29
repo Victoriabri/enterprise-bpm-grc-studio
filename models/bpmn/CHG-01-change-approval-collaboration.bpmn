@@ -5,6 +5,7 @@
   Origin: 100% synthetic enterprise reference architecture
 -->
 <bpmn:definitions
+  xmlns="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
   xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
   xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
@@ -240,8 +241,16 @@
       <bpmn:documentation>Validates constant-time HMAC signature, strict JSON schema, and Segregation of Duties (requester != approver, RCM-01/RCM-02).</bpmn:documentation>
       <bpmn:incoming>SF_G01</bpmn:incoming>
       <bpmn:outgoing>SF_G02</bpmn:outgoing>
+      <bpmn:ioSpecification id="IOSpec_VerifyHmacSod_01">
+        <bpmn:dataInput id="DI_RfcPayload_01" name="RFC Payload"/>
+        <bpmn:inputSet id="IS_VerifyHmacSod_01">
+          <bpmn:dataInputRefs>DI_RfcPayload_01</bpmn:dataInputRefs>
+        </bpmn:inputSet>
+        <bpmn:outputSet id="OS_VerifyHmacSod_01"/>
+      </bpmn:ioSpecification>
       <bpmn:dataInputAssociation id="DIA_RfcPayload_01">
         <bpmn:sourceRef>DataObj_RfcPayload_01</bpmn:sourceRef>
+        <bpmn:targetRef>DI_RfcPayload_01</bpmn:targetRef>
       </bpmn:dataInputAssociation>
     </bpmn:serviceTask>
 

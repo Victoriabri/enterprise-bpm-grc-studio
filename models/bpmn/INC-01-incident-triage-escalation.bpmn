@@ -5,6 +5,7 @@
   Origin: 100% synthetic enterprise reference architecture
 -->
 <bpmn:definitions
+  xmlns="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
   xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
   xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
   xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"

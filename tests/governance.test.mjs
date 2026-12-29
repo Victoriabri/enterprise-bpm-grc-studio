@@ -499,7 +499,8 @@ test('RCM-03: DMN-02 Incident Severity independent golden oracle (complete [0..i
       typeof security_or_data_exposure !== 'boolean' ||
       typeof service_outage_tier1 !== 'boolean' ||
       typeof recurrence_7d !== 'number' ||
-      !Number.isFinite(recurrence_7d)
+      !Number.isFinite(recurrence_7d) ||
+      recurrence_7d < 0
     ) {
       return { severity: 'SEV-1', response_sla: '15m_SECURITY_COMMANDER', pir_requirement: 'MANDATORY_PIR_AND_RCM_UPDATE', dmn_rule: 'DMN-02 DEFAULT' };
     }

@@ -48,16 +48,16 @@
     <itemComponent id="IC_CR_Gate" name="approval_gate"><typeRef>tApprovalGate</typeRef></itemComponent>
   </itemDefinition>
 
-  <inputData id="Input_ChangeScope" name="Change Scope">
+  <inputData id="Input_ChangeScope" name="change_scope">
     <variable id="Var_ChangeScope" name="change_scope" typeRef="tChangeScope"/>
   </inputData>
-  <inputData id="Input_RegulatedData" name="Touches Regulated Data">
+  <inputData id="Input_RegulatedData" name="touches_regulated_data">
     <variable id="Var_RegulatedData" name="touches_regulated_data" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_AutoRollback" name="Automated Rollback Verified">
+  <inputData id="Input_AutoRollback" name="has_automated_rollback">
     <variable id="Var_AutoRollback" name="has_automated_rollback" typeRef="boolean"/>
   </inputData>
-  <inputData id="Input_ServiceTier" name="Service Tier">
+  <inputData id="Input_ServiceTier" name="service_tier">
     <variable id="Var_ServiceTier" name="service_tier" typeRef="tServiceTier"/>
   </inputData>
   <knowledgeSource id="KS_ChangePolicy" name="Enterprise Change Governance Policy &amp; RCM-01..06"/>
