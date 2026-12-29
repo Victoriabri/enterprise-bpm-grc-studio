@@ -72,7 +72,7 @@
     </bpmn:exclusiveGateway>
 
     <bpmn:businessRuleTask id="Task_EvalDMN02_02" name="Evaluate incident severity &amp; SLA (DMN-02)">
-      <bpmn:documentation>Invokes DMN-02 PRIORITY decision table fail-closed to assign severity, SLA, and PIR obligation (RCM-03).</bpmn:documentation>
+      <bpmn:documentation>Invokes DMN-02 UNIQUE decision table fail-closed to assign severity, SLA, and PIR obligation (RCM-03).</bpmn:documentation>
       <bpmn:incoming>SF_I01</bpmn:incoming>
       <bpmn:outgoing>SF_I02</bpmn:outgoing>
     </bpmn:businessRuleTask>
@@ -234,19 +234,19 @@
         <dc:Bounds x="440" y="440" width="660" height="185"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Start_Alert_02" bpmnElement="Start_Alert_02">
-        <dc:Bounds x="140" y="205" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="96" y="191" width="90" height="13"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="166" y="214" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="96" y="218" width="66" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Start_EscalatedCall_02" bpmnElement="Start_EscalatedCall_02">
-        <dc:Bounds x="140" y="262" width="36" height="36"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="96" y="297" width="96" height="13"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="166" y="264" width="36" height="36"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="96" y="268" width="66" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_GW_MergeStart_02" bpmnElement="GW_MergeStart_02" isMarkerVisible="true">
-        <dc:Bounds x="220" y="225" width="50" height="50"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="205" y="278" width="80" height="24"/></bpmndi:BPMNLabel>
+        <dc:Bounds x="232" y="232" width="50" height="50"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="217" y="284" width="80" height="24"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_Task_EvalDMN02_02" bpmnElement="Task_EvalDMN02_02">
-        <dc:Bounds x="310" y="210" width="170" height="80"/>
+        <dc:Bounds x="310" y="217" width="170" height="80"/>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Shape_GW_SevRoute_02" bpmnElement="GW_SevRoute_02" isMarkerVisible="true">
         <dc:Bounds x="290" y="495" width="50" height="50"/>
@@ -311,9 +311,9 @@
         <bpmndi:BPMNLabel><dc:Bounds x="1462" y="542" width="92" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="Edge_MF_INC_Alert" bpmnElement="MF_INC_Alert">
-        <di:waypoint x="158" y="140"/>
-        <di:waypoint x="158" y="205"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="166" y="156" width="120" height="20"/></bpmndi:BPMNLabel>
+        <di:waypoint x="184" y="140"/>
+        <di:waypoint x="184" y="214"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="192" y="156" width="120" height="20"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_MF_INC_Update" bpmnElement="MF_INC_Update">
         <di:waypoint x="910" y="770"/>
@@ -323,34 +323,32 @@
         <bpmndi:BPMNLabel><dc:Bounds x="1180" y="786" width="150" height="16"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I01a" bpmnElement="SF_I01a">
-        <di:waypoint x="176" y="223"/>
-        <di:waypoint x="245" y="223"/>
-        <di:waypoint x="245" y="225"/>
+        <di:waypoint x="202" y="232"/>
+        <di:waypoint x="257" y="232"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I01b" bpmnElement="SF_I01b">
-        <di:waypoint x="176" y="280"/>
-        <di:waypoint x="245" y="280"/>
-        <di:waypoint x="245" y="275"/>
+        <di:waypoint x="202" y="282"/>
+        <di:waypoint x="257" y="282"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I01" bpmnElement="SF_I01">
-        <di:waypoint x="270" y="250"/>
-        <di:waypoint x="310" y="250"/>
+        <di:waypoint x="282" y="257"/>
+        <di:waypoint x="310" y="257"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I02" bpmnElement="SF_I02">
-        <di:waypoint x="315" y="290"/>
+        <di:waypoint x="315" y="297"/>
         <di:waypoint x="315" y="495"/>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I_DefaultSev1" bpmnElement="SF_I_DefaultSev1">
-        <di:waypoint x="340" y="505"/>
-        <di:waypoint x="385" y="505"/>
-        <di:waypoint x="385" y="370"/>
+        <di:waypoint x="340" y="520"/>
+        <di:waypoint x="360" y="520"/>
+        <di:waypoint x="360" y="370"/>
         <di:waypoint x="500" y="370"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="392" y="350" width="104" height="16"/></bpmndi:BPMNLabel>
+        <bpmndi:BPMNLabel><dc:Bounds x="368" y="348" width="124" height="20"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I_Sev2" bpmnElement="SF_I_Sev2">
         <di:waypoint x="340" y="520"/>
         <di:waypoint x="440" y="520"/>
-        <bpmndi:BPMNLabel><dc:Bounds x="346" y="526" width="90" height="24"/></bpmndi:BPMNLabel>
+        <bpmndi:BPMNLabel><dc:Bounds x="364" y="526" width="76" height="28"/></bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_SF_I_Sev3" bpmnElement="SF_I_Sev3">
         <di:waypoint x="315" y="545"/>
