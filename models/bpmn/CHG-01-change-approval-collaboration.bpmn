@@ -10,6 +10,7 @@
   xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
   xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:tns="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
   xmlns:inc01="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
   id="Defs_CHG_01"
   targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
@@ -29,12 +30,12 @@
 
   <bpmn:collaboration id="Collab_CHG_01" name="CHG-01 Enterprise Change &amp; CAB Approval Collaboration">
     <bpmn:documentation>Two-pool enterprise change governance collaboration separating Engineering change requesters from Automated Risk Control and CAB reviewers (SoD).</bpmn:documentation>
-    <bpmn:participant id="Pool_Engineering_01" name="Engineering &amp; Change Requester" processRef="Process_Engineering_01"/>
-    <bpmn:participant id="Pool_Governance_01" name="Automated Risk Control &amp; Change Advisory Board (CAB)" processRef="Process_Governance_01"/>
+    <bpmn:participant id="Pool_Engineering_01" name="Engineering &amp; Change Requester" processRef="tns:Process_Engineering_01"/>
+    <bpmn:participant id="Pool_Governance_01" name="Automated Risk Control &amp; Change Advisory Board (CAB)" processRef="tns:Process_Governance_01"/>
 
-    <bpmn:messageFlow id="MF_CHG_Submit" name="Signed Change Request (HMAC-SHA256)" messageRef="Msg_RFC_01" sourceRef="Task_SubmitRFC_01" targetRef="Start_MsgRFC_01"/>
-    <bpmn:messageFlow id="MF_CHG_Approved" name="Approval Token &amp; Release Window" messageRef="Msg_Approved_01" sourceRef="Task_SendApproval_01" targetRef="Catch_Approved_01"/>
-    <bpmn:messageFlow id="MF_CHG_Rejected" name="Rejection / Rework Notice" messageRef="Msg_Rejected_01" sourceRef="Task_SendRejection_01" targetRef="Catch_Rejected_01"/>
+    <bpmn:messageFlow id="MF_CHG_Submit" name="Signed Change Request (HMAC-SHA256)" messageRef="tns:Msg_RFC_01" sourceRef="tns:Task_SubmitRFC_01" targetRef="tns:Start_MsgRFC_01"/>
+    <bpmn:messageFlow id="MF_CHG_Approved" name="Approval Token &amp; Release Window" messageRef="tns:Msg_Approved_01" sourceRef="tns:Task_SendApproval_01" targetRef="tns:Catch_Approved_01"/>
+    <bpmn:messageFlow id="MF_CHG_Rejected" name="Rejection / Rework Notice" messageRef="tns:Msg_Rejected_01" sourceRef="tns:Task_SendRejection_01" targetRef="tns:Catch_Rejected_01"/>
   </bpmn:collaboration>
 
   <bpmn:process id="Process_Engineering_01" name="Engineering Change Submission &amp; Release" isExecutable="false">
@@ -253,13 +254,16 @@
       <bpmn:outgoing>SF_G_Standard</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:userTask id="Task_CabReview_01" name="Perform independent CAB risk &amp; rollback review">
-      <bpmn:documentation>Independent CAB reviewer assesses blast radius, regulated data impact, and rollback readiness.</bpmn:documentation>
+    <bpmn:userTask id="Task_CabReview_01" name="Perform independent CAB risk &amp; rollback review (Dual Approval on R1/DEFAULT)">
+      <bpmn:documentation>Independent CAB reviewer(s) assess blast radius, regulated data impact, and rollback readiness. Parallel multi-instance cardinality=2 enforces CAB_DUAL_APPROVAL for DMN-01 R1 / DEFAULT (RCM-02); single independent approval applies to CAB_REVIEW and PEER_AND_OWNER_APPROVAL.</bpmn:documentation>
       <bpmn:incoming>SF_G_DefaultCab</bpmn:incoming>
       <bpmn:outgoing>SF_G04</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
+        <bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">2</bpmn:loopCardinality>
+      </bpmn:multiInstanceLoopCharacteristics>
     </bpmn:userTask>
 
-    <bpmn:boundaryEvent id="Boundary_CabSlaTimeout_01" name="24h CAB review timeout" attachedToRef="Task_CabReview_01" cancelActivity="true">
+    <bpmn:boundaryEvent id="Boundary_CabSlaTimeout_01" name="24h CAB review timeout" attachedToRef="tns:Task_CabReview_01" cancelActivity="true">
       <bpmn:documentation>Interrupts pending CAB review after 24h to stay synchronized with Pool_Engineering_01 Catch_SlaTimeout_01 and prevent orphan response messages.</bpmn:documentation>
       <bpmn:outgoing>SF_G_CabTimeout</bpmn:outgoing>
       <bpmn:timerEventDefinition id="TimerDef_CabTimeout_01">
@@ -314,6 +318,9 @@
       <bpmn:documentation>Governance terminal state after rejection dispatch.</bpmn:documentation>
       <bpmn:incoming>SF_G08</bpmn:incoming>
     </bpmn:endEvent>
+
+    <bpmn:dataObjectReference id="DataObj_RfcPayload_01" name="Signed RFC Payload (HMAC)"/>
+    <bpmn:dataStoreReference id="DataStore_Ipe01AuditLog_01" name="IPE-01 Audit Log (WORM)"/>
 
     <bpmn:sequenceFlow id="SF_G01" sourceRef="Start_MsgRFC_01" targetRef="Task_VerifyHmacSod_01"/>
     <bpmn:sequenceFlow id="SF_G02" sourceRef="Task_VerifyHmacSod_01" targetRef="GW_SodValid_01"/>
@@ -644,6 +651,14 @@
         <di:waypoint x="1290" y="870"/>
         <di:waypoint x="1350" y="870"/>
       </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="Shape_DataObj_RfcPayload_01" bpmnElement="DataObj_RfcPayload_01">
+        <dc:Bounds x="1450" y="590" width="36" height="50"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="1418" y="644" width="100" height="28"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_DataStore_Ipe01AuditLog_01" bpmnElement="DataStore_Ipe01AuditLog_01">
+        <dc:Bounds x="1444" y="800" width="50" height="50"/>
+        <bpmndi:BPMNLabel><dc:Bounds x="1418" y="854" width="102" height="28"/></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

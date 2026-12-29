@@ -33,7 +33,7 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 
 *SYNTHETIC / ILLUSTRATIVE baseline vs. deterministic PRNG `To-Be` simulation (`automation/sample-event-log.json`, `seed=20260301`, `320` synthetic cases: `220 CHG-01` + `100 INC-01`, verified with `IPE-01` SHA-256 manifest via `npm run mine` / `node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):*
 
-| # | Process Step | Class | As-Is Service Time | As-Is Waiting Time | Lean Action (To-Be Redesign) | To-Be Measured Avg (Service / Wait) | Canonical Anchor |
+| # | Process Step | Class | As-Is Service Time | As-Is Waiting Time | Lean Action (To-Be Redesign) | To-Be Simulated Avg (PRNG · Service / Wait) | Canonical Anchor |
 | :-: | :--- | :---: | :---: | :---: | :--- | :---: | :--- |
 | 1 | Manual RFC email/chat triage & copy-paste into Jira | `NVA` | `20 min` | `180 min` | **Eliminate & Automate:** HMAC-verified webhook + strict JSON schema + idempotent Jira store (`RCM-01`) | Automated intake (`REQUEST_SUBMITTED`) | `CHG-01#Start_MsgRFC_01` |
 | 2 | Manual SoD & completeness check by Change Coordinator | `BVA` | `15 min` | `240 min` | **Automate (Poka-Yoke):** Deterministic `validateChangeRequest` with mandatory `approver_id` (`403 SOD_VIOLATION` / `400`, `RCM-02`) | Automated pre-gate (`RISK_EVALUATED`) | `CHG-01#Task_VerifyHmacSod_01` |
@@ -50,7 +50,7 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 
 All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production operational evidence) and reproduced **verbatim** from `npm run mine` (`node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --json`):
 
-| Metric | As-Is Baseline (`CHG-01`) | To-Be Measured (`CHG-01`, `n=220`) | Delta (`CHG-01`) | To-Be Measured (`INC-01`, `n=100`) | To-Be Overall (`n=320`) |
+| Metric | As-Is Baseline (`CHG-01`) | To-Be Simulated (PRNG · `CHG-01`, `n=220`) | Delta (`CHG-01`) | To-Be Simulated (PRNG · `INC-01`, `n=100`) | To-Be Overall (`n=320`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Avg Service / Touch Time** | `145.0 min` (`2.42 h`) | **`32.29 min`** (`0.54 h`; `p50: 24.0m`, `p95: 60.0m`) | **`-77.7%`** | **`41.90 min`** (`0.70 h`; `p50: 46.0m`, `p95: 75.0m`) | **`35.29 min`** (`p50: 31.0m`, `p95: 66.0m`) |
 | **Avg Waiting Time** | `3,150.0 min` (`52.50 h`) | **`341.02 min`** (`5.68 h`; `p50: 128.0m`, `p95: 1,670.0m`) | **`-89.2%`** | **`61.64 min`** (`1.03 h`; `p50: 66.0m`, `p95: 124.0m`) | **`253.72 min`** (`p50: 73.0m`, `p95: 1,621.0m`) |
@@ -60,7 +60,7 @@ All `To-Be` figures below are **SYNTHETIC / ILLUSTRATIVE** (not production opera
 | **BPMN Milestone-Graph Replay Fitness** | Unmeasured | **`94.09%`** (`207 / 220`, `avg_fitness: 0.9867`) | `13` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9880`) | **`94.69%`** (`303 / 320`, `avg_fitness: 0.9871`) |
 | **First-Pass Yield / `CHG↔INC` Correlation** | Unmeasured | **`66.36%` FPY** (`146 / 220`); **`23` rollbacks (`10.45%`)** | `100%` linked (`0` orphans) | `4` missing-`PIR` violations caught (`RCM-05`) | `time_to_incident`: `3–12 min` from `CHANGE_DEPLOYED` |
 
-> **Honest Operational Reading:** Even after automating intake and `DMN-01 R8` standard changes (`93` cases), the `CHG-01` `p95` waiting time (`1,670 min` / `27.83 h`) and `29` CAB SLA breaches (`13.18%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 271.80 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `30.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).
+> **Synthetic Benchmark Reading:** Even after automating intake and `DMN-01 R8` standard changes (`93` cases), the `CHG-01` `p95` waiting time (`1,670 min` / `27.83 h`) and `29` CAB SLA breaches (`13.18%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 271.80 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `30.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).
 
 ---
 

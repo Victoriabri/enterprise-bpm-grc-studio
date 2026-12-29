@@ -69,7 +69,8 @@
     "summary": {
       "type": "string",
       "minLength": 5,
-      "maxLength": 240
+      "maxLength": 240,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
     }
   }
 }

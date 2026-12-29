@@ -193,14 +193,22 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
       const end = xml.indexOf('?>', lt + 2);
       if (end === -1) throw new Error(`Unterminated XML processing instruction in ${fileLabel}`);
       const piBody = xml.slice(lt + 2, end);
-      const piTargetMatch = /^([A-Za-z_][\w.-]*)/.exec(piBody);
+      // XML Namespaces 1.0 §6: PI target must be an NCName (no ':') followed by whitespace or end-of-PI
+      const piTargetMatch = /^([A-Za-z_][A-Za-z0-9_.-]*)(?:(\s[\s\S]*)|$)/.exec(piBody);
       if (!piTargetMatch) {
         throw new Error(`Malformed XML processing instruction in ${fileLabel}`);
       }
       const piTarget = piTargetMatch[1];
+      const piRest = piTargetMatch[2] ?? '';
       if (piTarget.toLowerCase() === 'xml') {
         if (lt !== 0 || piTarget !== 'xml') {
           throw new Error(`Misplaced or invalid XML declaration '<?${piTarget}...' in ${fileLabel}`);
+        }
+        // XML 1.0 §2.8 XMLDecl: version="1.0" required, optional encoding & standalone
+        const xmlDeclRe =
+          /^\s+version\s*=\s*(?:"1\.0"|'1\.0')(?:\s+encoding\s*=\s*(?:"[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?(?:\s+standalone\s*=\s*(?:"(?:yes|no)"|'(?:yes|no)'))?\s*$/;
+        if (!xmlDeclRe.test(piRest)) {
+          throw new Error(`Invalid XML declaration '<?xml${piRest}?>' in ${fileLabel}`);
         }
       }
       i = end + 2;
@@ -273,11 +281,27 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     const curNs = Object.assign(Object.create(null), nsStack[nsStack.length - 1]);
     for (const k of Object.keys(attrs)) {
       if (k === 'xmlns') {
+        if (
+          attrs[k] === 'http://www.w3.org/2000/xmlns/' ||
+          attrs[k] === 'http://www.w3.org/XML/1998/namespace'
+        ) {
+          throw new Error(`Reserved namespace URI '${attrs[k]}' in default xmlns in ${fileLabel}`);
+        }
         curNs[''] = attrs[k];
       } else if (k.startsWith('xmlns:')) {
         const pfx = k.slice(6);
-        if (!pfx || pfx === 'xml' || pfx === 'xmlns') {
+        if (!pfx || pfx === 'xml' || pfx === 'xmlns' || pfx.includes(':')) {
           throw new Error(`Invalid namespace prefix declaration '${k}' in ${fileLabel}`);
+        }
+        // XML Namespaces 1.0 §3: prefix unbinding (xmlns:p="") and reserved URI bindings are forbidden
+        if (!attrs[k]) {
+          throw new Error(`Empty namespace URI for prefix declaration '${k}' in ${fileLabel}`);
+        }
+        if (
+          attrs[k] === 'http://www.w3.org/2000/xmlns/' ||
+          attrs[k] === 'http://www.w3.org/XML/1998/namespace'
+        ) {
+          throw new Error(`Reserved namespace URI '${attrs[k]}' bound to '${k}' in ${fileLabel}`);
         }
         curNs[pfx] = attrs[k];
       }
@@ -287,12 +311,22 @@ export function parseXmlStrict(rawXml, fileLabel = '<memory.dmn>') {
     if (tagPrefix && !curNs[tagPrefix]) {
       throw new Error(`Undeclared XML namespace prefix '${tagPrefix}' on <${tagName}> in ${fileLabel}`);
     }
+    // XML Namespaces 1.0 §6.3: uniqueness of expanded (namespaceUri, localName) attribute names
+    const seenExpandedAttrs = new Set();
     for (const k of Object.keys(attrs)) {
       if (k === 'xmlns' || k.startsWith('xmlns:')) continue;
       const attrPrefix = prefixOf(k);
       if (attrPrefix && !curNs[attrPrefix]) {
         throw new Error(`Undeclared XML namespace prefix '${attrPrefix}' on attribute '${k}' in ${fileLabel}`);
       }
+      const attrNs = attrPrefix ? curNs[attrPrefix] : '';
+      const expandedKey = `${attrNs}\u0000${localNameOf(k)}`;
+      if (seenExpandedAttrs.has(expandedKey)) {
+        throw new Error(
+          `Duplicate expanded XML attribute '{${attrNs}}${localNameOf(k)}' (via '${k}') in ${fileLabel}`,
+        );
+      }
+      seenExpandedAttrs.add(expandedKey);
     }
 
     const node = {
@@ -963,17 +997,38 @@ function buildRuleOutput(table, rule) {
 }
 
 function buildDefaultOutput(table) {
+  const hasAnyDefault = table.outputs.some((col) => col.hasDefault);
+  const buildDefaultScalarOrObj = () => {
+    if (table.outputs.length === 1) {
+      return table.outputs[0].hasDefault ? table.outputs[0].defaultValue : null;
+    }
+    const out = {};
+    for (const col of table.outputs) {
+      Object.defineProperty(out, col.name, {
+        value: col.hasDefault ? col.defaultValue : null,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  };
+
+  // OMG DMN 1.5 §8.3.2: if any output defines <defaultOutputEntry>, honor it even on multi-hit tables
   if (table.hitPolicy === 'RULE ORDER' || table.hitPolicy === 'OUTPUT ORDER') {
-    return { ruleId: null, matched: false, output: [] };
+    return { ruleId: null, matched: false, output: hasAnyDefault ? [buildDefaultScalarOrObj()] : [] };
   }
   if (table.hitPolicy === 'COLLECT') {
-    if (table.aggregation === 'COUNT') {
-      return { ruleId: null, matched: false, output: 0 };
-    }
-    if (table.aggregation === 'SUM' || table.aggregation === 'MIN' || table.aggregation === 'MAX') {
+    if (table.aggregation) {
+      if (hasAnyDefault && table.outputs.length === 1) {
+        return { ruleId: null, matched: false, output: table.outputs[0].defaultValue };
+      }
+      if (table.aggregation === 'COUNT') {
+        return { ruleId: null, matched: false, output: 0 };
+      }
       return { ruleId: null, matched: false, output: null };
     }
-    return { ruleId: null, matched: false, output: [] };
+    return { ruleId: null, matched: false, output: hasAnyDefault ? [buildDefaultScalarOrObj()] : [] };
   }
 
   if (table.outputs.length === 1) {
@@ -981,19 +1036,10 @@ function buildDefaultOutput(table) {
     return { ruleId: null, matched: false, output: col.hasDefault ? col.defaultValue : null };
   }
   // OMG DMN 1.5 §8.3.2: if no rule matches and NO output defines a defaultOutputEntry, return null
-  if (!table.outputs.some((col) => col.hasDefault)) {
+  if (!hasAnyDefault) {
     return { ruleId: null, matched: false, output: null };
   }
-  const out = {};
-  for (const col of table.outputs) {
-    Object.defineProperty(out, col.name, {
-      value: col.hasDefault ? col.defaultValue : null,
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
-  }
-  return { ruleId: null, matched: false, output: out };
+  return { ruleId: null, matched: false, output: buildDefaultScalarOrObj() };
 }
 
 function compareByPriority(table, a, b) {
