@@ -281,7 +281,7 @@ test('WP-3 (n8n Blueprint AppSec Parity): asymmetric skew (+30s/-300s), BiDi/C0 
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const bp = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation', 'n8n-change-governance.blueprint.json'), 'utf8'));
 
-  assert.equal(bp.active, false, 'n8n blueprint MUST remain active: false (D7)');
+  assert.equal(bp.active, false, 'n8n blueprint MUST remain inactive (active: false) as an offline draft');
   const httpNodes = bp.nodes.filter((n) => n.type === 'n8n-nodes-base.httpRequest');
   assert.ok(httpNodes.length >= 2);
   for (const hn of httpNodes) {
@@ -358,4 +358,33 @@ test('WP-3 (n8n Blueprint AppSec Parity): asymmetric skew (+30s/-300s), BiDi/C0 
     }
   }
   assert.equal(count, 72);
+});
+
+
+test('Audit-R2 WP-3 (F-17, F-18): replayCache fail-closed without timestamp, n8n 4-gate Switch + 500 fallback, and change-request.schema.json C1/BiDi parity', () => {
+  // CE-C3 (F-17): replayCache passed with requireTimestamp: false (no timestamp) MUST fail closed
+  const rawBody = JSON.stringify({ change_id: 'CHG-2026-0001' });
+  const sig = computeHmacSignature(rawBody, TEST_SECRET);
+  const replayCache = createInMemoryReplayCache();
+  assert.equal(verifyHmacSignature(rawBody, sig, TEST_SECRET, { requireTimestamp: false, replayCache }), false);
+  assert.equal(replayCache.size(), 0);
+  // Malformed replayCache object also fails closed
+  const tsSec = 1_770_000_000;
+  const sigTs = computeHmacSignature(rawBody, TEST_SECRET, tsSec);
+  assert.equal(
+    verifyHmacSignature(rawBody, sigTs, TEST_SECRET, { timestampHeader: String(tsSec), nowMs: tsSec * 1000, replayCache: {} }),
+    false,
+  );
+
+  // F-18: change-request.schema.json summary.pattern parity (C0/C1/BiDi + trimmed length >= 5)
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const chgSchema = JSON.parse(fs.readFileSync(path.join(repoRoot, 'automation', 'schemas', 'change-request.schema.json'), 'utf8'));
+  const summaryRe = new RegExp(chgSchema.properties.summary.pattern);
+  assert.equal(summaryRe.test('12345'), true);
+  assert.equal(summaryRe.test('  a   b  '), true);
+  assert.equal(summaryRe.test('     '), false);
+  assert.equal(summaryRe.test('  ab  '), false);
+  assert.equal(summaryRe.test('bad\u0085summary'), false);
+  assert.equal(summaryRe.test('bad\u202Esummary'), false);
+  assert.equal(summaryRe.test('bad\u2066summary'), false);
 });

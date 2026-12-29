@@ -165,7 +165,16 @@ export function verifyHmacSignature(rawBody, signatureHeader, secret, options = 
   if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) {
     return false;
   }
-  if (options?.replayCache && tsPrefix !== null && parsedTsSec !== null) {
+  if (options?.replayCache !== undefined && options?.replayCache !== null) {
+    if (
+      typeof options.replayCache.has !== 'function' ||
+      typeof options.replayCache.add !== 'function' ||
+      tsPrefix === null ||
+      parsedTsSec === null
+    ) {
+      // Fail-closed (CWE-294): replayCache cannot enforce bounded replay protection without a valid signed timestamp
+      return false;
+    }
     const replayKey = crypto.createHash('sha256').update(`${tsPrefix}${providedHex.toLowerCase()}`).digest('hex');
     if (options.replayCache.has(replayKey, nowMs)) {
       return false;
