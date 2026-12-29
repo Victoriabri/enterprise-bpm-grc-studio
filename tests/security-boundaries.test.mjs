@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+// WP-1: Security Boundaries, Crypto/Replay Skew, XML DoS/NS, SoD Unicode/Causal & IPE-01 Temporal Tests
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { parseXmlStrict } from '../automation/dmn-evaluator.mjs';
+import {
+  MAX_WEBHOOK_BYTES,
+  computeHmacSignature,
+  createInMemoryReplayCache,
+  processJiraWebhook,
+  validateChangeRequest,
+  verifyHmacSignature,
+} from '../automation/webhook-handler.mjs';
+import { mineEventLog, validateEventLogDataset } from '../automation/event-log-miner.mjs';
+
+const TEST_SECRET = 'synthetic-security-boundary-hmac-key-01';
+const NOW_MS = 1_770_000_000_000;
+const NOW_SEC = Math.floor(NOW_MS / 1000);
+
+test('WP-1 (M4-1/M4-2/M4-3): verifyHmacSignature exact clock skew boundaries, option caps, and case-insensitive replay', () => {
+  const raw = JSON.stringify({ change_id: 'CHG-2026-1001' });
+
+  // M4-1: Exact past skew boundary (300s pass, 301s fail)
+  const past300 = String(NOW_SEC - 300);
+  const past301 = String(NOW_SEC - 301);
+  assert.equal(
+    verifyHmacSignature(raw, computeHmacSignature(raw, TEST_SECRET, past300), TEST_SECRET, {
+      timestampHeader: past300,
+      nowMs: NOW_MS,
+    }),
+    true,
+  );
+  assert.equal(
+    verifyHmacSignature(raw, computeHmacSignature(raw, TEST_SECRET, past301), TEST_SECRET, {
+      timestampHeader: past301,
+      nowMs: NOW_MS,
+    }),
+    false,
+  );
+
+  // M4-2: Exact future skew boundary (30s pass, 31s fail)
+  const future30 = String(NOW_SEC + 30);
+  const future31 = String(NOW_SEC + 31);
+  assert.equal(
+    verifyHmacSignature(raw, computeHmacSignature(raw, TEST_SECRET, future30), TEST_SECRET, {
+      timestampHeader: future30,
+      nowMs: NOW_MS,
+    }),
+    true,
+  );
+  assert.equal(
+    verifyHmacSignature(raw, computeHmacSignature(raw, TEST_SECRET, future31), TEST_SECRET, {
+      timestampHeader: future31,
+      nowMs: NOW_MS,
+    }),
+    false,
+  );
+
+  // M4-3: Skew option bounds (-1, 0, 3600, 3601, Infinity, -Infinity, NaN)
+  const nowTs = String(NOW_SEC);
+  const nowSig = computeHmacSignature(raw, TEST_SECRET, nowTs);
+  assert.equal(verifyHmacSignature(raw, nowSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, maxPastSkewSec: 0 }), true);
+  assert.equal(
+    verifyHmacSignature(raw, computeHmacSignature(raw, TEST_SECRET, String(NOW_SEC - 1)), TEST_SECRET, {
+      timestampHeader: String(NOW_SEC - 1),
+      nowMs: NOW_MS,
+      maxPastSkewSec: 0,
+    }),
+    false,
+  );
+  assert.equal(verifyHmacSignature(raw, nowSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, maxPastSkewSec: 3600 }), true);
+  assert.equal(verifyHmacSignature(raw, nowSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, maxFutureSkewSec: 3600 }), true);
+  for (const badSkew of [-1, 3601, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN]) {
+    assert.equal(
+      verifyHmacSignature(raw, nowSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, maxPastSkewSec: badSkew }),
+      false,
+      `Expected maxPastSkewSec=${String(badSkew)} to fail closed`,
+    );
+    assert.equal(
+      verifyHmacSignature(raw, nowSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, maxFutureSkewSec: badSkew }),
+      false,
+      `Expected maxFutureSkewSec=${String(badSkew)} to fail closed`,
+    );
+  }
+
+  // Case-insensitive hex replay protection: uppercase signature for same request must be rejected as replay
+  const replayCache = createInMemoryReplayCache();
+  assert.equal(verifyHmacSignature(raw, nowSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, replayCache }), true);
+  const upperSig = `sha256=${nowSig.slice('sha256='.length).toUpperCase()}`;
+  assert.equal(verifyHmacSignature(raw, upperSig, TEST_SECRET, { timestampHeader: nowTs, nowMs: NOW_MS, replayCache }), false);
+});
+
+test('WP-1: MAX_WEBHOOK_BYTES exact UTF-8 multibyte boundary (65536 vs 65537) and summary length/BiDi boundaries', () => {
+  // '€' is 3 UTF-8 bytes: 21845 * 3 = 65535 + 1 ASCII = 65536 bytes exact (string.length = 21846 << 65536)
+  const exact65536 = `${'€'.repeat(21_845)}a`;
+  const over65537 = `${'€'.repeat(21_845)}ab`;
+  assert.equal(Buffer.byteLength(exact65536, 'utf8'), MAX_WEBHOOK_BYTES);
+  assert.equal(Buffer.byteLength(over65537, 'utf8'), MAX_WEBHOOK_BYTES + 1);
+
+  const ts = String(NOW_SEC);
+  const sigExact = computeHmacSignature(exact65536, TEST_SECRET, ts);
+  const sigOver = computeHmacSignature(over65537, TEST_SECRET, ts);
+  assert.equal(verifyHmacSignature(exact65536, sigExact, TEST_SECRET, { timestampHeader: ts, nowMs: NOW_MS }), true);
+  assert.equal(verifyHmacSignature(over65537, sigOver, TEST_SECRET, { timestampHeader: ts, nowMs: NOW_MS }), false);
+
+  const resExact = processJiraWebhook({ rawBody: exact65536, signatureHeader: sigExact, secret: TEST_SECRET, timestampHeader: ts, nowMs: NOW_MS });
+  assert.equal(resExact.status, 400);
+  assert.equal(resExact.code, 'INVALID_JSON');
+
+  const resOver = processJiraWebhook({ rawBody: over65537, signatureHeader: sigOver, secret: TEST_SECRET, timestampHeader: ts, nowMs: NOW_MS });
+  assert.equal(resOver.status, 413);
+  assert.equal(resOver.code, 'PAYLOAD_TOO_LARGE');
+
+  // validateChangeRequest summary exact boundaries (4/5 and 240/241) and Trojan Source BiDi chars
+  const basePayload = {
+    change_id: 'CHG-2026-4001',
+    requester_id: 'alice.eng',
+    approver_id: 'bob.cab',
+    change_scope: 'standard_config',
+    touches_regulated_data: false,
+    has_automated_rollback: true,
+    service_tier: 'tier-2',
+    summary: '12345',
+  };
+  assert.equal(validateChangeRequest({ ...basePayload, summary: '12345' }).valid, true);
+  assert.equal(validateChangeRequest({ ...basePayload, summary: 'a'.repeat(240) }).valid, true);
+
+  for (const badSummary of ['1234', 'a'.repeat(241), 'Safe\u202Etext', 'Safe\u2066bidi']) {
+    const r = validateChangeRequest({ ...basePayload, summary: badSummary });
+    assert.equal(r.valid, false);
+    assert.equal(r.status, 400);
+    assert.equal(r.code, 'SCHEMA_VALIDATION_FAILED');
+    assert.ok(r.errors.some((e) => /5-240 printable characters without control characters/.test(e)));
+  }
+});
+
+test('WP-1 (M3-1/M3-2/M3-3): parseXmlStrict unpaired UTF-16 surrogates, reserved NS URIs, and exact MAX_XML_DEPTH=64', () => {
+  // M3-1: Unpaired UTF-16 surrogates rejected fail-closed
+  assert.throws(() => parseXmlStrict('<root>\uD800</root>', 'surr-hi.xml'), /Invalid unpaired UTF-16 surrogate/i);
+  assert.throws(() => parseXmlStrict('<root>\uDC00</root>', 'surr-lo.xml'), /Invalid unpaired UTF-16 surrogate/i);
+  // Valid paired surrogate (emoji U+1F680) must pass
+  assert.equal(parseXmlStrict('<root>\uD83D\uDE80</root>', 'surr-ok.xml').text, '🚀');
+
+  // M3-2: Reserved namespace URIs rejected on both prefixed and default xmlns
+  assert.throws(
+    () => parseXmlStrict('<root xmlns:p="http://www.w3.org/2000/xmlns/"/>', 'res-xmlns.xml'),
+    /Reserved namespace URI/i,
+  );
+  assert.throws(
+    () => parseXmlStrict('<root xmlns:p="http://www.w3.org/XML/1998/namespace"/>', 'res-xml.xml'),
+    /Reserved namespace URI/i,
+  );
+  assert.throws(
+    () => parseXmlStrict('<root xmlns="http://www.w3.org/2000/xmlns/"/>', 'res-def.xml'),
+    /Reserved namespace URI/i,
+  );
+
+  // M3-3: Exact MAX_XML_DEPTH boundary (64 open elements + self-closing leaf passes; 65 non-self-closing fails)
+  const depth64 = `${'<a>'.repeat(64)}<leaf/>${'</a>'.repeat(64)}`;
+  assert.equal(parseXmlStrict(depth64, 'depth64.xml').localName, 'a');
+  const depth65 = `${'<a>'.repeat(65)}${'</a>'.repeat(65)}`;
+  assert.throws(() => parseXmlStrict(depth65, 'depth65.xml'), /XML nesting depth exceeds 64/i);
+});
+
+test('WP-1 (M5-1/M5-2/M5-3): sod_audit causal risk-before-approval, Unicode NFKC/Cf normalization, and secondary_approver SoD', () => {
+  const dmnR1Inputs = {
+    change_scope: 'iam_security_policy',
+    touches_regulated_data: true,
+    has_automated_rollback: true,
+    service_tier: 'tier-1',
+  };
+
+  const events = [
+    // M5-1: APPROVAL_GRANTED starts BEFORE RISK_EVALUATED completes
+    { case_id: 'CHG-CAUSAL-1', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T10:00:00Z', complete_ts: '2026-10-01T10:01:00Z', resource: 'alice', requester_id: 'alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-CAUSAL-1', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T10:02:00Z', complete_ts: '2026-10-01T10:05:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: dmnR1Inputs, outcome: 'CRITICAL' },
+    { case_id: 'CHG-CAUSAL-1', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T10:04:00Z', complete_ts: '2026-10-01T10:06:00Z', resource: 'bob', approver_id: 'bob', secondary_approver_id: 'carol', dmn_rule: null, outcome: 'APPROVED' },
+    { case_id: 'CHG-CAUSAL-1', process_id: 'CHG-01', activity: 'CHANGE_DEPLOYED', start_ts: '2026-10-01T10:07:00Z', complete_ts: '2026-10-01T10:08:00Z', resource: 'ci-runner', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-CAUSAL-1', process_id: 'CHG-01', activity: 'CLOSED', start_ts: '2026-10-01T10:09:00Z', complete_ts: '2026-10-01T10:10:00Z', resource: 'ci-runner', dmn_rule: null, outcome: 'success' },
+
+    // M5-2a: Zero-width space (\u200B) self-approval evasion
+    { case_id: 'CHG-UNI-ZW', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T11:00:00Z', complete_ts: '2026-10-01T11:01:00Z', resource: 'alice.eng', requester_id: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-UNI-ZW', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T11:02:00Z', complete_ts: '2026-10-01T11:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: dmnR1Inputs, outcome: 'CRITICAL' },
+    { case_id: 'CHG-UNI-ZW', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T11:04:00Z', complete_ts: '2026-10-01T11:05:00Z', resource: 'bob', approver_id: 'alice\u200B.eng', secondary_approver_id: 'carol', dmn_rule: null, outcome: 'APPROVED' },
+
+    // M5-2b: NFKC fullwidth + Cf soft-hyphen (\u00AD) + BiDi (\u202E) self-approval evasion
+    { case_id: 'CHG-UNI-NFKC', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T12:00:00Z', complete_ts: '2026-10-01T12:01:00Z', resource: 'alice.eng', requester_id: 'alice.eng', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-UNI-NFKC', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T12:02:00Z', complete_ts: '2026-10-01T12:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: dmnR1Inputs, outcome: 'CRITICAL' },
+    { case_id: 'CHG-UNI-NFKC', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T12:04:00Z', complete_ts: '2026-10-01T12:05:00Z', resource: 'bob', approver_id: 'ａｌｉｃｅ\u00AD\u202E.eng', secondary_approver_id: 'carol', dmn_rule: null, outcome: 'APPROVED' },
+
+    // M5-3a: requester_equals_secondary_approver
+    { case_id: 'CHG-SEC-REQ', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T13:00:00Z', complete_ts: '2026-10-01T13:01:00Z', resource: 'alice', requester_id: 'alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-SEC-REQ', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T13:02:00Z', complete_ts: '2026-10-01T13:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: dmnR1Inputs, outcome: 'CRITICAL' },
+    { case_id: 'CHG-SEC-REQ', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T13:04:00Z', complete_ts: '2026-10-01T13:05:00Z', resource: 'bob', approver_id: 'bob', secondary_approver_id: 'alice', dmn_rule: null, outcome: 'APPROVED' },
+
+    // M5-3b: duplicate_secondary_approver (approver === secondary_approver)
+    { case_id: 'CHG-SEC-DUP', process_id: 'CHG-01', activity: 'REQUEST_SUBMITTED', start_ts: '2026-10-01T14:00:00Z', complete_ts: '2026-10-01T14:01:00Z', resource: 'alice', requester_id: 'alice', dmn_rule: null, outcome: 'ok' },
+    { case_id: 'CHG-SEC-DUP', process_id: 'CHG-01', activity: 'RISK_EVALUATED', start_ts: '2026-10-01T14:02:00Z', complete_ts: '2026-10-01T14:03:00Z', resource: 'dmn-engine', dmn_rule: 'DMN-01 R1', dmn_inputs: dmnR1Inputs, outcome: 'CRITICAL' },
+    { case_id: 'CHG-SEC-DUP', process_id: 'CHG-01', activity: 'APPROVAL_GRANTED', start_ts: '2026-10-01T14:04:00Z', complete_ts: '2026-10-01T14:05:00Z', resource: 'bob', approver_id: 'bob', secondary_approver_id: 'bob', dmn_rule: null, outcome: 'APPROVED' },
+  ];
+
+  const report = mineEventLog(events, { minCases: 1 });
+  const tagged = new Set(report.sod_audit.violations.map((v) => `${v.case_id}:${v.reason}`));
+  assert.ok(tagged.has('CHG-CAUSAL-1:approval_before_risk_eval_complete'));
+  assert.ok(tagged.has('CHG-UNI-ZW:requester_equals_approver'));
+  assert.ok(tagged.has('CHG-UNI-NFKC:requester_equals_approver'));
+  assert.ok(tagged.has('CHG-SEC-REQ:requester_equals_secondary_approver'));
+  assert.ok(tagged.has('CHG-SEC-DUP:duplicate_secondary_approver'));
+});
+
+test('WP-1 (IPE-01): validateEventLogDataset temporal bounds (period_start/end, extracted_at, out-of-period events)', () => {
+  const validBase = {
+    dataset_version: '2.1.0',
+    generator: 'unit-test',
+    seed: 1,
+    period_start: '2026-10-01T00:00:00.000Z',
+    period_end: '2026-10-02T00:00:00.000Z',
+    extracted_at: '2026-10-02T00:00:00.000Z',
+    source_system: 'unit-test-source',
+    origin: 'SYNTHETIC / ILLUSTRATIVE',
+    cases_summary: { total: 1, 'CHG-01': 1, 'INC-01': 0 },
+    events: [
+      {
+        case_id: 'CHG-2026-0001',
+        process_id: 'CHG-01',
+        activity: 'REQUEST_SUBMITTED',
+        start_ts: '2026-10-01T10:00:00.000Z',
+        complete_ts: '2026-10-01T10:05:00.000Z',
+        resource: 'alice.eng',
+        dmn_rule: null,
+        outcome: 'ok',
+      },
+    ],
+  };
+  assert.equal(validateEventLogDataset(validBase).valid, true);
+
+  // period_start > period_end
+  const invertedPeriod = validateEventLogDataset({
+    ...validBase,
+    period_start: '2026-10-03T00:00:00.000Z',
+    period_end: '2026-10-02T00:00:00.000Z',
+  });
+  assert.equal(invertedPeriod.valid, false);
+  assert.ok(invertedPeriod.errors.includes('period_start must be <= period_end'));
+
+  // extracted_at < period_end
+  const earlyExtract = validateEventLogDataset({
+    ...validBase,
+    extracted_at: '2026-10-01T23:59:59.000Z',
+  });
+  assert.equal(earlyExtract.valid, false);
+  assert.ok(earlyExtract.errors.includes('extracted_at must be >= period_end'));
+
+  // Event before period_start & after period_end
+  const beforePeriod = validateEventLogDataset({
+    ...validBase,
+    events: [{ ...validBase.events[0], start_ts: '2026-09-30T23:59:59.000Z', complete_ts: '2026-10-01T00:01:00.000Z' }],
+  });
+  assert.equal(beforePeriod.valid, false);
+  assert.ok(beforePeriod.errors.includes('events[0]: event timestamps outside declared [period_start, period_end]'));
+
+  const afterPeriod = validateEventLogDataset({
+    ...validBase,
+    events: [{ ...validBase.events[0], start_ts: '2026-10-01T23:59:00.000Z', complete_ts: '2026-10-02T00:00:01.000Z' }],
+  });
+  assert.equal(afterPeriod.valid, false);
+  assert.ok(afterPeriod.errors.includes('events[0]: event timestamps outside declared [period_start, period_end]'));
+});

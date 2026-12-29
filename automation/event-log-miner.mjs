@@ -1268,7 +1268,7 @@ export function mineEventLog(events, options = {}) {
     // RCM-02 automated Segregation of Duties audit on CHG-01 AND INC-01 (IPE-01)
     const normActor = (v) =>
       typeof v === 'string' && v.trim().length > 0
-        ? v.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase()
+        ? v.normalize('NFKC').replace(/\p{Cf}/gu, '').trim().toLowerCase()
         : null;
     if (c.process_id === 'CHG-01') {
       const dmn01Table = getCachedDmnTable(options.dmn01Path ?? DEFAULT_DMN01_PATH);
