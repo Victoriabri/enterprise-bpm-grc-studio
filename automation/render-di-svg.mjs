@@ -43,11 +43,12 @@ function escapeXml(str) {
 
 function unescapeXml(str) {
   return String(str ?? '')
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
 }
 
 function parseAttrs(raw) {
@@ -155,10 +156,17 @@ function renderDefaultFlowSlash(waypoints, stroke) {
   return `<line data-icon="default-flow" x1="${(mx - sx).toFixed(1)}" y1="${(my - sy).toFixed(1)}" x2="${(mx + sx).toFixed(1)}" y2="${(my + sy).toFixed(1)}" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round"/>`;
 }
 
-function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, fontWeight = '500') {
+function renderCenteredText(lines, cx, cy, fontSize = 11, fill = OKABE_ITO.ink, fontWeight = '500', vAlign = 'middle') {
   if (lines.length === 0) return '';
   const lineHeight = fontSize * 1.25;
-  const startY = cy - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.35;
+  let startY;
+  if (vAlign === 'bottom') {
+    startY = cy - (lines.length - 1) * lineHeight;
+  } else if (vAlign === 'top') {
+    startY = cy + fontSize * 0.85;
+  } else {
+    startY = cy - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.35;
+  }
   const tspans = lines
     .map((line, idx) => `<tspan x="${cx}" y="${(startY + idx * lineHeight).toFixed(1)}">${escapeXml(line)}</tspan>`)
     .join('');
@@ -321,6 +329,9 @@ export function renderBpmnToSvg(rawXml) {
   parts.push(`    </marker>`);
   parts.push(`    <marker id="arrow-msg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
   parts.push(`      <path d="M 0 1 L 10 5 L 0 9 z" fill="${OKABE_ITO.canvasBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.5"/>`);
+  parts.push(`    </marker>`);
+  parts.push(`    <marker id="msg-start" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto">`);
+  parts.push(`      <circle cx="5" cy="5" r="3.5" fill="${OKABE_ITO.canvasBg}" stroke="${OKABE_ITO.blue}" stroke-width="1.5"/>`);
   parts.push(`    </marker>`);
   parts.push(`    <marker id="arrow-assoc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`);
   parts.push(`      <path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${OKABE_ITO.vermilion}" stroke-width="1.5"/>`);
@@ -489,11 +500,13 @@ export function renderBpmnToSvg(rawXml) {
     let stroke = OKABE_ITO.ink;
     let dash = '';
     let marker = 'url(#arrow-seq)';
+    let markerStartAttr = '';
 
     if (el.tag === 'messageFlow') {
       stroke = OKABE_ITO.blue;
       dash = ' stroke-dasharray="6 4"';
       marker = 'url(#arrow-msg)';
+      markerStartAttr = ' marker-start="url(#msg-start)"';
     } else if (el.tag === 'association') {
       stroke = OKABE_ITO.vermilion;
       dash = ' stroke-dasharray="3 3"';
@@ -501,16 +514,39 @@ export function renderBpmnToSvg(rawXml) {
     }
 
     parts.push(`  <g data-element-id="${escapeXml(e.ref)}" data-type="${escapeXml(el.tag)}">`);
-    parts.push(`    <polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash} marker-end="${marker}"/>`);
+    parts.push(`    <polyline points="${ptsAttr}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash}${markerStartAttr} marker-end="${marker}"/>`);
     if (el.tag === 'sequenceFlow' && defaultFlowIds.has(e.ref)) {
       const slash = renderDefaultFlowSlash(e.waypoints, stroke);
       if (slash) parts.push(`    ${slash}`);
     }
     if (el.attrs.name && e.labelBounds) {
       const lx = e.labelBounds.x + e.labelBounds.width / 2;
-      const ly = e.labelBounds.y + e.labelBounds.height / 2;
       const maxChars = maxCharsForBounds(e.labelBounds, 9.5, 24);
-      parts.push(`    ${renderCenteredText(wrapLines(el.attrs.name, maxChars, 3), lx, ly, 9.5, OKABE_ITO.mutedInk, '500')}`);
+      const wrapped = wrapLines(el.attrs.name, maxChars, 3);
+      let vAlign = 'middle';
+      let ly = e.labelBounds.y + e.labelBounds.height / 2;
+      const lbBottom = e.labelBounds.y + e.labelBounds.height;
+      for (let wi = 0; wi < e.waypoints.length - 1; wi += 1) {
+        const a = e.waypoints[wi];
+        const b = e.waypoints[wi + 1];
+        if (Math.abs(a.y - b.y) <= 1) {
+          const segMinX = Math.min(a.x, b.x);
+          const segMaxX = Math.max(a.x, b.x);
+          if (e.labelBounds.x + e.labelBounds.width >= segMinX && e.labelBounds.x <= segMaxX) {
+            if (lbBottom <= a.y + 4 && a.y - lbBottom <= 24) {
+              vAlign = 'bottom';
+              ly = Math.min(lbBottom - 2, a.y - 5);
+              break;
+            }
+            if (e.labelBounds.y >= a.y - 4 && e.labelBounds.y - a.y <= 24) {
+              vAlign = 'top';
+              ly = Math.max(e.labelBounds.y + 1, a.y + 5);
+              break;
+            }
+          }
+        }
+      }
+      parts.push(`    ${renderCenteredText(wrapped, lx, ly, 9.5, OKABE_ITO.mutedInk, '500', vAlign)}`);
     }
     parts.push(`  </g>`);
   }
@@ -681,6 +717,9 @@ export function renderAllModels({
   dmnDir = path.join(REPO_ROOT, 'models', 'dmn'),
   outDir = path.join(REPO_ROOT, 'docs', 'diagrams'),
 } = {}) {
+  if (fs.existsSync(outDir) && fs.lstatSync(outDir).isSymbolicLink()) {
+    throw new Error(`Symlink rejected for output directory: ${outDir}`);
+  }
   fs.mkdirSync(outDir, { recursive: true });
   const generated = [];
 
@@ -693,6 +732,9 @@ export function renderAllModels({
     const svg = renderModelFileToSvg(srcPath);
     const baseName = path.basename(srcPath).replace(/\.(bpmn|dmn)$/, '.svg');
     const outPath = path.join(outDir, baseName);
+    if (fs.existsSync(outPath) && fs.lstatSync(outPath).isSymbolicLink()) {
+      throw new Error(`Symlink rejected for output file: ${outPath}`);
+    }
     fs.writeFileSync(outPath, svg, 'utf8');
     generated.push({ source: srcPath, output: outPath, bytes: Buffer.byteLength(svg, 'utf8') });
   }

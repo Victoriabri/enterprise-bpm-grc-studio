@@ -159,7 +159,7 @@ export function evaluateChangeRisk(input) {
 }
 
 /**
- * Direct XML-backed evaluator for models/dmn/DMN-02-incident-severity-routing.dmn (Hit Policy: PRIORITY).
+ * Direct XML-backed evaluator for models/dmn/DMN-02-incident-severity-routing.dmn (Hit Policy: UNIQUE).
  * Any unknown, missing, or out-of-domain input fails closed via <defaultOutputEntry> to SEV-1.
  */
 export function evaluateIncidentSeverity(input) {

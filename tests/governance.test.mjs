@@ -59,6 +59,7 @@ import {
   renderModelFileToSvg,
 } from '../automation/render-di-svg.mjs';
 import {
+  isValidFeelUnaryTest,
   validateBpmnXml,
   validateDmnXml,
   validateModelDirectories,
@@ -1306,4 +1307,60 @@ test('Ola 4a: SVG renderer solid subProcess border, OMG BPMN 2.0.2 iconography, 
       }
     }
   }
+});
+
+test('Ola 5 micro-surgical polish: DMN arity/§8.3.2/not(), validator != & DI overlap, SVG msg-start/unescape, and IPE-01 manifest', () => {
+  // 1. DMN evaluator: reject empty not() / not(-)
+  assert.throws(() => evalFeelUnaryTest('not()', 1), /Invalid FEEL not\(\)/i);
+  assert.throws(() => evalFeelUnaryTest('not(-)', 1), /Invalid FEEL not\(\)/i);
+
+  // 2. DMN evaluator: fail-closed on rule arity mismatch (no ?? '-' wildcard)
+  const badArityTable = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_Arity"><decisionTable id="T_Arity" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="number"><text>a</text></inputExpression></input>
+        <input id="I2"><inputExpression typeRef="number"><text>b</text></inputExpression></input>
+        <output id="O1" name="res" typeRef="string"/>
+        <rule id="R1"><inputEntry><text>1</text></inputEntry><outputEntry><text>"OK"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.throws(() => evaluateDmnTable(badArityTable, { a: 1, b: 99 }), /DMN_RULE_ARITY_MISMATCH/);
+
+  // 3. DMN 1.5 §8.3.2: multi-output table with no match and zero defaultOutputEntry returns null
+  const noDefMulti = parseDmnDecisionTable(`
+    <definitions xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/">
+      <decision id="D_ND"><decisionTable id="T_ND" hitPolicy="UNIQUE">
+        <input id="I1"><inputExpression typeRef="number"><text>x</text></inputExpression></input>
+        <output id="O1" name="a" typeRef="string"/>
+        <output id="O2" name="b" typeRef="string"/>
+        <rule id="R1"><inputEntry><text>1</text></inputEntry><outputEntry><text>"A"</text></outputEntry><outputEntry><text>"B"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>`);
+  assert.equal(evaluateDmnTable(noDefMulti, { x: 999 }).output, null);
+
+  // 4. Validator S-FEEL 1.5 parity: reject != and handle escaped backslash at end of string
+  assert.equal(isValidFeelUnaryTest('!= 5'), false);
+  assert.equal(isValidFeelUnaryTest('"foo\\\\", "bar"'), true);
+
+  // 5. SVG renderer: OMG Table 7.1 messageFlow marker-start hollow circle + no double-unescaping of &amp;lt;
+  const chgSvg = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'diagrams', 'CHG-01-change-approval-collaboration.svg'), 'utf8');
+  assert.match(chgSvg, /id="msg-start"/);
+  assert.match(chgSvg, /marker-start="url\(#msg-start\)"/);
+  const escapedSvg = renderBpmnToSvg(`
+    <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+      xmlns:dc="http://www.omg.org/spec/DD/20100524/DC">
+      <bpmn:process id="P1" isExecutable="true">
+        <bpmn:serviceTask id="T1" name="Check &amp;lt;safe&amp;gt;"/>
+      </bpmn:process>
+      <bpmndi:BPMNDiagram id="D1"><bpmndi:BPMNPlane id="PL1" bpmnElement="P1">
+        <bpmndi:BPMNShape id="S1" bpmnElement="T1"><dc:Bounds x="10" y="10" width="120" height="60"/></bpmndi:BPMNShape>
+      </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+    </bpmn:definitions>`);
+  assert.match(escapedSvg, /&amp;lt;safe&amp;gt;/);
+
+  // 6. IPE-01 committed manifest matches sample-event-log.json SHA-256
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.manifest.json'), 'utf8'));
+  const rawLog = fs.readFileSync(path.join(REPO_ROOT, 'automation', 'sample-event-log.json'), 'utf8');
+  assert.equal(verifyEventLogIntegrity(rawLog, manifest.sha256).valid, true);
 });

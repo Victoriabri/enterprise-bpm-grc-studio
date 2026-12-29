@@ -58,7 +58,7 @@ All `To-Be` figures below are reproduced **verbatim** from `node automation/even
 | **BPMN Conformance / Fitness** | Unmeasured | **`95.0%`** (`209 / 220`, `avg_fitness: 0.989`) | `11` bypasses flagged | **`96.0%`** (`96 / 100`, `avg_fitness: 0.9867`) | **`95.31%`** (`305 / 320`, `avg_fitness: 0.9883`) |
 | **First-Pass Yield / `CHG↔INC` Correlation** | Unmeasured | **`72.27%` FPY** (`159 / 220`); **`23` rollbacks (`10.45%`)** | `100%` linked (`0` orphans) | `4` missing-`PIR` violations caught (`RCM-05`) | `time_to_incident`: `3–12 min` from `CHANGE_DEPLOYED` |
 
-> **Honest Operational Reading:** Even after automating intake and `DMN-01 R8` standard changes (`97` cases), the `CHG-01` `p95` waiting time (`1,769 min` / `29.48 h`) and `23` CAB SLA breaches (`10.45%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 261.45 min`) remains the #1 DFG bottleneck, while `INC-01` exhibits `31.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).
+> **Honest Operational Reading:** Even after automating intake and `DMN-01 R8` standard changes (`97` cases), the `CHG-01` `p95` waiting time (`1,769 min` / `29.48 h`) and `23` CAB SLA breaches (`10.45%`) confirm that **human CAB queue time** (`RISK_EVALUATED -> APPROVAL_GRANTED`, `avg_wait: 261.45 min`) remains the #1 DFG bottleneck by total accumulated waiting time (`total_wait_ms`), while `INC-01` exhibits `31.0%` SLA breaches primarily on `SEV-1` (`15m` containment threshold) and `4` non-conformant closures missing `PIR_PUBLISHED` (`RCM-05`).
 
 ---
 

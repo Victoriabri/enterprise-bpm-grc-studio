@@ -551,7 +551,7 @@ function parseEventTimestamps(ev) {
  * Compute full process mining KPIs from an array of event objects:
  * - Dual-timestamp Waiting Time, Service Time, Lead Time decomposition (per case, per activity, per process)
  * - Directly-Follows Graph (DFG) with frequency, avg_wait_ms, p95_wait_ms, and top bottlenecks
- * - SLA breach detection (CHG-01 > 24h lead time; INC-01 > 30m response/containment)
+ * - SLA breach detection (CHG-01 > 24h lead time; INC-01 severity-based SLAs per DMN-02: 15m/2h/8h)
  * - Dynamic BPMN XML conformance checking (fitness + exact deviations) for both CHG-01 and INC-01
  * - CHG <-> INC correlation via linked_change_id
  */
@@ -1099,6 +1099,12 @@ if (isMain) {
       }
     }
     const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      const schemaCheck = validateEventLogDataset(parsed);
+      if (!schemaCheck.valid) {
+        throw new Error(`IPE-01 event log schema validation failed: ${schemaCheck.errors.slice(0, 3).join('; ')}`);
+      }
+    }
     const events = Array.isArray(parsed) ? parsed : parsed.events;
     const report = mineEventLog(events, {
       processId: cli.processId,
