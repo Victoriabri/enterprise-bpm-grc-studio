@@ -28,7 +28,7 @@ Before adopting the Dual Standard architecture (`OMG BPMN™ 2.0.2` + `OMG DMN�
 
 *Classification definitions:*
 - **`VA` (Value-Adding):** Directly transforms the change or restores service for the customer.
-- **`BVA` (Business Value-Adding):** Required by security, compliance, or SOX ITGC governance (`S1`–`S6`, SoD, PIR) even though the end customer does not pay for it directly.
+- **`BVA` (Business Value-Adding):** Required by security, compliance, or SOX ITGC governance (`RCM-01..06`, HMAC, SoD, PIR) even though the end customer does not pay for it directly.
 - **`NVA` (Non-Value-Adding / *Muda*):** Waiting queues, manual re-keying, clarification rework, redundant approvals, or manual audit chasing.
 
 *Synthetic baseline benchmark (per typical `MEDIUM`/`LOW` production change with 15% historical failure/escalation rate):*
