@@ -321,10 +321,10 @@ const MUTATIONS = [
   {
     id: 'M3-9',
     domain: 'Parser XML/NS',
-    file: 'automation/event-log-miner.mjs',
-    desc: 'Disable <bpmn:extensionElements> pruning in event-log-miner walkAst (AUD-01)',
-    target: "if (node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;",
-    replacement: "if (false && node.namespaceUri === BPMN_NS && node.localName === 'extensionElements') return;",
+    file: 'automation/xml-ast.mjs',
+    desc: 'Disable <extensionElements> pruning in shared xml-ast walkAst (AUD-01/AUD2-02)',
+    target: "skipExtensionElements &&\n    node.localName === 'extensionElements' &&",
+    replacement: "false && skipExtensionElements &&\n    node.localName === 'extensionElements' &&",
   },
   {
     id: 'M4-8',

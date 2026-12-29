@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: MIT -->
 # Incident Severity and SLA Routing (Derived Markdown Mirror)
 
 > **Dual Standard Notice:** Derived deterministically from canonical OMG DMN 1.5 XML [`models/dmn/DMN-02-incident-severity-routing.dmn`](../../models/dmn/DMN-02-incident-severity-routing.dmn). Do not edit manually; regenerate via `node tools/render-dmn-md.mjs`.

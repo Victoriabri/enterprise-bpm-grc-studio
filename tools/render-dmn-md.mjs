@@ -19,6 +19,7 @@ function escCell(val) {
 export function renderDmnToMarkdown(rawXml, sourceRelPath) {
   const table = parseDmnDecisionTable(rawXml, sourceRelPath);
   const lines = [
+    '<!-- SPDX-License-Identifier: MIT -->',
     `# ${table.name || table.id} (Derived Markdown Mirror)`,
     '',
     `> **Dual Standard Notice:** Derived deterministically from canonical OMG DMN 1.5 XML [\`${sourceRelPath}\`](../../${sourceRelPath}). Do not edit manually; regenerate via \`node tools/render-dmn-md.mjs\`.`,
