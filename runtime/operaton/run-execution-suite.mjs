@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// Live Operaton 2.0.0 (Apache-2.0) BPMN 2.0.2 Common Executable Integration Suite
-// Deploys CHG-01 & INC-01 via REST API and verifies 4+ end-to-end execution paths with explicit assertions.
+// Live Operaton 2.0.0 (Apache-2.0) <-> Apache KIE DMN 1.5 <-> HMAC/OIDC SoD E2E Integration Suite
+// Deploys CHG-01 & INC-01 via REST API and executes real external-task handlers against live KIE DMN & webhook guard.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { evaluateDmn01Remote, evaluateDmn02Remote } from '../../automation/dmn-client.mjs';
+import { MockOidcIdP, SqliteGovernanceStore } from '../../automation/oidc-sod-guard.mjs';
+import { computeHmacSignature, processGovernanceWebhook } from '../../automation/webhook-handler.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WORKER_ID = 'ci-operaton-execution-suite';
@@ -74,15 +78,13 @@ function createClient(baseUrl) {
     });
   }
 
-  async function fetchOneExternalTask(topicName, businessKey) {
+  async function fetchOneExternalTask(topicName, businessKey, variables = null) {
+    const topic = { topicName, lockDuration: 15000, businessKey };
+    if (Array.isArray(variables) && variables.length > 0) topic.variables = variables;
     const tasks = await apiJson('/external-task/fetchAndLock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        workerId: WORKER_ID,
-        maxTasks: 5,
-        topics: [{ topicName, lockDuration: 15000, businessKey }],
-      }),
+      body: JSON.stringify({ workerId: WORKER_ID, maxTasks: 5, topics: [topic] }),
     });
     assert.ok(tasks.length >= 1, `Expected external task for topic="${topicName}" businessKey="${businessKey}", found 0`);
     return tasks[0];
@@ -96,6 +98,17 @@ function createClient(baseUrl) {
       body: JSON.stringify({ workerId: WORKER_ID, variables: varMap(vars) }),
     });
     return task;
+  }
+
+  async function completeExternalTaskWithHandler(topicName, businessKey, variables, handler) {
+    const task = await fetchOneExternalTask(topicName, businessKey, variables);
+    const outVars = await handler(task);
+    await apiJson(`/external-task/${encodeURIComponent(task.id)}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workerId: WORKER_ID, variables: varMap(outVars) }),
+    });
+    return { task, outVars };
   }
 
   async function throwExternalBpmnError(topicName, businessKey, errorCode, vars = {}) {
@@ -142,6 +155,7 @@ function createClient(baseUrl) {
     startProcess,
     correlateMessage,
     completeExternalTask,
+    completeExternalTaskWithHandler,
     throwExternalBpmnError,
     getUserTasks,
     completeUserTask,
@@ -154,47 +168,145 @@ function activityIds(history) {
   return new Set(history.map((h) => h.activityId));
 }
 
-async function runScenario1AutoStandardOrSplit(c) {
-  const bk = 'CHG-2026-S1-AUTO-OR';
-  const eng = await c.startProcess('Process_Engineering_01', bk, {
+function createE2EContext(kieBaseUrl, requireLiveKie) {
+  const idp = new MockOidcIdP();
+  const store = new SqliteGovernanceStore(':memory:');
+  const secret = 'e2e-operaton-kie-hmac-secret-32b!';
+  let tsSeq = Math.floor(Date.now() / 1000);
+
+  function buildSignedHeaders(rawBody, changeId, { mode = 'dual_cab' } = {}) {
+    tsSeq += 1;
+    const nowSec = tsSeq;
+    const reqJwt = idp.issueToken({ sub: 'alice.eng', roles: ['requester'], nowSec });
+    const headers = {
+      'x-timestamp': String(nowSec),
+      'x-signature-256': computeHmacSignature(rawBody, secret, nowSec),
+      'x-oidc-requester-jwt': reqJwt,
+    };
+    if (mode === 'self_approve') {
+      headers['x-oidc-approver-jwt'] = idp.issueToken({ sub: 'alice.eng', roles: ['cab_reviewer'], changeId, nowSec });
+    } else if (mode === 'peer') {
+      headers['x-oidc-approver-jwt'] = idp.issueToken({ sub: 'dana.peer', roles: ['peer_reviewer'], changeId, nowSec });
+    } else if (mode === 'dual_cab') {
+      headers['x-oidc-approver-jwt'] = idp.issueToken({ sub: 'bob.cab', roles: ['cab_reviewer'], changeId, nowSec });
+      headers['x-oidc-secondary-approver-jwt'] = idp.issueToken({ sub: 'carol.cab', roles: ['cab_reviewer'], changeId, nowSec });
+    }
+    return { headers, nowMs: nowSec * 1000 };
+  }
+
+  async function verifyWebhookGuardTask(c, bk, payloadObj, authMode) {
+    const rawBody = JSON.stringify(payloadObj);
+    const { headers, nowMs } = buildSignedHeaders(rawBody, bk, { mode: authMode });
+    return c.completeExternalTaskWithHandler('chg01-verify-hmac-sod', bk, ['change_id'], async () => {
+      const res = await processGovernanceWebhook({
+        rawBody,
+        headers,
+        secret,
+        idp,
+        store,
+        dmnBaseUrl: kieBaseUrl,
+        nowMs,
+      });
+      if (requireLiveKie && res.decision) {
+        assert.equal(res.decision.source, 'APACHE_KIE_DMN_1_5', `${bk}: webhook must evaluate live Apache KIE DMN-01`);
+      }
+      return {
+        hmac_valid: res.status !== 401,
+        schema_valid: res.status !== 400,
+        sod_compliant: res.status === 201,
+        webhook_status: res.status,
+        webhook_code: res.code,
+      };
+    });
+  }
+
+  async function evalDmn01Task(c, bk, dmnInputs, expectedGate) {
+    return c.completeExternalTaskWithHandler('chg01-eval-dmn01', bk, ['change_id'], async () => {
+      const decision = await evaluateDmn01Remote(dmnInputs, { baseUrl: kieBaseUrl });
+      if (requireLiveKie) {
+        assert.equal(decision.source, 'APACHE_KIE_DMN_1_5', `${bk}: chg01-eval-dmn01 must use live Apache KIE`);
+      }
+      assert.equal(decision.approval_gate, expectedGate, `${bk}: expected KIE DMN-01 gate ${expectedGate}, got ${decision.approval_gate}`);
+      return {
+        risk_level: decision.risk_level,
+        approval_gate: decision.approval_gate,
+        min_approvers: decision.min_approvers,
+        dmn_source: decision.source,
+      };
+    });
+  }
+
+  async function evalDmn02Task(c, bk, expectedSeverity) {
+    return c.completeExternalTaskWithHandler(
+      'inc01-eval-dmn02',
+      bk,
+      ['security_or_data_exposure', 'service_outage_tier1', 'recurrence_7d'],
+      async (task) => {
+        const v = task.variables || {};
+        const inputs = {
+          security_or_data_exposure: v.security_or_data_exposure?.value ?? null,
+          service_outage_tier1: v.service_outage_tier1?.value ?? null,
+          recurrence_7d: v.recurrence_7d?.value ?? null,
+        };
+        const routing = await evaluateDmn02Remote(inputs, { baseUrl: kieBaseUrl });
+        if (requireLiveKie) {
+          assert.equal(routing.source, 'APACHE_KIE_DMN_1_5', `${bk}: inc01-eval-dmn02 must use live Apache KIE`);
+        }
+        assert.equal(routing.severity, expectedSeverity, `${bk}: expected KIE DMN-02 severity ${expectedSeverity}, got ${routing.severity}`);
+        return {
+          severity: routing.severity,
+          response_sla: routing.response_sla,
+          dmn_source: routing.source,
+        };
+      },
+    );
+  }
+
+  return {
+    verifyWebhookGuardTask,
+    evalDmn01Task,
+    evalDmn02Task,
+    close: () => store.close(),
+  };
+}
+
+async function runScenario1AutoStandard(c, e2e) {
+  const bk = 'CHG-2026-1001';
+  const rfc = {
     change_id: bk,
+    change_scope: 'documentation',
+    service_tier: 'tier-3',
     touches_regulated_data: false,
-    service_tier: 'tier-1',
-  });
+    data_classification: 'PUBLIC',
+    has_automated_rollback: true,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Update API reference markdown docs outside freeze window',
+  };
+  const eng = await c.startProcess('Process_Engineering_01', bk, { change_id: bk });
   await c.completeExternalTask('chg01-submit-rfc', bk);
 
   const [govStart] = await c.correlateMessage(MSG.RFC, bk, {
     change_id: bk,
-    touches_regulated_data: false,
-    service_tier: 'tier-1',
+    touches_regulated_data: rfc.touches_regulated_data,
+    service_tier: rfc.service_tier,
   });
   const govId = govStart.processInstance.id;
 
-  await c.completeExternalTask('chg01-verify-hmac-sod', bk, {
-    hmac_valid: true,
-    schema_valid: true,
-    sod_compliant: true,
-  });
-  await c.completeExternalTask('chg01-eval-dmn01', bk, {
-    approval_gate: 'AUTO_STANDARD',
-  });
+  await e2e.verifyWebhookGuardTask(c, bk, rfc, 'auto');
+  await e2e.evalDmn01Task(c, bk, rfc, 'AUTO_STANDARD');
 
-  // Inclusive OR-split must execute BOTH unconditional ITSM AND tier-1 Exec Comms (and NOT DPO)
+  // Unconditional ITSM only (tier-3 & non-regulated -> neither DPO nor Exec Comms)
   await c.completeExternalTask('chg01-register-itsm', bk);
-  await c.completeExternalTask('chg01-notify-exec', bk);
   await c.completeExternalTask('chg01-send-approval', bk);
 
   await c.correlateMessage(MSG.APPROVED, bk, { change_id: bk });
   await c.completeExternalTask('chg01-execute-release', bk);
   await c.completeExternalTask('chg01-verify-health', bk);
 
-  const govHist = await c.getActivityHistory(govId);
-  const engHist = await c.getActivityHistory(eng.id);
-  const govActs = activityIds(govHist);
-  const engActs = activityIds(engHist);
-
+  const govActs = activityIds(await c.getActivityHistory(govId));
+  const engActs = activityIds(await c.getActivityHistory(eng.id));
   assert.ok(govActs.has('Task_RegisterItsm_01'), 'S1: Task_RegisterItsm_01 must execute');
-  assert.ok(govActs.has('Task_NotifyExecComms_01'), 'S1: Task_NotifyExecComms_01 must execute');
+  assert.ok(!govActs.has('Task_NotifyExecComms_01'), 'S1: Task_NotifyExecComms_01 must NOT execute for tier-3');
   assert.ok(!govActs.has('Task_NotifyDpo_01'), 'S1: Task_NotifyDpo_01 must NOT execute');
   assert.ok(govActs.has('GW_OrNotifyJoin_01'), 'S1: GW_OrNotifyJoin_01 must converge');
   assert.ok(govActs.has('End_GovApproved_01'), 'S1: End_GovApproved_01 must be reached');
@@ -203,30 +315,34 @@ async function runScenario1AutoStandardOrSplit(c) {
 
   await c.assertCompletedCleanly(govId, 'S1 Governance');
   await c.assertCompletedCleanly(eng.id, 'S1 Engineering');
-  return { scenario: 'S1_AUTO_STANDARD_OR_SPLIT', business_key: bk, gov_id: govId, eng_id: eng.id, status: 'PASS' };
+  return { scenario: 'S1_AUTO_STANDARD_KIE_LIVE', business_key: bk, gov_id: govId, eng_id: eng.id, status: 'PASS' };
 }
 
-async function runScenario2CabDualRejectShortCircuit(c) {
-  const bk = 'CHG-2026-S2-CAB-SHORTCIRCUIT';
+async function runScenario2CabDualRejectShortCircuit(c, e2e) {
+  const bk = 'CHG-2026-1002';
+  const rfc = {
+    change_id: bk,
+    change_scope: 'iam_security_policy',
+    service_tier: 'tier-2',
+    touches_regulated_data: true,
+    data_classification: 'REGULATED_SOX_PII',
+    has_automated_rollback: false,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Modify regulated IAM trust policy requiring dual CAB review',
+  };
   const eng = await c.startProcess('Process_Engineering_01', bk, { change_id: bk });
   await c.completeExternalTask('chg01-submit-rfc', bk);
 
   const [govStart] = await c.correlateMessage(MSG.RFC, bk, {
     change_id: bk,
-    touches_regulated_data: true,
-    service_tier: 'tier-2',
+    touches_regulated_data: rfc.touches_regulated_data,
+    service_tier: rfc.service_tier,
     cab_reviewers: JSON.stringify(['cab.bob', 'cab.carol']),
   });
   const govId = govStart.processInstance.id;
 
-  await c.completeExternalTask('chg01-verify-hmac-sod', bk, {
-    hmac_valid: true,
-    schema_valid: true,
-    sod_compliant: true,
-  });
-  await c.completeExternalTask('chg01-eval-dmn01', bk, {
-    approval_gate: 'CAB_DUAL_APPROVAL',
-  });
+  await e2e.verifyWebhookGuardTask(c, bk, rfc, 'dual_cab');
+  await e2e.evalDmn01Task(c, bk, rfc, 'CAB_DUAL_APPROVAL');
   await c.completeExternalTask('chg01-register-itsm', bk);
   await c.completeExternalTask('chg01-notify-dpo', bk);
 
@@ -261,31 +377,37 @@ async function runScenario2CabDualRejectShortCircuit(c) {
   return { scenario: 'S2_CAB_DUAL_SHORT_CIRCUIT_REJECT', business_key: bk, gov_id: govId, eng_id: eng.id, status: 'PASS' };
 }
 
-async function runScenario3DeployFailCompensationInc01(c) {
-  const bk = 'CHG-2026-S3-ROLLBACK-INC01';
+async function runScenario3DeployFailCompensationInc01(c, e2e) {
+  const bk = 'CHG-2026-1003';
+  const rfc = {
+    change_id: bk,
+    change_scope: 'standard_config',
+    service_tier: 'tier-2',
+    touches_regulated_data: false,
+    data_classification: 'PUBLIC',
+    has_automated_rollback: true,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Update cache TTL config with automated rollback verification',
+  };
   const eng = await c.startProcess('Process_Engineering_01', bk, { change_id: bk });
   await c.completeExternalTask('chg01-submit-rfc', bk);
 
   const [govStart] = await c.correlateMessage(MSG.RFC, bk, {
     change_id: bk,
-    touches_regulated_data: false,
-    service_tier: 'tier-2',
+    touches_regulated_data: rfc.touches_regulated_data,
+    service_tier: rfc.service_tier,
   });
   const govId = govStart.processInstance.id;
 
-  await c.completeExternalTask('chg01-verify-hmac-sod', bk, {
-    hmac_valid: true,
-    schema_valid: true,
-    sod_compliant: true,
-  });
-  await c.completeExternalTask('chg01-eval-dmn01', bk, { approval_gate: 'AUTO_STANDARD' });
+  await e2e.verifyWebhookGuardTask(c, bk, rfc, 'auto');
+  await e2e.evalDmn01Task(c, bk, rfc, 'AUTO_STANDARD');
   await c.completeExternalTask('chg01-register-itsm', bk);
   await c.completeExternalTask('chg01-send-approval', bk);
 
   await c.correlateMessage(MSG.APPROVED, bk, { change_id: bk });
   await c.completeExternalTask('chg01-execute-release', bk);
 
-  // Trigger smoke failure -> compensation rollback -> Call_OpenIncident_01 (Process_SRE_02)
+  // Trigger smoke failure -> compensation rollback -> Call_OpenIncident_01 (Process_SRE_02) -> live KIE DMN-02
   await c.throwExternalBpmnError('chg01-verify-health', bk, 'ERR_DEPLOY_SMOKE_FAIL', {
     security_or_data_exposure: true,
     service_outage_tier1: true,
@@ -304,9 +426,8 @@ async function runScenario3DeployFailCompensationInc01(c) {
   assert.equal(varByName.service_outage_tier1, true, 'S3: service_outage_tier1 must propagate');
   assert.equal(varByName.recurrence_7d, 1, 'S3: recurrence_7d must propagate');
 
-  await c.completeExternalTask('inc01-eval-dmn02', bk, { severity: 'SEV-1' });
+  await e2e.evalDmn02Task(c, bk, 'SEV-1');
 
-  // Parallel SEV-1 containment (UserTask) + forensic preservation (ExternalTask)
   const sreTasks = await c.getUserTasks(sreId);
   assert.equal(sreTasks.length, 1, 'S3: expected Task_Sev1Containment_02');
   assert.equal(sreTasks[0].taskDefinitionKey, 'Task_Sev1Containment_02');
@@ -333,31 +454,38 @@ async function runScenario3DeployFailCompensationInc01(c) {
   return { scenario: 'S3_DEPLOY_FAIL_COMPENSATION_INC01', business_key: bk, gov_id: govId, eng_id: eng.id, sre_id: sreId, status: 'PASS' };
 }
 
-async function runScenario4EventSubProcessAndSodReject(c) {
-  // 4a: Interrupting Event Sub-Process (Sub_CancelRFC_01) with Engineering closure (zero 24h orphan wait)
-  const bkCancel = 'CHG-2026-S4A-CANCEL-RFC';
+async function runScenario4EventSubProcessAndSodReject(c, e2e) {
+  // 4a: Tier-1 Peer review (OR-split: ITSM + Exec Comms, no DPO) -> Interrupting Event Sub-Process (Sub_CancelRFC_01)
+  const bkCancel = 'CHG-2026-1004';
+  const rfcCancel = {
+    change_id: bkCancel,
+    change_scope: 'documentation',
+    service_tier: 'tier-1',
+    touches_regulated_data: false,
+    data_classification: 'PUBLIC',
+    has_automated_rollback: true,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Update Tier-1 runbook documentation with peer review',
+  };
   const engCancel = await c.startProcess('Process_Engineering_01', bkCancel, { change_id: bkCancel });
   await c.completeExternalTask('chg01-submit-rfc', bkCancel);
   const [govCancel] = await c.correlateMessage(MSG.RFC, bkCancel, {
     change_id: bkCancel,
-    touches_regulated_data: false,
-    service_tier: 'tier-2',
+    touches_regulated_data: rfcCancel.touches_regulated_data,
+    service_tier: rfcCancel.service_tier,
   });
   const govCancelId = govCancel.processInstance.id;
-  await c.completeExternalTask('chg01-verify-hmac-sod', bkCancel, {
-    hmac_valid: true,
-    schema_valid: true,
-    sod_compliant: true,
-  });
-  await c.completeExternalTask('chg01-eval-dmn01', bkCancel, { approval_gate: 'PEER_AND_OWNER_APPROVAL' });
+
+  await e2e.verifyWebhookGuardTask(c, bkCancel, rfcCancel, 'peer');
+  await e2e.evalDmn01Task(c, bkCancel, rfcCancel, 'PEER_AND_OWNER_APPROVAL');
   await c.completeExternalTask('chg01-register-itsm', bkCancel);
+  await c.completeExternalTask('chg01-notify-exec', bkCancel);
 
   const peerTasks = await c.getUserTasks(govCancelId);
   assert.equal(peerTasks.length, 1, 'S4a: expected Task_PeerOwnerReview_01 before withdrawal');
   await c.correlateMessage(MSG.CANCEL_RFC, bkCancel, { change_id: bkCancel });
   await c.completeExternalTask('chg01-log-cancellation', bkCancel);
 
-  // Correlate withdrawal closure notice back to Pool_Engineering_01 (MF_CHG_Cancelled)
   await c.correlateMessage(MSG.REJECTED, bkCancel, { change_id: bkCancel });
   const engCancelTasks = await c.getUserTasks(engCancel.id);
   assert.equal(engCancelTasks.length, 1, 'S4a: expected Task_CloseRejected_01 in Engineering');
@@ -365,24 +493,36 @@ async function runScenario4EventSubProcessAndSodReject(c) {
 
   const cancelActs = activityIds(await c.getActivityHistory(govCancelId));
   const engCancelActs = activityIds(await c.getActivityHistory(engCancel.id));
+  assert.ok(cancelActs.has('Task_NotifyExecComms_01'), 'S4a: Task_NotifyExecComms_01 must execute for tier-1');
+  assert.ok(!cancelActs.has('Task_NotifyDpo_01'), 'S4a: Task_NotifyDpo_01 must NOT execute');
   assert.ok(cancelActs.has('Sub_CancelRFC_01'), 'S4a: Sub_CancelRFC_01 must execute');
   assert.ok(cancelActs.has('End_RfcCancelled_01'), 'S4a: End_RfcCancelled_01 must be reached');
   assert.ok(engCancelActs.has('End_ChangeRejected_01'), 'S4a: Engineering must close cleanly without 24h orphan wait');
   await c.assertCompletedCleanly(govCancelId, 'S4a Governance Cancel');
   await c.assertCompletedCleanly(engCancel.id, 'S4a Engineering Cancel');
 
-  // 4b: Fail-closed SoD rejection at GW_SodValid_01
-  const bkSod = 'CHG-2026-S4B-SOD-FAILCLOSED';
+  // 4b: Real fail-closed OIDC SoD rejection (self-approval -> 403 SOD_VIOLATION) at GW_SodValid_01
+  const bkSod = 'CHG-2026-1005';
+  const rfcSod = {
+    change_id: bkSod,
+    change_scope: 'database_schema',
+    service_tier: 'tier-2',
+    touches_regulated_data: false,
+    data_classification: 'INTERNAL',
+    has_automated_rollback: true,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Attempt self-approved database schema migration (must fail SoD)',
+  };
   const engSod = await c.startProcess('Process_Engineering_01', bkSod, { change_id: bkSod });
   await c.completeExternalTask('chg01-submit-rfc', bkSod);
   const [govSod] = await c.correlateMessage(MSG.RFC, bkSod, { change_id: bkSod });
   const govSodId = govSod.processInstance.id;
 
-  await c.completeExternalTask('chg01-verify-hmac-sod', bkSod, {
-    hmac_valid: true,
-    schema_valid: true,
-    sod_compliant: false,
-  });
+  const { outVars: sodOut } = await e2e.verifyWebhookGuardTask(c, bkSod, rfcSod, 'self_approve');
+  assert.equal(sodOut.sod_compliant, false, 'S4b: real webhook guard must reject self-approval');
+  assert.equal(sodOut.webhook_status, 403, 'S4b: real webhook guard must return HTTP 403');
+  assert.equal(sodOut.webhook_code, 'SOD_VIOLATION', 'S4b: real webhook guard must return SOD_VIOLATION');
+
   await c.completeExternalTask('chg01-send-sod-rejection', bkSod);
   await c.correlateMessage(MSG.REJECTED, bkSod, { change_id: bkSod });
   const closeTasks = await c.getUserTasks(engSod.id);
@@ -407,20 +547,31 @@ async function runScenario4EventSubProcessAndSodReject(c) {
   };
 }
 
-async function runScenario5CabDualUnanimousAndInc01Sev2Escalation(c) {
-  // 5a: Dual CAB unanimous approval -> End_GovApproved_01 -> End_ChangeReleased_01
-  const bkDual = 'CHG-2026-S5A-CAB-DUAL-UNANIMOUS';
+async function runScenario5CabDualUnanimousAndInc01Sev2Escalation(c, e2e) {
+  // 5a: Dual CAB unanimous approval + all 3 OR-split branches (ITSM + DPO + Exec Comms)
+  const bkDual = 'CHG-2026-1006';
+  const rfcDual = {
+    change_id: bkDual,
+    change_scope: 'iam_security_policy',
+    service_tier: 'tier-1',
+    touches_regulated_data: true,
+    data_classification: 'REGULATED_SOX_PII',
+    has_automated_rollback: true,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Rotate Tier-1 SOX IAM policy with unanimous dual CAB approval',
+  };
   const engDual = await c.startProcess('Process_Engineering_01', bkDual, { change_id: bkDual });
   await c.completeExternalTask('chg01-submit-rfc', bkDual);
   const [govDual] = await c.correlateMessage(MSG.RFC, bkDual, {
     change_id: bkDual,
-    touches_regulated_data: true,
-    service_tier: 'tier-1',
+    touches_regulated_data: rfcDual.touches_regulated_data,
+    service_tier: rfcDual.service_tier,
     cab_reviewers: JSON.stringify(['cab.bob', 'cab.carol']),
   });
   const govDualId = govDual.processInstance.id;
-  await c.completeExternalTask('chg01-verify-hmac-sod', bkDual, { hmac_valid: true, schema_valid: true, sod_compliant: true });
-  await c.completeExternalTask('chg01-eval-dmn01', bkDual, { approval_gate: 'CAB_DUAL_APPROVAL' });
+
+  await e2e.verifyWebhookGuardTask(c, bkDual, rfcDual, 'dual_cab');
+  await e2e.evalDmn01Task(c, bkDual, rfcDual, 'CAB_DUAL_APPROVAL');
   await c.completeExternalTask('chg01-register-itsm', bkDual);
   await c.completeExternalTask('chg01-notify-dpo', bkDual);
   await c.completeExternalTask('chg01-notify-exec', bkDual);
@@ -436,11 +587,17 @@ async function runScenario5CabDualUnanimousAndInc01Sev2Escalation(c) {
   await c.assertCompletedCleanly(govDualId, 'S5a Governance Dual Approved');
   await c.assertCompletedCleanly(engDual.id, 'S5a Engineering Dual Released');
 
-  // 5b: INC-01 SEV-2 Sub_RootCauseFix_02 -> Boundary_SecEscalation_02 -> SEV-1 AND containment+forensics -> PIR
-  const bkInc = 'INC-2026-S5B-SEV2-ESC';
-  const [incStart] = await c.correlateMessage('Structured Incident Alert', bkInc, { incident_id: bkInc });
+  // 5b: INC-01 live KIE DMN-02 SEV-2 -> Boundary_SecEscalation_02 -> SEV-1 AND containment+forensics -> PIR
+  const bkInc = 'INC-2026-1006';
+  const [incStart] = await c.correlateMessage('Structured Incident Alert', bkInc, {
+    incident_id: bkInc,
+    security_or_data_exposure: false,
+    service_outage_tier1: true,
+    recurrence_7d: 0,
+  });
   const incId = incStart.processInstance.id;
-  await c.completeExternalTask('inc01-eval-dmn02', bkInc, { severity: 'SEV-2' });
+  await e2e.evalDmn02Task(c, bkInc, 'SEV-2');
+
   const rcTasks = await c.getUserTasks(incId);
   assert.equal(rcTasks.length, 1, 'S5b: expected Task_TraceRC_02');
   assert.equal(rcTasks[0].taskDefinitionKey, 'Task_TraceRC_02');
@@ -457,45 +614,64 @@ async function runScenario5CabDualUnanimousAndInc01Sev2Escalation(c) {
   return { scenario: 'S5_CAB_DUAL_UNANIMOUS_AND_INC01_SEV2_ESC', gov_id: govDualId, eng_id: engDual.id, inc_id: incId, status: 'PASS' };
 }
 
-export async function runExecutionSuite(baseUrl = process.env.OPERATON_BASE_URL || 'http://127.0.0.1:8080/engine-rest', { writeReport = true } = {}) {
+export async function runExecutionSuite(
+  baseUrl = process.env.OPERATON_BASE_URL || 'http://127.0.0.1:8080/engine-rest',
+  {
+    kieBaseUrl = process.env.KIE_DMN_BASE_URL || 'http://127.0.0.1:8081',
+    requireLiveKie = process.env.REQUIRE_LIVE_KIE !== '0',
+    writeReport = true,
+  } = {},
+) {
   const c = createClient(baseUrl);
-  const engines = await c.apiJson('/engine');
-  const deployment = await c.deployModels();
-  const defs = await c.apiJson(`/process-definition?deploymentId=${encodeURIComponent(deployment.id)}`);
+  const e2e = createE2EContext(kieBaseUrl, requireLiveKie);
+  try {
+    const engines = await c.apiJson('/engine');
+    const deployment = await c.deployModels();
+    const defs = await c.apiJson(`/process-definition?deploymentId=${encodeURIComponent(deployment.id)}`);
 
-  const deployedKeys = defs.map((d) => d.key).sort();
-  for (const key of ['Process_Engineering_01', 'Process_Governance_01', 'Process_SRE_02']) {
-    assert.ok(deployedKeys.includes(key), `Missing executable process definition: ${key}`);
+    const deployedKeys = defs.map((d) => d.key).sort();
+    for (const key of ['Process_Engineering_01', 'Process_Governance_01', 'Process_SRE_02']) {
+      assert.ok(deployedKeys.includes(key), `Missing executable process definition: ${key}`);
+    }
+
+    const scenarios = [
+      await runScenario1AutoStandard(c, e2e),
+      await runScenario2CabDualRejectShortCircuit(c, e2e),
+      await runScenario3DeployFailCompensationInc01(c, e2e),
+      await runScenario4EventSubProcessAndSodReject(c, e2e),
+      await runScenario5CabDualUnanimousAndInc01Sev2Escalation(c, e2e),
+    ];
+
+    const report = {
+      engine: engines,
+      kie_dmn_base_url: kieBaseUrl,
+      live_kie_required: requireLiveKie,
+      deployment_id: deployment.id,
+      deployed_process_keys: deployedKeys,
+      scenarios,
+      status: 'PASS',
+    };
+
+    if (writeReport) {
+      const outDir = path.join(REPO_ROOT, 'artifacts');
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, 'operaton-execution-report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+    }
+    return report;
+  } finally {
+    e2e.close();
   }
-
-  const scenarios = [
-    await runScenario1AutoStandardOrSplit(c),
-    await runScenario2CabDualRejectShortCircuit(c),
-    await runScenario3DeployFailCompensationInc01(c),
-    await runScenario4EventSubProcessAndSodReject(c),
-    await runScenario5CabDualUnanimousAndInc01Sev2Escalation(c),
-  ];
-
-  const report = {
-    engine: engines,
-    deployment_id: deployment.id,
-    deployed_process_keys: deployedKeys,
-    scenarios,
-    status: 'PASS',
-  };
-
-  if (writeReport) {
-    const outDir = path.join(REPO_ROOT, 'artifacts');
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'operaton-execution-report.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
-  }
-  return report;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   runExecutionSuite()
     .then((report) => {
-      console.log(JSON.stringify({ status: report.status, deployed_process_keys: report.deployed_process_keys, scenarios_passed: report.scenarios.length }));
+      console.log(JSON.stringify({
+        status: report.status,
+        live_kie_required: report.live_kie_required,
+        deployed_process_keys: report.deployed_process_keys,
+        scenarios_passed: report.scenarios.length,
+      }));
     })
     .catch((err) => {
       console.error(err.stack || err.message);
