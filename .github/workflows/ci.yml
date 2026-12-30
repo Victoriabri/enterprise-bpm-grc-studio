@@ -53,7 +53,7 @@ jobs:
     timeout-minutes: 10
     services:
       operaton:
-        image: operaton/operaton:2.0.0
+        image: operaton/operaton:2.0.0@sha256:c36085e7a8f9a83baba8377750a2bd923e1e75dee61b6371a29cd5e6690a926b
         ports:
           - 8080:8080
         options: >-
@@ -112,7 +112,7 @@ jobs:
       - name: Create isolated venv & install SPDX-allowlisted Python stack (SimPy 4.1.1 MIT + r4pm 0.7.1 MIT/Apache-2.0)
         run: |
           python3 -m venv .venv-quant
-          .venv-quant/bin/python -m pip install --no-cache-dir -r quant/requirements.txt
+          .venv-quant/bin/python -m pip install --no-cache-dir --require-hashes -r quant/requirements.txt
 
       - name: Execute DES (R=30, CRN, Welch warm-up) & 4D Conformance + verify test suite
         env:
