@@ -223,7 +223,7 @@
       <contextEntry id="CE_RW_Freeze">
         <variable id="Var_RW_Freeze" name="in_freeze_window" typeRef="boolean"/>
         <literalExpression id="LE_RW_Freeze">
-          <text>if planned_deploy_ts = null then false else (deploy_dow = "Saturday" or deploy_dow = "Sunday" or (deploy_dow = "Friday" and deploy_hour >= 16) or deploy_hour &lt; 8 or deploy_hour >= 19)</text>
+          <text>if planned_deploy_ts = null then true else (deploy_dow = "Saturday" or deploy_dow = "Sunday" or (deploy_dow = "Friday" and deploy_hour >= 16) or deploy_hour &lt; 8 or deploy_hour >= 19)</text>
         </literalExpression>
       </contextEntry>
       <contextEntry id="CE_RW_Penalty">
@@ -264,7 +264,7 @@
         </contextEntry>
         <contextEntry id="CE_BKM_Total">
           <literalExpression id="LE_BKM_Total">
-            <text>min(100, base_score + reg_score + rollback_penalty + (if window_penalty = null then 0 else window_penalty))</text>
+            <text>min(100, base_score + reg_score + rollback_penalty + (if window_penalty = null then 25 else window_penalty))</text>
           </literalExpression>
         </contextEntry>
       </context>
@@ -311,9 +311,9 @@
       </output>
 
       <rule id="CHG_R1">
-        <description>Control-plane blast radius (4) touching regulated SOX/PII data requires dual CAB approval</description>
-        <inputEntry id="CR1_I1"><text>4</text></inputEntry>
-        <inputEntry id="CR1_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
+        <description>Any change with critical composite risk index (&gt;= 75) across all blast radii (1..4) requires dual CAB approval</description>
+        <inputEntry id="CR1_I1"><text>[1..4]</text></inputEntry>
+        <inputEntry id="CR1_I2"><text>"NONE","INTERNAL","REGULATED_SOX_PII"</text></inputEntry>
         <inputEntry id="CR1_I3"><text>-</text></inputEntry>
         <inputEntry id="CR1_I4"><text>&gt;= 75</text></inputEntry>
         <outputEntry id="CR1_O1"><text>"CRITICAL"</text></outputEntry>
@@ -323,11 +323,11 @@
       </rule>
 
       <rule id="CHG_R2">
-        <description>High blast radius (4) without regulated data, or freeze-window critical risk index (&gt;= 75) on non-max blast</description>
-        <inputEntry id="CR2_I1"><text>[1..3]</text></inputEntry>
-        <inputEntry id="CR2_I2"><text>"NONE","INTERNAL","REGULATED_SOX_PII"</text></inputEntry>
-        <inputEntry id="CR2_I3"><text>true,false</text></inputEntry>
-        <inputEntry id="CR2_I4"><text>&gt;= 75</text></inputEntry>
+        <description>Control-plane blast radius (4) touching regulated SOX/PII data always requires dual CAB approval even below risk index 75</description>
+        <inputEntry id="CR2_I1"><text>4</text></inputEntry>
+        <inputEntry id="CR2_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
+        <inputEntry id="CR2_I3"><text>-</text></inputEntry>
+        <inputEntry id="CR2_I4"><text>[0..75)</text></inputEntry>
         <outputEntry id="CR2_O1"><text>"CRITICAL"</text></outputEntry>
         <outputEntry id="CR2_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
         <outputEntry id="CR2_O3"><text>2</text></outputEntry>
@@ -335,11 +335,11 @@
       </rule>
 
       <rule id="CHG_R3">
-        <description>High blast radius (4) without regulated data requires single independent CAB review</description>
+        <description>High blast radius (4) without regulated data and risk index &lt; 75 requires single independent CAB review</description>
         <inputEntry id="CR3_I1"><text>4</text></inputEntry>
         <inputEntry id="CR3_I2"><text>"NONE","INTERNAL"</text></inputEntry>
         <inputEntry id="CR3_I3"><text>true,false</text></inputEntry>
-        <inputEntry id="CR3_I4"><text>[0..100]</text></inputEntry>
+        <inputEntry id="CR3_I4"><text>[0..75)</text></inputEntry>
         <outputEntry id="CR3_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR3_O2"><text>"CAB_REVIEW"</text></outputEntry>
         <outputEntry id="CR3_O3"><text>1</text></outputEntry>
@@ -435,8 +435,8 @@
       <input id="In_EV_Reg" label="Regulatory Exposure">
         <inputExpression id="InExpr_EV_Reg" typeRef="tRegExposure"><text>Regulatory Exposure Level</text></inputExpression>
       </input>
-      <input id="In_EV_Rb" label="Automated Rollback">
-        <inputExpression id="InExpr_EV_Rb" typeRef="boolean"><text>has_automated_rollback</text></inputExpression>
+      <input id="In_EV_Rb" label="Automated Rollback Verified">
+        <inputExpression id="InExpr_EV_Rb" typeRef="boolean"><text>has_automated_rollback = true</text></inputExpression>
       </input>
       <input id="In_EV_Freeze" label="In Freeze Window">
         <inputExpression id="InExpr_EV_Freeze" typeRef="boolean"><text>Release Window Policy.in_freeze_window</text></inputExpression>
@@ -461,7 +461,7 @@
         <outputEntry id="EV2_O1"><text>"ROLLBACK_DRY_RUN_LOG"</text></outputEntry>
       </rule>
       <rule id="EV_R3">
-        <description>Manual backout runbook required when automated rollback is absent</description>
+        <description>Manual backout runbook required when automated rollback is absent or unverified (false or null)</description>
         <inputEntry id="EV3_I1"><text>-</text></inputEntry>
         <inputEntry id="EV3_I2"><text>-</text></inputEntry>
         <inputEntry id="EV3_I3"><text>false</text></inputEntry>

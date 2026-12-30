@@ -35,7 +35,7 @@
 
 - `deploy_dow` = `if planned_deploy_ts = null then "UNKNOWN" else day of week(planned_deploy_ts)`
 - `deploy_hour` = `if planned_deploy_ts = null then -1 else time(planned_deploy_ts).hour`
-- `in_freeze_window` = `if planned_deploy_ts = null then false else (deploy_dow = "Saturday" or deploy_dow = "Sunday" or (deploy_dow = "Friday" and deploy_hour >= 16) or deploy_hour < 8 or deploy_hour >= 19)`
+- `in_freeze_window` = `if planned_deploy_ts = null then true else (deploy_dow = "Saturday" or deploy_dow = "Sunday" or (deploy_dow = "Friday" and deploy_hour >= 16) or deploy_hour < 8 or deploy_hour >= 19)`
 - `window_penalty` = `if in_freeze_window then 25 else 0`
 
 ## `Decision_ChangeRiskMatrix` — Change Risk and Approval Gate
@@ -44,9 +44,9 @@
 
 | Rule ID | In: Blast Radius Score | In: Regulatory Exposure | In: Automated Rollback Verified | In: Composite Risk Index (BKM) | Out: `risk_level` | Out: `approval_gate` | Out: `min_approvers` | Out: `cab_sla_duration` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `CHG_R1` | `4` | `"REGULATED_SOX_PII"` | `-` | `>= 75` | `"CRITICAL"` | `"CAB_DUAL_APPROVAL"` | `2` | `"PT23H30M"` |
-| `CHG_R2` | `[1..3]` | `"NONE","INTERNAL","REGULATED_SOX_PII"` | `true,false` | `>= 75` | `"CRITICAL"` | `"CAB_DUAL_APPROVAL"` | `2` | `"PT23H30M"` |
-| `CHG_R3` | `4` | `"NONE","INTERNAL"` | `true,false` | `[0..100]` | `"HIGH"` | `"CAB_REVIEW"` | `1` | `"PT23H30M"` |
+| `CHG_R1` | `[1..4]` | `"NONE","INTERNAL","REGULATED_SOX_PII"` | `-` | `>= 75` | `"CRITICAL"` | `"CAB_DUAL_APPROVAL"` | `2` | `"PT23H30M"` |
+| `CHG_R2` | `4` | `"REGULATED_SOX_PII"` | `-` | `[0..75)` | `"CRITICAL"` | `"CAB_DUAL_APPROVAL"` | `2` | `"PT23H30M"` |
+| `CHG_R3` | `4` | `"NONE","INTERNAL"` | `true,false` | `[0..75)` | `"HIGH"` | `"CAB_REVIEW"` | `1` | `"PT23H30M"` |
 | `CHG_R4` | `[1..3]` | `"REGULATED_SOX_PII"` | `true,false` | `[0..75)` | `"HIGH"` | `"CAB_REVIEW"` | `1` | `"PT23H30M"` |
 | `CHG_R5` | `[1..3]` | `"NONE","INTERNAL"` | `false` | `[0..75)` | `"HIGH"` | `"CAB_REVIEW"` | `1` | `"PT23H30M"` |
 | `CHG_R6` | `3` | `"NONE","INTERNAL"` | `true` | `[0..75)` | `"HIGH"` | `"CAB_REVIEW"` | `1` | `"PT23H30M"` |
@@ -59,7 +59,7 @@
 
 - **Decision Table ID:** `Table_RequiredEvidence` · **Hit Policy:** `COLLECT`
 
-| Rule ID | In: Risk Level | In: Regulatory Exposure | In: Automated Rollback | In: In Freeze Window |
+| Rule ID | In: Risk Level | In: Regulatory Exposure | In: Automated Rollback Verified | In: In Freeze Window |
 | :--- | :--- | :--- | :--- | :--- |
 | `EV_R1` | `-` | `-` | `-` | `-` | `"SAST_AND_CI_RECEIPT"` |
 | `EV_R2` | `-` | `-` | `true` | `-` | `"ROLLBACK_DRY_RUN_LOG"` |

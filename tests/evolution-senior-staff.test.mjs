@@ -1,15 +1,60 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { evaluateDmn01Reference, evaluateDmn01Remote } from '../automation/dmn-client.mjs';
+import { evaluateDmn01Remote, FAIL_CLOSED_DMN01 } from '../automation/dmn-client.mjs';
 import { MockOidcIdP, SqliteGovernanceStore, verifyCryptographicSoD } from '../automation/oidc-sod-guard.mjs';
 import { computeHmacSignature, processGovernanceWebhook } from '../automation/webhook-handler.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const unescXml = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').trim();
+
+function matchesFeelUnaryTest(expr, val) {
+  if (expr === '-') return true;
+  if (val === null || val === undefined) return false;
+  if (typeof val === 'boolean') {
+    return expr.split(',').map((s) => s.trim()).includes(String(val));
+  }
+  if (typeof val === 'string') {
+    return expr.split(',').map((s) => s.trim().replace(/^"|"$/g, '')).includes(val);
+  }
+  if (typeof val === 'number') {
+    if (/^>=\s*(-?\d+)$/.test(expr)) return val >= Number(expr.match(/^>=\s*(-?\d+)$/)[1]);
+    if (/^<=\s*(-?\d+)$/.test(expr)) return val <= Number(expr.match(/^<=\s*(-?\d+)$/)[1]);
+    const rng = expr.match(/^([[(])\s*(-?\d+)\.\.(-?\d+)\s*([\])])$/);
+    if (rng) {
+      const lo = Number(rng[2]);
+      const hi = Number(rng[3]);
+      return (rng[1] === '[' ? val >= lo : val > lo) && (rng[4] === ']' ? val <= hi : val < hi);
+    }
+    return expr.split(',').map((s) => Number(s.trim())).includes(val);
+  }
+  return false;
+}
+
+function parseChangeRiskTableRules(dmnXml) {
+  const tableMatch = dmnXml.match(/<decisionTable id="Table_DMN_01_ChangeRisk"[^>]*>([\s\S]*?)<\/decisionTable>/);
+  assert.ok(tableMatch, 'Table_DMN_01_ChangeRisk must exist');
+  const rules = [];
+  for (const rm of tableMatch[1].matchAll(/<rule id="([^"]+)">([\s\S]*?)<\/rule>/g)) {
+    const ins = [...rm[2].matchAll(/<inputEntry[^>]*><text>([\s\S]*?)<\/text><\/inputEntry>/g)].map((m) => unescXml(m[1]));
+    const outs = [...rm[2].matchAll(/<outputEntry[^>]*><text>([\s\S]*?)<\/text><\/outputEntry>/g)].map((m) => unescXml(m[1]).replace(/^"|"$/g, ''));
+    rules.push({
+      id: rm[1],
+      ins,
+      risk_level: outs[0],
+      approval_gate: outs[1],
+      min_approvers: Number(outs[2]),
+      cab_sla_duration: outs[3],
+    });
+  }
+  return rules;
+}
 
 test('Pilar 1: CHG-01 & INC-01 satisfy OMG BPMN 2.0.2 Common Executable contracts', () => {
   const chg = fs.readFileSync(path.join(REPO_ROOT, 'models/bpmn/CHG-01-change-approval-collaboration.bpmn'), 'utf8');
@@ -42,47 +87,155 @@ test('Pilar 1: CHG-01 & INC-01 satisfy OMG BPMN 2.0.2 Common Executable contract
   assert.match(inc, /\$\{execution\.getVariable\('security_exposure_detected'\) == false\}/);
 });
 
-test('Pilar 2: DMN-01 Level 3 DRD + BKM + COLLECT + temporal freeze window + fail-closed', async () => {
+test('Pilar 2: DMN-01 algebraic UNIQUE proof, monotonicity & fail-closed contracts', () => {
   const dmn = fs.readFileSync(path.join(REPO_ROOT, 'models/dmn/DMN-01-change-risk-matrix.dmn'), 'utf8');
   assert.match(dmn, /<decisionService id="DS_ChangeRiskGovernance"/);
   assert.match(dmn, /<businessKnowledgeModel id="BKM_ComputeRiskIndex"/);
   assert.match(dmn, /<requiredDecision href="#Decision_BlastRadius"\/>/);
   assert.match(dmn, /hitPolicy="COLLECT"/);
+  assert.match(dmn, /if planned_deploy_ts = null then true else/);
+  assert.match(dmn, /<inputExpression id="InExpr_EV_Rb" typeRef="boolean"><text>has_automated_rollback = true<\/text><\/inputExpression>/);
 
-  // Standard LOW outside freeze window (Tuesday 10:00Z)
-  const low = evaluateDmn01Reference({
-    change_scope: 'documentation',
-    service_tier: 'tier-3',
-    touches_regulated_data: false,
-    data_classification: 'PUBLIC',
-    has_automated_rollback: true,
-    planned_deploy_ts: '2026-05-05T10:00:00Z',
-  });
-  assert.equal(low.approval_gate, 'AUTO_STANDARD');
-  assert.equal(low.min_approvers, 0);
-  assert.ok(low.required_evidence.includes('SAST_AND_CI_RECEIPT'));
+  const rules = parseChangeRiskTableRules(dmn);
+  assert.equal(rules.length, 9);
 
-  // Freeze-window escalation (Saturday 10:00Z)
-  const freeze = evaluateDmn01Reference({
-    change_scope: 'documentation',
-    service_tier: 'tier-3',
-    touches_regulated_data: false,
-    data_classification: 'PUBLIC',
-    has_automated_rollback: true,
-    planned_deploy_ts: '2026-05-09T10:00:00Z',
-  });
-  assert.equal(freeze.approval_gate, 'PEER_AND_OWNER_APPROVAL');
-  assert.equal(freeze.in_freeze_window, true);
-  assert.ok(freeze.required_evidence.includes('FREEZE_WINDOW_WAIVER'));
+  const blasts = [1, 2, 3, 4];
+  const regs = ['NONE', 'INTERNAL', 'REGULATED_SOX_PII'];
+  const rollbacks = [true, false];
+  const riskOrder = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+  const evalCell = (b, reg, rb, idx) => {
+    const matched = rules.filter(
+      (r) => matchesFeelUnaryTest(r.ins[0], b)
+        && matchesFeelUnaryTest(r.ins[1], reg)
+        && matchesFeelUnaryTest(r.ins[2], rb)
+        && matchesFeelUnaryTest(r.ins[3], idx),
+    );
+    assert.equal(matched.length, 1, `UNIQUE violation for (${b}, ${reg}, ${rb}, ${idx}): matched=${matched.map((m) => m.id).join(',')}`);
+    return matched[0];
+  };
 
-  // Fail-closed on null/missing inputs & unreachable KIE endpoint
-  const nullRes = evaluateDmn01Reference({ change_scope: null, touches_regulated_data: null });
-  assert.equal(nullRes.approval_gate, 'CAB_DUAL_APPROVAL');
-  const remoteFail = await evaluateDmn01Remote({}, { baseUrl: null });
-  assert.equal(remoteFail.approval_gate, 'CAB_DUAL_APPROVAL');
+  // Exhaustive Cartesian product: 4 x 3 x 2 x 101 = 2,424 states
+  const grid = new Map();
+  for (const b of blasts) {
+    for (const reg of regs) {
+      for (const rb of rollbacks) {
+        for (let idx = 0; idx <= 100; idx += 1) {
+          grid.set(`${b}|${reg}|${rb}|${idx}`, evalCell(b, reg, rb, idx));
+        }
+      }
+    }
+  }
+  assert.equal(grid.size, 2424);
+
+  // Explicit P0 monotonicity checks
+  const blast4HighRisk = grid.get('4|INTERNAL|false|100');
+  assert.equal(blast4HighRisk.risk_level, 'CRITICAL');
+  assert.equal(blast4HighRisk.approval_gate, 'CAB_DUAL_APPROVAL');
+  assert.equal(blast4HighRisk.min_approvers, 2);
+
+  const blast4Sub75 = grid.get('4|INTERNAL|true|65');
+  assert.equal(blast4Sub75.risk_level, 'HIGH');
+  assert.equal(blast4Sub75.approval_gate, 'CAB_REVIEW');
+  assert.equal(blast4Sub75.min_approvers, 1);
+
+  // Global monotonicity across Blast, Reg, Rollback (true -> false), and RiskIndex
+  for (const b of blasts) {
+    for (let rIdx = 0; rIdx < regs.length; rIdx += 1) {
+      for (const rb of rollbacks) {
+        for (let idx = 0; idx <= 100; idx += 1) {
+          const cur = grid.get(`${b}|${regs[rIdx]}|${rb}|${idx}`);
+          if (b < 4) {
+            const nextB = grid.get(`${b + 1}|${regs[rIdx]}|${rb}|${idx}`);
+            assert.ok(riskOrder[nextB.risk_level] >= riskOrder[cur.risk_level], `Blast monotonicity failed at (${b},${regs[rIdx]},${rb},${idx})`);
+          }
+          if (rIdx < regs.length - 1) {
+            const nextR = grid.get(`${b}|${regs[rIdx + 1]}|${rb}|${idx}`);
+            assert.ok(riskOrder[nextR.risk_level] >= riskOrder[cur.risk_level], `Reg monotonicity failed at (${b},${regs[rIdx]},${rb},${idx})`);
+          }
+          if (rb === true) {
+            const noRb = grid.get(`${b}|${regs[rIdx]}|false|${idx}`);
+            assert.ok(riskOrder[noRb.risk_level] >= riskOrder[cur.risk_level], `Rollback monotonicity failed at (${b},${regs[rIdx]},${idx})`);
+          }
+          if (idx < 100) {
+            const nextI = grid.get(`${b}|${regs[rIdx]}|${rb}|${idx + 1}`);
+            assert.ok(riskOrder[nextI.risk_level] >= riskOrder[cur.risk_level], `RiskIndex monotonicity failed at (${b},${regs[rIdx]},${rb},${idx})`);
+          }
+        }
+      }
+    }
+  }
 });
 
-test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay & ticket idempotency', async () => {
+test('Pilar 2b: evaluateDmn01Remote KIE HTTP integration & fail-closed on missing/error/timeout', async () => {
+  // Missing baseUrl fails closed
+  const noUrl = await evaluateDmn01Remote({}, { baseUrl: null });
+  assert.equal(noUrl.risk_level, 'CRITICAL');
+  assert.equal(noUrl.approval_gate, 'CAB_DUAL_APPROVAL');
+  assert.equal(noUrl.min_approvers, 2);
+  assert.equal(noUrl.source, 'FAIL_CLOSED_FALLBACK');
+
+  let mode = 'ok';
+  const server = http.createServer((req, res) => {
+    if (mode === 'timeout') {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      }, 250);
+      return;
+    }
+    if (mode === 'error') {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'INTERNAL' }));
+      return;
+    }
+    if (mode === 'hasErrors') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ hasErrors: true, 'Change Risk and Approval Gate': { approval_gate: 'AUTO_STANDARD', min_approvers: 0 } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      hasErrors: false,
+      'Change Risk and Approval Gate': {
+        risk_level: 'LOW',
+        approval_gate: 'AUTO_STANDARD',
+        min_approvers: 0,
+        cab_sla_duration: 'PT0M',
+      },
+      'Required Evidence Artifacts': ['SAST_AND_CI_RECEIPT', 'ROLLBACK_DRY_RUN_LOG'],
+    }));
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    const okRes = await evaluateDmn01Remote({ change_scope: 'documentation' }, { baseUrl });
+    assert.equal(okRes.approval_gate, 'AUTO_STANDARD');
+    assert.equal(okRes.min_approvers, 0);
+    assert.equal(okRes.source, 'APACHE_KIE_DMN_1_5');
+    assert.deepEqual(okRes.required_evidence, ['SAST_AND_CI_RECEIPT', 'ROLLBACK_DRY_RUN_LOG']);
+
+    mode = 'error';
+    const errRes = await evaluateDmn01Remote({}, { baseUrl });
+    assert.equal(errRes.approval_gate, FAIL_CLOSED_DMN01.approval_gate);
+    assert.equal(errRes.source, 'FAIL_CLOSED_FALLBACK');
+
+    mode = 'hasErrors';
+    const kieErrRes = await evaluateDmn01Remote({}, { baseUrl });
+    assert.equal(kieErrRes.approval_gate, FAIL_CLOSED_DMN01.approval_gate);
+    assert.equal(kieErrRes.source, 'FAIL_CLOSED_FALLBACK');
+
+    mode = 'timeout';
+    const timeoutRes = await evaluateDmn01Remote({}, { baseUrl, timeoutMs: 40 });
+    assert.equal(timeoutRes.approval_gate, FAIL_CLOSED_DMN01.approval_gate);
+    assert.equal(timeoutRes.source, 'FAIL_CLOSED_FALLBACK');
+  } finally {
+    server.close();
+  }
+});
+
+test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay, injected DMN & fail-closed webhook', async () => {
   const idp = new MockOidcIdP();
   const store = new SqliteGovernanceStore(':memory:');
   const nowSec = 1770000000;
@@ -97,7 +250,7 @@ test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay & ticket ide
   const selfSod = verifyCryptographicSoD(idp, { requesterJwt: reqJwt, approverJwt: reqJwt, minApprovers: 1, nowSec });
   assert.equal(selfSod.ok, false);
 
-  // Dual CAB approval succeeds with 3 distinct EdDSA-signed identities
+  // Dual CAB approval succeeds with injected KIE evaluator & 3 distinct EdDSA-signed identities
   const payload = JSON.stringify({
     change_id: 'CHG-2026-0042',
     change_scope: 'iam_security_policy',
@@ -117,14 +270,66 @@ test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay & ticket ide
     'x-oidc-secondary-approver-jwt': app2Jwt,
   };
 
-  const res1 = await processGovernanceWebhook({ rawBody: payload, headers, secret, idp, store, nowMs });
+  const mockKieDual = async () => ({
+    risk_level: 'CRITICAL',
+    approval_gate: 'CAB_DUAL_APPROVAL',
+    min_approvers: 2,
+    cab_sla_duration: 'PT23H30M',
+    required_evidence: ['SAST_AND_CI_RECEIPT', 'DPO_COMPLIANCE_SIGNOFF', 'SIGNED_CAB_MINUTES'],
+    source: 'APACHE_KIE_DMN_1_5',
+  });
+
+  const res1 = await processGovernanceWebhook({ rawBody: payload, headers, secret, idp, store, dmnEvaluator: mockKieDual, nowMs });
   assert.equal(res1.status, 201);
   assert.equal(res1.decision.approval_gate, 'CAB_DUAL_APPROVAL');
   assert.equal(res1.idempotent_ticket.created, true);
 
   // Exact replay blocked by SQLite anti-replay store (401)
-  const replay = await processGovernanceWebhook({ rawBody: payload, headers, secret, idp, store, nowMs });
+  const replay = await processGovernanceWebhook({ rawBody: payload, headers, secret, idp, store, dmnEvaluator: mockKieDual, nowMs });
   assert.equal(replay.status, 401);
+
+  // Without dmnBaseUrl or dmnEvaluator, webhook must fail closed to CAB_DUAL_APPROVAL (min_approvers: 2)
+  const payload2 = JSON.stringify({
+    change_id: 'CHG-2026-0043',
+    change_scope: 'documentation',
+    service_tier: 'tier-3',
+    touches_regulated_data: false,
+    data_classification: 'PUBLIC',
+    has_automated_rollback: true,
+    planned_deploy_ts: '2026-05-05T10:00:00Z',
+    summary: 'Minor README wording update without KIE endpoint configured',
+  });
+  const sig2 = computeHmacSignature(payload2, secret, nowSec + 1);
+  const singleApproverHeaders = {
+    'x-timestamp': String(nowSec + 1),
+    'x-signature-256': sig2,
+    'x-oidc-requester-jwt': reqJwt,
+    'x-oidc-approver-jwt': app1Jwt,
+  };
+  const failClosedDenied = await processGovernanceWebhook({ rawBody: payload2, headers: singleApproverHeaders, secret, idp, store, nowMs: nowMs + 1000 });
+  assert.equal(failClosedDenied.status, 403);
+
+  // Throwing dmnEvaluator also fails closed to CAB_DUAL_APPROVAL
+  const sig3 = computeHmacSignature(payload2, secret, nowSec + 2);
+  const dualHeaders = {
+    'x-timestamp': String(nowSec + 2),
+    'x-signature-256': sig3,
+    'x-oidc-requester-jwt': reqJwt,
+    'x-oidc-approver-jwt': app1Jwt,
+    'x-oidc-secondary-approver-jwt': app2Jwt,
+  };
+  const failClosedThrown = await processGovernanceWebhook({
+    rawBody: payload2,
+    headers: dualHeaders,
+    secret,
+    idp,
+    store,
+    dmnEvaluator: async () => { throw new Error('KIE_UNAVAILABLE'); },
+    nowMs: nowMs + 2000,
+  });
+  assert.equal(failClosedThrown.status, 201);
+  assert.equal(failClosedThrown.decision.approval_gate, 'CAB_DUAL_APPROVAL');
+  assert.equal(failClosedThrown.decision.source, 'FAIL_CLOSED_FALLBACK');
   store.close();
 });
 
