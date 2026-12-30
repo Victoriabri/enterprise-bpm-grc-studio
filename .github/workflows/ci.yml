@@ -44,8 +44,8 @@ jobs:
       - name: Verify governance contracts & Buy-before-Build LOC ratio (<= 1.5:1)
         run: npm run validate
 
-      - name: Generate real IPE-02 git merge log, run DES/Mining & unit tests
-        run: npm run ipe02 && npm run des && npm run mine && npm test
+      - name: Generate real IPE-02 git merge log & run governance/BPMN/DMN/SoD tests (Pilar 3 runs in des-and-process-mining with SimPy+r4pm)
+        run: npm run ipe02 && node --test --test-name-pattern="Pilar (1|2|2b|4):" tests/evolution-senior-staff.test.mjs
 
   operaton-bpmn-execution:
     name: Live Operaton 2.0.0 (Apache-2.0) BPMN 2.0.2 Common Executable Suite
@@ -65,6 +65,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js 22
@@ -100,10 +101,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
 
       - name: Install SPDX-allowlisted Python stack (SimPy 4.1.1 MIT + r4pm 0.7.1 MIT/Apache-2.0)
         run: python3 -m pip install --no-cache-dir -r quant/requirements.txt
 
-      - name: Execute DES (R=30, CRN, Welch warm-up) & 4D Conformance + AICPA Workpaper
-        run: python3 quant/des_simulator.py && python3 quant/conformance_miner.py
+      - name: Execute DES (R=30, CRN, Welch warm-up) & 4D Conformance + verify test suite
+        run: python3 quant/des_simulator.py && python3 quant/conformance_miner.py && npm run ipe02 && npm test

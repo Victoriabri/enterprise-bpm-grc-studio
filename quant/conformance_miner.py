@@ -3,8 +3,8 @@
 """
 Permissive 4D Process Mining Conformance, Discovery & AICPA n=25 Audit Workpaper
 - Primary OSS engine in CI: r4pm 0.7.1 (rust4pm, MIT OR Apache-2.0). Hard-block: pm4py (AGPL-3.0).
-- Deterministic A* Optimal Alignment solver on normative CHG-01 WF-net + 70/30 temporal split
-  for 4D conformance (Fitness, Precision ETC, Generalization, Simplicity) + AICPA n=25 sampling.
+- Invokes real r4pm XES/OCEL 2.0 APIs when installed; declares "offline_astar_conformance" honestly otherwise.
+- Non-circular 4D conformance on full CHG-01 normative WF-net with explicit END state + AICPA n=25 workpaper.
 """
 
 from __future__ import annotations
@@ -26,11 +26,38 @@ except ImportError:
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS_DIR = REPO_ROOT / "artifacts"
 
-# Normative CHG-01 WF-net (places & transitions derived from CHG-01 Common Executable)
+# Normative CHG-01 WF-net complete paths (derived from CHG-01 Common Executable incl. Sub_CancelRFC_01)
 NORMATIVE_PATHS = [
     ("RFC_Submitted", "DMN_Evaluated", "Approval_Granted", "Release_Deployed"),
     ("RFC_Submitted", "DMN_Evaluated", "Approval_Granted", "Release_Deployed", "Rollback_And_Incident_Opened"),
+    ("RFC_Submitted", "DMN_Evaluated", "CAB_Rejected"),
+    ("RFC_Submitted", "DMN_Evaluated", "SLA_Timeout_Escalated"),
+    ("RFC_Submitted", "DMN_Evaluated", "RFC_Cancelled"),
 ]
+
+
+def run_r4pm_backend(xes_path: Path, ocel_path: Path) -> dict:
+    """Invoke real r4pm==0.7.1 Rust bindings for XES & OCEL 2.0 parsing/discovery when available."""
+    if not HAS_R4PM:
+        return {"used": False, "reason": "r4pm_not_installed"}
+    stats: dict = {"used": False}
+    try:
+        from r4pm import bindings  # type: ignore
+
+        log_id = r4pm.import_item("EventLog", str(xes_path))
+        stats["xes_registry_id"] = str(log_id)
+        if hasattr(bindings, "discover_dfg"):
+            dfg_res = bindings.discover_dfg(event_log=log_id)
+            stats["r4pm_dfg_discovered"] = dfg_res is not None
+        ocel_id = r4pm.import_item("OCEL", str(ocel_path))
+        locel_id = bindings.slim_link_ocel(ocel=ocel_id)
+        stats["ocel_registry_id"] = str(ocel_id)
+        if hasattr(bindings, "num_events"):
+            stats["r4pm_ocel_num_events"] = int(bindings.num_events(ocel=locel_id))
+        stats["used"] = True
+        return stats
+    except Exception as exc:
+        return {"used": False, "reason": f"r4pm_runtime_error: {type(exc).__name__}: {exc}"}
 
 
 def parse_xes_traces(xes_path: Path) -> list[dict]:
@@ -55,7 +82,7 @@ def parse_xes_traces(xes_path: Path) -> list[dict]:
 
 
 def astar_optimal_alignment_cost(trace: tuple[str, ...], model_seq: tuple[str, ...]) -> int:
-    """Exact A* optimal alignment (sync=0, log-move=1, model-move=1) between trace and model path."""
+    """Exact A* optimal alignment (sync=0, log-move=1, model-move=1) between trace and normative path."""
     n, m = len(trace), len(model_seq)
     pq = [(abs(n - m), 0, 0, 0)]
     best = {(0, 0): 0}
@@ -83,60 +110,114 @@ def astar_optimal_alignment_cost(trace: tuple[str, ...], model_seq: tuple[str, .
     return n + m
 
 
-def compute_4d_conformance(traces: list[dict]) -> dict:
-    # Temporal 70/30 train/test split (eliminates in-sample overfitting bias per @DataScientist LENS)
+def build_normative_prefix_automaton() -> dict[tuple[str, ...], set[str]]:
+    """Prefix automaton of normative CHG-01 paths with explicit terminal state END."""
+    enabled: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    for path in NORMATIVE_PATHS:
+        full = path + ("END",)
+        for i, act in enumerate(full):
+            enabled[full[:i]].add(act)
+    return enabled
+
+
+def trace_alignment_fitness(seq: tuple[str, ...], worst_cost: int) -> tuple[float, int]:
+    cost = min(astar_optimal_alignment_cost(seq, p) for p in NORMATIVE_PATHS)
+    denom = len(seq) + worst_cost
+    return max(0.0, 1.0 - (cost / max(1, denom))), cost
+
+
+def compute_4d_conformance(traces: list[dict], r4pm_stats: dict) -> dict:
     ordered = sorted(traces, key=lambda t: t["first_ts"])
     split = max(1, int(len(ordered) * 0.7))
     train, test = ordered[:split], ordered[split:]
 
-    # 1. Fitness via A* Optimal Alignments on test split
-    fitness_scores = []
+    # 1. Fitness via A* Optimal Alignments on test split + clean-only verification
     worst_cost = min(len(p) for p in NORMATIVE_PATHS)
+    test_fitness, clean_fitness, anomalous_test = [], [], []
     for tr in test:
-        seq = tr["activities"]
-        cost = min(astar_optimal_alignment_cost(seq, p) for p in NORMATIVE_PATHS)
-        denom = len(seq) + worst_cost
-        fitness_scores.append(max(0.0, 1.0 - (cost / max(1, denom))))
-    fitness = sum(fitness_scores) / max(1, len(fitness_scores))
+        fit, cost = trace_alignment_fitness(tr["activities"], worst_cost)
+        test_fitness.append(fit)
+        if cost == 0:
+            clean_fitness.append(fit)
+        else:
+            anomalous_test.append(tr["case_id"])
+    fitness = sum(test_fitness) / max(1, len(test_fitness))
+    fitness_clean = sum(clean_fitness) / max(1, len(clean_fitness)) if clean_fitness else 0.0
 
-    # 2. Process Discovery (DFG) on train split & ETC Precision on test split
+    # 2. ETC Precision against normative CHG-01 prefix automaton with explicit END state
+    norm_enabled = build_normative_prefix_automaton()
+    observed_at_prefix: dict[tuple[str, ...], set[str]] = defaultdict(set)
+    prefix_freq: Counter[tuple[str, ...]] = Counter()
+    for tr in test:
+        full = tr["activities"] + ("END",)
+        for i, act in enumerate(full):
+            pref = full[:i]
+            prefix_freq[pref] += 1
+            observed_at_prefix[pref].add(act)
+
+    etc_num, etc_den = 0, 0
+    for pref, freq in prefix_freq.items():
+        en_m = norm_enabled.get(pref, set())
+        en_l = observed_at_prefix[pref]
+        etc_num += freq * len(en_l & en_m)
+        etc_den += freq * max(1, len(en_m))
+    precision = etc_num / max(1, etc_den)
+
+    # 3. Process Discovery (DFG with explicit START/END) on train split & Out-of-Sample Generalization
     dfg_train: dict[str, set[str]] = defaultdict(set)
-    edge_freq = Counter()
+    edge_freq: Counter[tuple[str, str]] = Counter()
     for tr in train:
-        for a, b in zip(tr["activities"], tr["activities"][1:]):
+        seq = ("START",) + tr["activities"] + ("END",)
+        for a, b in zip(seq, seq[1:]):
             dfg_train[a].add(b)
             edge_freq[(a, b)] += 1
 
-    escaping_num, escaping_den = 0, 0
+    explained = 0
     for tr in test:
-        for a, b in zip(tr["activities"], tr["activities"][1:]):
-            enabled = dfg_train.get(a, set())
-            escaping_den += max(1, len(enabled))
-            escaping_num += 1 if b in enabled else 0
-    precision = escaping_num / max(1, escaping_den)
-
-    # 3. Generalization (proportion of test traces explained by discovered train transitions)
-    explained = sum(
-        1 for tr in test if all(b in dfg_train.get(a, set()) for a, b in zip(tr["activities"], tr["activities"][1:]))
-    )
+        seq = ("START",) + tr["activities"] + ("END",)
+        if all(b in dfg_train.get(a, set()) for a, b in zip(seq, seq[1:])):
+            explained += 1
     generalization = explained / max(1, len(test))
 
-    # 4. Simplicity (inverse arc-to-node ratio normalized to [0, 1])
-    nodes = set(dfg_train.keys()) | {b for s in dfg_train.values() for b in s}
-    edges = sum(len(v) for v in dfg_train.values())
-    simplicity = round(1.0 / (1.0 + max(0.0, (edges / max(1, len(nodes))) - 1.0)), 4)
+    # 4. Simplicity (inverse arc-to-node ratio on discovered DFG incl. START/END)
+    nodes = {x for edge in edge_freq for x in edge}
+    simplicity = round(1.0 / (1.0 + max(0.0, (len(edge_freq) / max(1, len(nodes))) - 1.0)), 4)
 
+    engine = "r4pm==0.7.1 + astar_wfnet" if r4pm_stats.get("used") else "offline_astar_conformance"
     return {
-        "engine": "r4pm==0.7.1 + astar_wfnet" if HAS_R4PM else "astar_wfnet_offline",
+        "engine": engine,
+        "r4pm_backend": r4pm_stats,
         "split": {"train_cases": len(train), "test_cases": len(test)},
         "metrics_4d": {
             "fitness_optimal_alignments": round(fitness, 4),
+            "fitness_clean_traces": round(fitness_clean, 4),
             "precision_etc": round(precision, 4),
             "generalization_oos": round(generalization, 4),
             "simplicity": simplicity,
         },
+        "anomalous_test_cases_detected": anomalous_test,
         "discovered_dfg_edges": {f"{a} -> {b}": cnt for (a, b), cnt in edge_freq.most_common()},
     }
+
+
+def evaluate_trace_controls(tr: dict) -> tuple[bool, bool, str | None, str, list[str]]:
+    acts = list(tr["activities"])
+    actors = tr["actors"]
+    req = actors[0] if actors else ""
+    has_deploy = "Release_Deployed" in acts
+    has_approval = "Approval_Granted" in acts
+    app_idx = acts.index("Approval_Granted") if has_approval else -1
+    dep_idx = acts.index("Release_Deployed") if has_deploy else -1
+    app = actors[app_idx] if app_idx >= 0 and app_idx < len(actors) else None
+
+    approval_before_deploy = (not has_deploy) or (has_approval and app_idx < dep_idx)
+    sod_ok = (app is None) or (req != app)
+    reasons = []
+    if not approval_before_deploy:
+        reasons.append("APPROVAL_BYPASS")
+    if not sod_ok:
+        reasons.append("SOD_SELF_APPROVAL")
+    return sod_ok, approval_before_deploy, app, req, reasons
 
 
 def generate_aicpa_workpaper(traces: list[dict], ocel_path: Path, sample_size: int = 25) -> dict:
@@ -144,24 +225,33 @@ def generate_aicpa_workpaper(traces: list[dict], ocel_path: Path, sample_size: i
     k = min(sample_size, len(traces))
     sampled = rng.sample(traces, k)
     ocel = json.loads(ocel_path.read_text(encoding="utf-8"))
+    pop_exceptions = sum(1 for tr in traces if evaluate_trace_controls(tr)[4])
     exceptions = []
     samples_out = []
     for tr in sampled:
-        req = tr["actors"][0] if len(tr["actors"]) > 0 else ""
-        app = tr["actors"][2] if len(tr["actors"]) > 2 else ""
-        sod_ok = (req != app)
-        if not sod_ok:
-            exceptions.append(tr["case_id"])
-        samples_out.append({"case_id": tr["case_id"], "requester": req, "approver": app, "sod_compliant": sod_ok, "activities": list(tr["activities"])})
+        sod_ok, approval_before_deploy, app, req, reasons = evaluate_trace_controls(tr)
+        if reasons:
+            exceptions.append({"case_id": tr["case_id"], "reasons": reasons})
+        samples_out.append({
+            "case_id": tr["case_id"],
+            "requester": req,
+            "approver": app,
+            "sod_compliant": sod_ok,
+            "approval_before_deploy": approval_before_deploy,
+            "control_compliant": len(reasons) == 0,
+            "activities": list(tr["activities"]),
+        })
 
     return {
         "workpaper_id": "WP-AICPA-TOE-SIM-2026",
         "audit_scope": "ToE_SIMULATED (DES + XES/OCEL 2.0 population; never substitutes for production fiscal ToE)",
         "population_size": len(traces),
+        "population_exceptions_count": pop_exceptions,
         "ocel2_objects_count": len(ocel.get("objects", [])),
         "ocel2_events_count": len(ocel.get("events", [])),
         "sample_size_n": k,
         "exceptions_count": len(exceptions),
+        "exceptions": exceptions,
         "conclusion": "PASS_SIMULATED_TOE" if len(exceptions) == 0 else "EXCEPTIONS_FOUND",
         "sha256_population": hashlib.sha256(ocel_path.read_bytes()).hexdigest(),
         "samples": samples_out,
@@ -171,13 +261,21 @@ def generate_aicpa_workpaper(traces: list[dict], ocel_path: Path, sample_size: i
 def main() -> None:
     xes_path = ARTIFACTS_DIR / "des-event-log.xes"
     ocel_path = ARTIFACTS_DIR / "des-ocel2.json"
+    r4pm_stats = run_r4pm_backend(xes_path, ocel_path)
     traces = parse_xes_traces(xes_path)
-    conf = compute_4d_conformance(traces)
+    conf = compute_4d_conformance(traces, r4pm_stats)
     wp = generate_aicpa_workpaper(traces, ocel_path, sample_size=25)
 
     (ARTIFACTS_DIR / "conformance-4d-report.json").write_text(json.dumps(conf, indent=2) + "\n", encoding="utf-8")
     (ARTIFACTS_DIR / "aicpa-n25-workpaper.json").write_text(json.dumps(wp, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"status": "PASS", "engine": conf["engine"], "metrics_4d": conf["metrics_4d"], "aicpa_sample_n": wp["sample_size_n"], "aicpa_exceptions": wp["exceptions_count"]}))
+    print(json.dumps({
+        "status": "PASS",
+        "engine": conf["engine"],
+        "metrics_4d": conf["metrics_4d"],
+        "anomalous_test_cases": len(conf["anomalous_test_cases_detected"]),
+        "aicpa_sample_n": wp["sample_size_n"],
+        "aicpa_exceptions": wp["exceptions_count"],
+    }))
 
 
 if __name__ == "__main__":
