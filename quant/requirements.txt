@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# 100% SPDX Allowlisted Quantitative & Process Mining Stack ($0/mes)
+# Hard-blocked: pm4py (AGPL-3.0)
+simpy==4.1.1
+r4pm==0.7.1

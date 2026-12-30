@@ -7,8 +7,8 @@
 <definitions
   xmlns="https://www.omg.org/spec/DMN/20230324/MODEL/"
   xmlns:dmndi="https://www.omg.org/spec/DMN/20230324/DMNDI/"
-  xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/"
-  xmlns:di="https://www.omg.org/spec/DMN/20180521/DI/"
+  xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/"
+  xmlns:di="http://www.omg.org/spec/DMN/20180521/DI/"
   id="Defs_DMN_02_IncidentSeverity"
   name="DMN-02 Enterprise Incident Severity Routing"
   namespace="https://example.org/enterprise-bpm-grc-studio/dmn/dmn-02"

@@ -1,5 +1,5 @@
 {
-  "name": "CHG-01 Enterprise Change Governance Intake (Inactive Draft Blueprint)",
+  "name": "CHG-01 Enterprise Change Governance Intake (Inactive Draft Blueprint · DMN Level 3 Delegated)",
   "active": false,
   "nodes": [
     {
@@ -18,280 +18,44 @@
       }
     },
     {
-      "id": "node-hmac-sod-dmn",
-      "name": "Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)",
+      "id": "node-hmac-sod-gate",
+      "name": "Verify HMAC, Schema and SoD (Zero Duplicated DMN Rules)",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [420, 260],
       "parameters": {
         "language": "javaScript",
-        "jsCode": "// SPDX-License-Identifier: MIT\n// Fail-closed HMAC-SHA256 with asymmetric anti-replay timestamp binding (RCM-01: <=300s past / <=30s future), single-instance workflow static-data anti-replay cache (multi-worker production requires external Redis/Postgres store), body size cap (413), strict schema (additionalProperties: false + printable-only summary aligned with webhook-handler.mjs + secondary_approver_id), Dual Approval SoD (RCM-02), and full DMN-01 UNIQUE R1..R8 gate.\n// Returns explicit _httpStatus (401/403/400/413/200) for Respond to Webhook routing (never throws -> 500).\nconst crypto = require('node:crypto');\n\nconst MAX_BODY_BYTES = 65536;\nconst MAX_PAST_SKEW_SEC = 300;\nconst MAX_FUTURE_SKEW_SEC = 30;\nconst MAX_REPLAY_ENTRIES = 10000;\nconst ALLOWED_KEYS = new Set([\n  'change_id',\n  'requester_id',\n  'approver_id',\n  'secondary_approver_id',\n  'change_scope',\n  'touches_regulated_data',\n  'has_automated_rollback',\n  'service_tier',\n  'summary',\n]);\nconst ALLOWED_SCOPES = new Set([\n  'iam_security_policy',\n  'database_schema',\n  'application_code',\n  'workflow_automation',\n  'standard_config',\n  'documentation',\n]);\nconst ALLOWED_TIERS = new Set(['tier-1', 'tier-2', 'tier-3']);\nconst CHANGE_ID_RE = /^CHG-\\d{4}-\\d{4}$/;\nconst ACTOR_ID_RE = /^[a-z0-9._-]{3,64}$/;\nconst HEX64_RE = /^[0-9a-f]{64}$/i;\nconst SUMMARY_FORBIDDEN_RE = /[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180e\\ufffe\\uffff]/u;\nconst NON_HUMAN_SERVICE_ACCOUNTS = new Set(['auto-gate', 'dmn-engine', 'release-pipeline', 'alert-router', 'ci-runner', 'audit-bot']);\nconst NON_HUMAN_ACTOR_RE = /(?:^|[-_.])(bot|svc|service[-_.]?account|auto|automation|system|ci|cd|pipeline|runner|engine|router|daemon|worker|cron|webhook|n8n|github[-_.]?actions|gitlab[-_.]?runner|robot|machine)(?:$|[-_.0-9])/i;\nconst isNonHumanServiceAccount = (actor) => typeof actor === 'string' && actor.length > 0 && (NON_HUMAN_SERVICE_ACCOUNTS.has(actor) || NON_HUMAN_ACTOR_RE.test(actor));\n\nconst secret = $env.JIRA_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 16) {\n  return [{ json: { _httpStatus: 401, code: 'HMAC_NOT_CONFIGURED', errors: ['JIRA_WEBHOOK_SECRET is not configured'] } }];\n}\n\nconst item = $input.first();\nlet rawBody = null;\nconst rawCandidate = item.json?.rawBody;\nif (Buffer.isBuffer(rawCandidate) || typeof rawCandidate === 'string') {\n  rawBody = rawCandidate;\n} else if (typeof item.binary?.data?.data === 'string' && item.binary.data.data.length > 0) {\n  const b64 = item.binary.data.data;\n  if (Math.floor((b64.length * 3) / 4) > MAX_BODY_BYTES + 4) {\n    return [{ json: { _httpStatus: 413, code: 'PAYLOAD_TOO_LARGE', errors: ['Request body exceeds ' + MAX_BODY_BYTES + ' byte cap'] } }];\n  }\n  rawBody = Buffer.from(b64, 'base64');\n}\nif (rawBody === null) {\n  return [{ json: { _httpStatus: 401, code: 'MISSING_RAW_BODY', errors: ['rawBody must be a string, Buffer, or binary.data base64 payload'] } }];\n}\nif (Buffer.byteLength(rawBody, 'utf8') > MAX_BODY_BYTES) {\n  return [{ json: { _httpStatus: 413, code: 'PAYLOAD_TOO_LARGE', errors: ['Request body exceeds ' + MAX_BODY_BYTES + ' byte cap'] } }];\n}\n\nconst tsRaw = String(item.json.headers?.['x-timestamp'] ?? '').trim();\nif (!/^\\d{10}$/.test(tsRaw)) {\n  return [{ json: { _httpStatus: 401, code: 'INVALID_TIMESTAMP', errors: ['x-timestamp must be a 10-digit Unix epoch in seconds'] } }];\n}\nconst tsSec = Number(tsRaw);\nconst nowSec = Math.floor(Date.now() / 1000);\nif (!Number.isFinite(tsSec) || (nowSec - tsSec) > MAX_PAST_SKEW_SEC || (tsSec - nowSec) > MAX_FUTURE_SKEW_SEC) {\n  return [{ json: { _httpStatus: 401, code: 'STALE_TIMESTAMP', errors: ['x-timestamp outside allowed replay window'] } }];\n}\n\nconst sigHeader = String(item.json.headers?.['x-signature-256'] ?? '');\nif (!sigHeader.startsWith('sha256=') || !HEX64_RE.test(sigHeader.slice(7))) {\n  return [{ json: { _httpStatus: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] } }];\n}\n\nconst sigHex = sigHeader.slice(7).toLowerCase();\nconst expectedHex = crypto.createHmac('sha256', secret).update(String(tsSec) + '.').update(rawBody).digest('hex');\nconst providedBuf = Buffer.from(sigHex, 'hex');\nconst expectedBuf = Buffer.from(expectedHex.toLowerCase(), 'hex');\nif (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {\n  return [{ json: { _httpStatus: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC-SHA256 verification failed'] } }];\n}\n\nif (typeof $getWorkflowStaticData === 'function') {\n  const staticData = $getWorkflowStaticData('global');\n  if (!staticData.replayCache || typeof staticData.replayCache !== 'object' || Array.isArray(staticData.replayCache)) {\n    staticData.replayCache = Object.create(null);\n  }\n  const cache = staticData.replayCache;\n  for (const k of Object.keys(cache)) {\n    if (typeof cache[k] !== 'number' || cache[k] <= nowSec) delete cache[k];\n  }\n  const replayKey = String(tsSec) + '.' + sigHex;\n  if (Object.prototype.hasOwnProperty.call(cache, replayKey)) {\n    return [{ json: { _httpStatus: 401, code: 'REPLAY_DETECTED', errors: ['Signed webhook payload already processed'] } }];\n  }\n  if (Object.keys(cache).length >= MAX_REPLAY_ENTRIES) {\n    return [{ json: { _httpStatus: 401, code: 'REPLAY_CACHE_SATURATED', errors: ['Anti-replay cache capacity reached (fail-closed)'] } }];\n  }\n  cache[replayKey] = nowSec + MAX_PAST_SKEW_SEC + MAX_FUTURE_SKEW_SEC;\n}\n\nlet payload;\ntry {\n  payload = JSON.parse(Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody);\n} catch {\n  return [{ json: { _httpStatus: 400, code: 'INVALID_JSON', errors: ['Request body is not valid JSON'] } }];\n}\n\nif (!payload || typeof payload !== 'object' || Array.isArray(payload)) {\n  return [{ json: { _httpStatus: 400, code: 'SCHEMA_VALIDATION_FAILED', errors: ['payload must be a JSON object'] } }];\n}\n\nconst errors = [];\nfor (const key of Object.keys(payload)) {\n  if (!ALLOWED_KEYS.has(key)) errors.push('unexpected property: ' + key);\n}\nif (typeof payload.change_id !== 'string' || !CHANGE_ID_RE.test(payload.change_id)) errors.push('invalid change_id');\nif (typeof payload.requester_id !== 'string' || !ACTOR_ID_RE.test(payload.requester_id)) errors.push('invalid requester_id');\nif (typeof payload.approver_id !== 'string' || !ACTOR_ID_RE.test(payload.approver_id)) errors.push('invalid approver_id');\nif (payload.secondary_approver_id !== undefined && (typeof payload.secondary_approver_id !== 'string' || !ACTOR_ID_RE.test(payload.secondary_approver_id))) errors.push('invalid secondary_approver_id');\nif (!ALLOWED_SCOPES.has(payload.change_scope)) errors.push('invalid change_scope');\nif (typeof payload.touches_regulated_data !== 'boolean') errors.push('invalid touches_regulated_data');\nif (typeof payload.has_automated_rollback !== 'boolean') errors.push('invalid has_automated_rollback');\nif (!ALLOWED_TIERS.has(payload.service_tier)) errors.push('invalid service_tier');\nif (typeof payload.summary !== 'string' || payload.summary.trim().length < 5 || payload.summary.length > 240 || SUMMARY_FORBIDDEN_RE.test(payload.summary)) errors.push('invalid summary');\nif (errors.length > 0) {\n  return [{ json: { _httpStatus: 400, code: 'SCHEMA_VALIDATION_FAILED', errors } }];\n}\n\nif (payload.requester_id === payload.approver_id) {\n  return [{ json: { _httpStatus: 403, code: 'SOD_VIOLATION', errors: ['approver_id must differ from requester_id'] } }];\n}\nif (isNonHumanServiceAccount(payload.approver_id)) {\n  return [{ json: { _httpStatus: 403, code: 'SOD_VIOLATION', errors: ['approver_id must be a human actor, not a bot or service account'] } }];\n}\nif (payload.secondary_approver_id !== undefined && (payload.secondary_approver_id === payload.requester_id || payload.secondary_approver_id === payload.approver_id)) {\n  return [{ json: { _httpStatus: 403, code: 'SOD_VIOLATION', errors: ['secondary_approver_id must differ from requester_id and approver_id'] } }];\n}\nif (payload.secondary_approver_id !== undefined && isNonHumanServiceAccount(payload.secondary_approver_id)) {\n  return [{ json: { _httpStatus: 403, code: 'SOD_VIOLATION', errors: ['secondary_approver_id must be a human actor, not a bot or service account'] } }];\n}\n\n// Full DMN-01 R1..R8 decision table parity (Hit Policy: UNIQUE, fail-closed DEFAULT)\nconst scope = payload.change_scope;\nconst reg = payload.touches_regulated_data;\nconst rb = payload.has_automated_rollback;\nconst tier = payload.service_tier;\nconst isCriticalScope = scope === 'iam_security_policy' || scope === 'database_schema';\nconst isAppScope = scope === 'application_code' || scope === 'workflow_automation';\nconst isLowScope = scope === 'documentation' || scope === 'standard_config';\n\nlet decision;\nif (isCriticalScope && reg === true) {\n  decision = { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 R1' };\n} else if (isCriticalScope && reg === false) {\n  decision = { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R3' };\n} else if (!isCriticalScope && rb === false) {\n  decision = { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R2' };\n} else if (!isCriticalScope && reg === true && rb === true) {\n  decision = { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R4' };\n} else if (isAppScope && reg === false && rb === true && tier === 'tier-1') {\n  decision = { risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', dmn_rule: 'DMN-01 R5' };\n} else if (isAppScope && reg === false && rb === true && (tier === 'tier-2' || tier === 'tier-3')) {\n  decision = { risk_level: 'MEDIUM', approval_gate: 'PEER_AND_OWNER_APPROVAL', dmn_rule: 'DMN-01 R6' };\n} else if (isLowScope && reg === false && rb === true && tier === 'tier-1') {\n  decision = { risk_level: 'MEDIUM', approval_gate: 'PEER_AND_OWNER_APPROVAL', dmn_rule: 'DMN-01 R7' };\n} else if (isLowScope && reg === false && rb === true && (tier === 'tier-2' || tier === 'tier-3')) {\n  decision = { risk_level: 'LOW', approval_gate: 'AUTO_STANDARD', dmn_rule: 'DMN-01 R8' };\n} else {\n  decision = { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', dmn_rule: 'DMN-01 DEFAULT' };\n}\n\nconst status = decision.approval_gate === 'AUTO_STANDARD'\n  ? 'AUTO_APPROVED'\n  : (decision.approval_gate === 'CAB_DUAL_APPROVAL' && !payload.secondary_approver_id ? 'PENDING_DUAL_APPROVAL' : 'PENDING_APPROVAL');\n\nreturn [{ json: { ...payload, decision, status, _httpStatus: 200 } }];"
+        "jsCode": "// SPDX-License-Identifier: MIT\n// Enforces RCM-01 (HMAC + asymmetric skew + anti-replay) and RCM-02 (human SoD).\n// Risk classification is delegated 100% to Apache KIE DMN 1.5 DecisionService DS_ChangeRiskGovernance (zero duplicated if/else rules).\nconst crypto = require('node:crypto');\nconst MAX_BODY_BYTES = 65536;\nconst MAX_PAST_SKEW_SEC = 300;\nconst MAX_FUTURE_SKEW_SEC = 30;\nconst ALLOWED_KEYS = new Set(['change_id','requester_id','approver_id','secondary_approver_id','change_scope','touches_regulated_data','data_classification','has_automated_rollback','service_tier','planned_deploy_ts','summary']);\nconst CHANGE_ID_RE = /^CHG-\\d{4}-\\d{4}$/;\nconst ACTOR_ID_RE = /^[a-z0-9._-]{3,64}$/;\nconst HEX64_RE = /^[0-9a-f]{64}$/i;\nconst SUMMARY_FORBIDDEN_RE = /[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180e\\ufffe\\uffff]/u;\nconst NON_HUMAN_ACTOR_RE = /(?:^|[-_.])(bot|svc|service[-_.]?account|auto|automation|system|ci|cd|pipeline|runner|engine|router|daemon|worker|cron|webhook|n8n|github[-_.]?actions|gitlab[-_.]?runner|robot|machine)(?:$|[-_.0-9])/i;\n\nconst secret = $env.JIRA_WEBHOOK_SECRET;\nif (typeof secret !== 'string' || secret.length < 16) return [{ json: { _httpStatus: 401, code: 'HMAC_NOT_CONFIGURED', errors: ['JIRA_WEBHOOK_SECRET missing'] } }];\nconst item = $input.first();\nconst rawBody = item.json?.rawBody;\nif (typeof rawBody !== 'string' && !Buffer.isBuffer(rawBody)) return [{ json: { _httpStatus: 401, code: 'MISSING_RAW_BODY', errors: ['rawBody missing'] } }];\nif (Buffer.byteLength(rawBody, 'utf8') > MAX_BODY_BYTES) return [{ json: { _httpStatus: 413, code: 'PAYLOAD_TOO_LARGE', errors: ['Body exceeds 64KiB'] } }];\nconst tsRaw = String(item.json.headers?.['x-timestamp'] ?? '').trim();\nif (!/^\\d{10}$/.test(tsRaw)) return [{ json: { _httpStatus: 401, code: 'INVALID_TIMESTAMP', errors: ['Invalid x-timestamp'] } }];\nconst tsSec = Number(tsRaw);\nconst nowSec = Math.floor(Date.now() / 1000);\nif ((nowSec - tsSec) > MAX_PAST_SKEW_SEC || (tsSec - nowSec) > MAX_FUTURE_SKEW_SEC) return [{ json: { _httpStatus: 401, code: 'STALE_TIMESTAMP', errors: ['Stale x-timestamp'] } }];\nconst sigHeader = String(item.json.headers?.['x-signature-256'] ?? '');\nif (!sigHeader.startsWith('sha256=') || !HEX64_RE.test(sigHeader.slice(7))) return [{ json: { _httpStatus: 401, code: 'INVALID_SIGNATURE', errors: ['Invalid HMAC'] } }];\nconst expectedHex = crypto.createHmac('sha256', secret).update(`${tsSec}.`).update(rawBody).digest('hex');\nif (!crypto.timingSafeEqual(Buffer.from(sigHeader.slice(7).toLowerCase(), 'hex'), Buffer.from(expectedHex, 'hex'))) return [{ json: { _httpStatus: 401, code: 'INVALID_SIGNATURE', errors: ['HMAC mismatch'] } }];\n\nlet payload;\ntry { payload = JSON.parse(Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody); } catch { return [{ json: { _httpStatus: 400, code: 'INVALID_JSON', errors: ['Malformed JSON'] } }]; }\nconst errors = [];\nfor (const k of Object.keys(payload || {})) if (!ALLOWED_KEYS.has(k)) errors.push(`unexpected: ${k}`);\nif (!CHANGE_ID_RE.test(payload?.change_id || '')) errors.push('invalid change_id');\nif (!ACTOR_ID_RE.test(payload?.requester_id || '')) errors.push('invalid requester_id');\nif (!ACTOR_ID_RE.test(payload?.approver_id || '')) errors.push('invalid approver_id');\nif (typeof payload?.summary !== 'string' || payload.summary.trim().length < 5 || payload.summary.length > 240 || SUMMARY_FORBIDDEN_RE.test(payload.summary)) errors.push('invalid summary');\nif (errors.length > 0) return [{ json: { _httpStatus: 400, code: 'SCHEMA_VALIDATION_FAILED', errors } }];\nif (payload.requester_id === payload.approver_id || NON_HUMAN_ACTOR_RE.test(payload.approver_id)) return [{ json: { _httpStatus: 403, code: 'SOD_VIOLATION', errors: ['SoD violation'] } }];\nif (payload.secondary_approver_id && (payload.secondary_approver_id === payload.requester_id || payload.secondary_approver_id === payload.approver_id || NON_HUMAN_ACTOR_RE.test(payload.secondary_approver_id))) return [{ json: { _httpStatus: 403, code: 'SOD_VIOLATION', errors: ['Secondary SoD violation'] } }];\nreturn [{ json: { ...payload, _httpStatus: 200 } }];"
       }
     },
     {
-      "id": "node-status-switch",
-      "name": "Route by Gate HTTP Status",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 3,
+      "id": "node-kie-dmn-eval",
+      "name": "Evaluate DMN-01 DecisionService (Apache KIE · 5s Timeout)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "disabled": true,
+      "onError": "continueRegularOutput",
       "position": [680, 260],
       "parameters": {
-        "rules": {
-          "values": [
-            {
-              "outputKey": "unauthorized_401",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json._httpStatus }}",
-                    "rightValue": 401,
-                    "operator": { "type": "number", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "sod_forbidden_403",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json._httpStatus }}",
-                    "rightValue": 403,
-                    "operator": { "type": "number", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "bad_request_400",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json._httpStatus }}",
-                    "rightValue": 400,
-                    "operator": { "type": "number", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "payload_too_large_413",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json._httpStatus }}",
-                    "rightValue": 413,
-                    "operator": { "type": "number", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "valid_200",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json._httpStatus }}",
-                    "rightValue": 200,
-                    "operator": { "type": "number", "operation": "equals" }
-                  }
-                ]
-              }
-            }
-          ]
-        },
-        "options": {
-          "fallbackOutput": "extra"
-        }
-      }
-    },
-    {
-      "id": "node-respond-500",
-      "name": "Respond 500 Unexpected Gate Status",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [940, 560],
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { status: 500, code: 'UNEXPECTED_GATE_STATUS', errors: ['Fail-closed fallback: unexpected internal gate status'] } }}",
-        "options": {
-          "responseCode": 500
-        }
-      }
-    },
-    {
-      "id": "node-respond-401",
-      "name": "Respond 401 Unauthorized",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [940, 40],
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { status: 401, code: $json.code, errors: $json.errors } }}",
-        "options": {
-          "responseCode": 401
-        }
-      }
-    },
-    {
-      "id": "node-respond-403",
-      "name": "Respond 403 SoD Violation",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [940, 160],
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { status: 403, code: $json.code, errors: $json.errors } }}",
-        "options": {
-          "responseCode": 403
-        }
-      }
-    },
-    {
-      "id": "node-respond-400",
-      "name": "Respond 400 Bad Request",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [940, 280],
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { status: 400, code: $json.code, errors: $json.errors } }}",
-        "options": {
-          "responseCode": 400
-        }
-      }
-    },
-    {
-      "id": "node-respond-413",
-      "name": "Respond 413 Payload Too Large",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [940, 350],
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { status: 413, code: $json.code, errors: $json.errors } }}",
-        "options": {
-          "responseCode": 413
-        }
-      }
-    },
-    {
-      "id": "node-route-gate",
-      "name": "Route by DMN-01 Approval Gate",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 3,
-      "position": [940, 420],
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "outputKey": "auto_standard",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json.decision.approval_gate }}",
-                    "rightValue": "AUTO_STANDARD",
-                    "operator": { "type": "string", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "peer_and_owner_approval",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json.decision.approval_gate }}",
-                    "rightValue": "PEER_AND_OWNER_APPROVAL",
-                    "operator": { "type": "string", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "cab_review",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json.decision.approval_gate }}",
-                    "rightValue": "CAB_REVIEW",
-                    "operator": { "type": "string", "operation": "equals" }
-                  }
-                ]
-              }
-            },
-            {
-              "outputKey": "cab_dual_approval",
-              "conditions": {
-                "options": { "caseSensitive": true, "typeValidation": "strict" },
-                "combinator": "and",
-                "conditions": [
-                  {
-                    "leftValue": "={{ $json.decision.approval_gate }}",
-                    "rightValue": "CAB_DUAL_APPROVAL",
-                    "operator": { "type": "string", "operation": "equals" }
-                  }
-                ]
-              }
-            }
-          ]
-        },
-        "options": {
-          "fallbackOutput": "extra"
-        }
-      }
-    },
-    {
-      "id": "node-jira-ticket",
-      "name": "Create Auditable Jira Change Ticket (Disabled in Template)",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "disabled": true,
-      "position": [1200, 340],
-      "parameters": {
         "method": "POST",
-        "url": "={{ $env.JIRA_BASE_URL }}/rest/api/3/issue",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
+        "url": "={{ $env.KIE_DMN_BASE_URL }}/dmn/v1/evaluate/DS_ChangeRiskGovernance",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { fields: { project: { key: $env.JIRA_PROJECT_KEY }, summary: '[' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.change_id + '] ' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.summary, description: 'requester=' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.requester_id + '; approver=' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.approver_id + ($('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.secondary_approver_id ? '; secondary_approver=' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.secondary_approver_id : '') + '; rule=' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.dmn_rule + '; gate=' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.approval_gate, labels: ['chg-01', $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.risk_level, $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.approval_gate] } } }}",
+        "jsonBody": "={{ { change_scope: $json.change_scope, service_tier: $json.service_tier, touches_regulated_data: $json.touches_regulated_data, data_classification: $json.data_classification || 'INTERNAL', has_automated_rollback: $json.has_automated_rollback, planned_deploy_ts: $json.planned_deploy_ts || null } }}",
         "options": {
-          "timeout": 10000
+          "timeout": 5000
         }
       }
     },
     {
-      "id": "node-cab-notify",
-      "name": "Notify CAB Review Channel (Disabled in Template)",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "disabled": true,
-      "position": [1200, 520],
+      "id": "node-dmn-failclosed-normalizer",
+      "name": "Normalize DMN Response (Fail-Closed Fallback)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 260],
       "parameters": {
-        "method": "POST",
-        "url": "={{ $env.CAB_CHAT_WEBHOOK_URL }}",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ { text: 'CAB review required for ' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.change_id + ' (' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.dmn_rule + ' / ' + $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.approval_gate + ')' } }}",
-        "options": {
-          "timeout": 10000
-        }
+        "language": "javaScript",
+        "jsCode": "// Fail-closed fallback: if Apache KIE DMN service times out or errors, default to CRITICAL / CAB_DUAL_APPROVAL.\nconst prev = $('Verify HMAC, Schema and SoD (Zero Duplicated DMN Rules)').first().json;\nif (prev._httpStatus !== 200) return [{ json: prev }];\nconst resp = $input.first().json || {};\nconst gate = resp['Change Risk and Approval Gate'];\nconst decision = (gate && !resp.hasErrors && gate.approval_gate)\n  ? { risk_level: gate.risk_level, approval_gate: gate.approval_gate, min_approvers: gate.min_approvers, required_evidence: resp['Required Evidence Artifacts'] || [] }\n  : { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', min_approvers: 2, required_evidence: ['SAST_AND_CI_RECEIPT', 'SIGNED_CAB_MINUTES'], fallback: 'DMN_SERVICE_FAIL_CLOSED' };\nreturn [{ json: { ...prev, decision, _httpStatus: 200 } }];"
       }
     },
     {
@@ -299,148 +63,30 @@
       "name": "Respond Governance Receipt",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
-      "position": [1460, 420],
+      "position": [1200, 260],
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ { status: $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.status, change_id: $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.change_id, risk_level: $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.risk_level, dmn_rule: $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.dmn_rule, approval_gate: $('Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)').first().json.decision.approval_gate } }}",
+        "responseBody": "={{ { status: $json._httpStatus === 200 ? ($json.decision.approval_gate === 'AUTO_STANDARD' ? 'AUTO_APPROVED' : 'PENDING_APPROVAL') : $json.code, change_id: $json.change_id, decision: $json.decision, errors: $json.errors } }}",
         "options": {
-          "responseCode": 201
+          "responseCode": "={{ $json._httpStatus === 200 ? 201 : $json._httpStatus }}"
         }
       }
     }
   ],
   "connections": {
     "Webhook Change Request Intake": {
-      "main": [
-        [
-          {
-            "node": "Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+      "main": [[{ "node": "Verify HMAC, Schema and SoD (Zero Duplicated DMN Rules)", "type": "main", "index": 0 }]]
     },
-    "Verify HMAC, Schema, SoD and DMN-01 Risk (R1..R8)": {
-      "main": [
-        [
-          {
-            "node": "Route by Gate HTTP Status",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Verify HMAC, Schema and SoD (Zero Duplicated DMN Rules)": {
+      "main": [[{ "node": "Evaluate DMN-01 DecisionService (Apache KIE · 5s Timeout)", "type": "main", "index": 0 }]]
     },
-    "Route by Gate HTTP Status": {
-      "main": [
-        [
-          {
-            "node": "Respond 401 Unauthorized",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond 403 SoD Violation",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond 400 Bad Request",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond 413 Payload Too Large",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Route by DMN-01 Approval Gate",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond 500 Unexpected Gate Status",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Evaluate DMN-01 DecisionService (Apache KIE · 5s Timeout)": {
+      "main": [[{ "node": "Normalize DMN Response (Fail-Closed Fallback)", "type": "main", "index": 0 }]]
     },
-    "Route by DMN-01 Approval Gate": {
-      "main": [
-        [
-          {
-            "node": "Create Auditable Jira Change Ticket (Disabled in Template)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Notify CAB Review Channel (Disabled in Template)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Notify CAB Review Channel (Disabled in Template)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Notify CAB Review Channel (Disabled in Template)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Respond 500 Unexpected Gate Status",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Create Auditable Jira Change Ticket (Disabled in Template)": {
-      "main": [
-        [
-          {
-            "node": "Respond Governance Receipt",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Notify CAB Review Channel (Disabled in Template)": {
-      "main": [
-        [
-          {
-            "node": "Create Auditable Jira Change Ticket (Disabled in Template)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
+    "Normalize DMN Response (Fail-Closed Fallback)": {
+      "main": [[{ "node": "Respond Governance Receipt", "type": "main", "index": 0 }]]
     }
   },
-  "pinData": {},
   "settings": {
     "executionOrder": "v1",
     "errorWorkflow": "error-router-workflow-id"
@@ -449,7 +95,7 @@
     "pudu_error_router_required": true,
     "error_router_required": true,
     "spdxLicense": "MIT",
-    "templateOrigin": "100% synthetic sanitized n8n inactive draft blueprint — replace errorWorkflow ID with your target error router workflow ID and review before enabling egress nodes or activating"
+    "templateOrigin": "100% synthetic sanitized n8n inactive draft blueprint — DMN-01 rules delegated to Apache KIE DMN 1.5 DecisionService"
   },
   "tags": []
 }

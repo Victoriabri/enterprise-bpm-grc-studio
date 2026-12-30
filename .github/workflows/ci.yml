@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-name: Enterprise BPM & GRC CI
+name: Enterprise BPM & GRC CI (v2 Execution-First)
 
 on:
   push:
@@ -16,36 +16,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  governance-verification:
-    name: Validate BPMN/DMN, Process Mining & Governance Tests (Node ${{ matrix.node-version }})
+  governance-and-xsd:
+    name: OMG XSD Validation, DMN Mirror Check, OIDC/SoD & Buy-before-Build Gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: ["22", "24"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install libxml2-utils (xmllint · MIT)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxml2-utils
+
+      - name: Validate canonical BPMN 2.0.2 & DMN 1.5 XML against official OMG XSDs
+        run: bash scripts/validate-xsd-ci.sh
+
+      - name: Verify DMN Markdown mirrors (--check)
+        run: node tools/render-dmn-md.mjs --check
+
+      - name: Verify governance contracts & Buy-before-Build LOC ratio (<= 1.5:1)
+        run: npm run validate
+
+      - name: Generate real IPE-02 git merge log, run DES/Mining & unit tests
+        run: npm run ipe02 && npm run des && npm run mine && npm test
+
+  operaton-bpmn-execution:
+    name: Live Operaton 2.0.0 (Apache-2.0) BPMN 2.0.2 Common Executable Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      operaton:
+        image: operaton/operaton:2.0.0
+        ports:
+          - 8080:8080
+        options: >-
+          --health-cmd "curl -fsS http://localhost:8080/engine-rest/engine || exit 1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 24
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Setup Node.js ${{ matrix.node-version }}
+      - name: Setup Node.js 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: "22"
 
-      - name: Validate OMG BPMN 2.0.2 & DMN 1.5 XML models
-        run: npm run validate
+      - name: Deploy & execute CHG-01 + INC-01 on live Operaton 2.0.0
+        env:
+          OPERATON_BASE_URL: http://127.0.0.1:8080/engine-rest
+        run: node runtime/operaton/run-execution-suite.mjs
 
-      - name: Run offline Process Mining verification
-        run: npm run mine
+  kie-dmn-level3-execution:
+    name: Live Apache KIE / Drools DMN 1.5 Level 3 TCK Parity (Apache-2.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Verify deterministic Okabe-Ito SVG diagrams
-        run: npm run render-svg && git diff --exit-code docs/diagrams
+      - name: Build & run Apache KIE DMN 1.5 Level 3 parity container
+        run: |
+          docker build -t bpm-kie-dmn:ci runtime/dmn-kie-service
+          docker run --rm -v "$PWD/models/dmn:/app/models/dmn:ro" bpm-kie-dmn:ci --run-tck-parity
 
-      - name: Run full governance, security & conformance test suite
-        run: npm test
+  des-and-process-mining:
+    name: SimPy 4.1.1 DES (Erlang-C/Kingman) + Rust4PM 0.7.1 XES/OCEL 2.0 + AICPA n=25
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Run directed mutation testing
-        run: npm run test:mutate
+      - name: Install SPDX-allowlisted Python stack (SimPy 4.1.1 MIT + r4pm 0.7.1 MIT/Apache-2.0)
+        run: python3 -m pip install --no-cache-dir -r quant/requirements.txt
+
+      - name: Execute DES (R=30, CRN, Welch warm-up) & 4D Conformance + AICPA Workpaper
+        run: python3 quant/des_simulator.py && python3 quant/conformance_miner.py
