@@ -19,8 +19,17 @@ test('Pilar 1: CHG-01 & INC-01 satisfy OMG BPMN 2.0.2 Common Executable contract
   assert.match(chg, /<bpmn:correlationKey id="CorrKey_ChangeId_01"/);
   assert.match(chg, /PT23H30M/);
   assert.match(chg, /PT24H/);
-  assert.match(chg, /<bpmn:completionCondition[^>]*>some v in cab_verdicts satisfies v = "REJECTED"/);
+  assert.match(chg, /<bpmn:completionCondition[^>]*>\$\{execution\.getVariable\('cab_rejected'\) == true or nrOfCompletedInstances &gt;= 2\}<\/bpmn:completionCondition>/);
   assert.match(chg, /<bpmn:inclusiveGateway id="GW_OrNotifySplit_01"/);
+  assert.doesNotMatch(chg, /<bpmn:inclusiveGateway[^>]*id="GW_OrNotifySplit_01"[^>]*default="/);
+  assert.match(chg, /<bpmn:sequenceFlow id="SF_G_OrItsm"[\s\S]*?\$\{true\}/);
+  assert.match(chg, /camunda:collection="\$\{S\(cab_reviewers\)\.elements\(\)\}"/);
+  assert.match(chg, /camunda:elementVariable="reviewer"/);
+  assert.doesNotMatch(chg, /<bpmn:loopCardinality/);
+  assert.match(chg, /<camunda:in source="change_id" target="change_id"\/>/);
+  assert.match(chg, /<camunda:in source="security_or_data_exposure" target="security_or_data_exposure"\/>/);
+  assert.match(chg, /<camunda:in source="service_outage_tier1" target="service_outage_tier1"\/>/);
+  assert.match(chg, /<camunda:in source="recurrence_7d" target="recurrence_7d"\/>/);
   assert.match(chg, /<bpmn:subProcess id="Sub_CancelRFC_01"[^>]*triggeredByEvent="true"/);
   assert.doesNotMatch(chg, /attachedToRef="tns:/);
 
@@ -28,6 +37,9 @@ test('Pilar 1: CHG-01 & INC-01 satisfy OMG BPMN 2.0.2 Common Executable contract
   assert.match(inc, /<bpmn:exclusiveGateway id="GW_MergeSev1_02"/);
   assert.match(inc, /<bpmn:parallelGateway id="GW_AndSev1Split_02"/);
   assert.match(inc, /<bpmn:parallelGateway id="GW_AndSev1Join_02"/);
+  assert.match(inc, /\$\{execution\.getVariable\('severity'\) == 'SEV-2'\}/);
+  assert.match(inc, /\$\{execution\.getVariable\('severity'\) == 'SEV-3'\}/);
+  assert.match(inc, /\$\{execution\.getVariable\('security_exposure_detected'\) == false\}/);
 });
 
 test('Pilar 2: DMN-01 Level 3 DRD + BKM + COLLECT + temporal freeze window + fail-closed', async () => {

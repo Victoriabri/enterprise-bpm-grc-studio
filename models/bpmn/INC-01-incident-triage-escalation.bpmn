@@ -17,7 +17,7 @@
   xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
   id="Defs_INC_01"
   targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
-  expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
+  expressionLanguage="http://www.jcp.org/en/jsr/detail?id=245"
   typeLanguage="http://www.w3.org/2001/XMLSchema">
 
   <bpmn:itemDefinition id="ItemDef_AlertPayload_02" structureRef="xsd:string"/>
@@ -199,7 +199,7 @@
       <bpmn:sequenceFlow id="SF_RC02" sourceRef="Task_TraceRC_02" targetRef="GW_SecExposure_02"/>
       <bpmn:sequenceFlow id="SF_RC_DefaultEsc" name="default · security impact" sourceRef="GW_SecExposure_02" targetRef="End_RC_EscThrow_02"/>
       <bpmn:sequenceFlow id="SF_RC_Safe" name="no security impact" sourceRef="GW_SecExposure_02" targetRef="Task_ApplyFix_02">
-        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">security_exposure_detected = false</bpmn:conditionExpression>
+        <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('security_exposure_detected') == false}</bpmn:conditionExpression>
       </bpmn:sequenceFlow>
       <bpmn:sequenceFlow id="SF_RC03" sourceRef="Task_ApplyFix_02" targetRef="End_SubRC_02"/>
     </bpmn:subProcess>
@@ -257,10 +257,10 @@
     <bpmn:sequenceFlow id="SF_I02" sourceRef="Task_EvalDMN02_02" targetRef="GW_SevRoute_02"/>
     <bpmn:sequenceFlow id="SF_I_DefaultSev1" name="default · SEV-1 (fail-closed)" sourceRef="GW_SevRoute_02" targetRef="GW_MergeSev1_02"/>
     <bpmn:sequenceFlow id="SF_I_Sev2" name="SEV-2 (degradation or &gt;= 3 in 7d)" sourceRef="GW_SevRoute_02" targetRef="Sub_RootCauseFix_02">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">severity = "SEV-2"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('severity') == 'SEV-2'}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_I_Sev3" name="SEV-3 minor (&lt; 3 in 7d)" sourceRef="GW_SevRoute_02" targetRef="Task_LogMinorSev3_02">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">severity = "SEV-3"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('severity') == 'SEV-3'}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_I03" sourceRef="Boundary_SecEscalation_02" targetRef="GW_MergeSev1_02"/>
     <bpmn:sequenceFlow id="SF_I_Sev1Merged" sourceRef="GW_MergeSev1_02" targetRef="GW_AndSev1Split_02"/>
