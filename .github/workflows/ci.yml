@@ -109,8 +109,16 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install SPDX-allowlisted Python stack (SimPy 4.1.1 MIT + r4pm 0.7.1 MIT/Apache-2.0)
-        run: python3 -m pip install --no-cache-dir -r quant/requirements.txt
+      - name: Create isolated venv & install SPDX-allowlisted Python stack (SimPy 4.1.1 MIT + r4pm 0.7.1 MIT/Apache-2.0)
+        run: |
+          python3 -m venv .venv-quant
+          .venv-quant/bin/python -m pip install --no-cache-dir -r quant/requirements.txt
 
       - name: Execute DES (R=30, CRN, Welch warm-up) & 4D Conformance + verify test suite
-        run: python3 quant/des_simulator.py && python3 quant/conformance_miner.py && npm run ipe02 && npm test
+        env:
+          REQUIRE_REAL_BACKENDS: "1"
+        run: |
+          .venv-quant/bin/python quant/des_simulator.py
+          .venv-quant/bin/python quant/conformance_miner.py
+          npm run ipe02
+          npm test
