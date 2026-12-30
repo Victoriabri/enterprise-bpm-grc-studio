@@ -38,11 +38,11 @@ NORMATIVE_PATHS = [
 ]
 
 
-def run_r4pm_backend(xes_path: Path, ocel_path: Path) -> dict:
-    """Invoke real r4pm==0.7.1 Rust bindings for XES & OCEL 2.0 parsing/discovery when available."""
+def run_r4pm_backend(xes_path: Path, ocel_path: Path, expected_ocel_events: int | None = None) -> dict:
+    """Invoke real r4pm==0.7.1 Rust bindings for XES/OCEL 2.0 ingestion, DFG discovery & OCEL count cross-check."""
     if not HAS_R4PM:
-        return {"used": False, "reason": "r4pm_not_installed"}
-    stats: dict = {"used": False}
+        return {"used": False, "reason": "r4pm_not_installed", "ocel_events_crosscheck_ok": None}
+    stats: dict = {"used": False, "ocel_events_crosscheck_ok": None}
     try:
         from r4pm import bindings  # type: ignore
 
@@ -63,11 +63,22 @@ def run_r4pm_backend(xes_path: Path, ocel_path: Path) -> dict:
         if locel_id is not None:
             stats["ocel_linked_id"] = str(locel_id)
             if hasattr(bindings, "num_events"):
-                stats["r4pm_ocel_num_events"] = int(bindings.num_events(ocel=locel_id))
+                n_ev = int(bindings.num_events(ocel=locel_id))
+                stats["r4pm_ocel_num_events"] = n_ev
+                if expected_ocel_events is not None:
+                    stats["ocel_events_crosscheck_ok"] = (n_ev == expected_ocel_events)
+                    if n_ev != expected_ocel_events:
+                        return {
+                            **stats,
+                            "used": False,
+                            "reason": f"ocel_event_count_mismatch: r4pm={n_ev} json={expected_ocel_events}",
+                        }
+            if hasattr(bindings, "num_objects"):
+                stats["r4pm_ocel_num_objects"] = int(bindings.num_objects(ocel=locel_id))
         stats["used"] = True
         return stats
     except Exception as exc:
-        return {"used": False, "reason": f"r4pm_runtime_error: {type(exc).__name__}: {exc}"}
+        return {"used": False, "reason": f"r4pm_runtime_error: {type(exc).__name__}: {exc}", "ocel_events_crosscheck_ok": False}
 
 
 def parse_xes_traces(xes_path: Path) -> list[dict]:
@@ -196,6 +207,14 @@ def compute_4d_conformance(traces: list[dict], r4pm_stats: dict) -> dict:
     engine = "r4pm==0.7.1 + astar_wfnet" if r4pm_stats.get("used") else "offline_astar_conformance"
     return {
         "engine": engine,
+        "backend_roles": {
+            "r4pm": (
+                "XES/OCEL 2.0 Rust ingestion, DFG discovery & OCEL event-count cross-check"
+                if r4pm_stats.get("used")
+                else "not_installed_offline"
+            ),
+            "python_astar_wfnet": "A* optimal alignments, ETC precision, OOS generalization, simplicity & AICPA control analytics",
+        },
         "r4pm_backend": r4pm_stats,
         "split": {"train_cases": len(train), "test_cases": len(test)},
         "metrics_4d": {
@@ -211,23 +230,45 @@ def compute_4d_conformance(traces: list[dict], r4pm_stats: dict) -> dict:
 
 
 def evaluate_trace_controls(tr: dict) -> tuple[bool, bool, str | None, str, list[str]]:
+    """Chronological control evaluator handling rework, revocations, multi-approval SoD & repeated deploys."""
     acts = list(tr["activities"])
     actors = tr["actors"]
-    req = actors[0] if actors else ""
-    has_deploy = "Release_Deployed" in acts
-    has_approval = "Approval_Granted" in acts
-    app_idx = acts.index("Approval_Granted") if has_approval else -1
-    dep_idx = acts.index("Release_Deployed") if has_deploy else -1
-    app = actors[app_idx] if app_idx >= 0 and app_idx < len(actors) else None
+    req_idx = acts.index("RFC_Submitted") if "RFC_Submitted" in acts else (0 if actors else -1)
+    req = actors[req_idx] if 0 <= req_idx < len(actors) else ""
 
-    approval_before_deploy = (not has_deploy) or (has_approval and app_idx < dep_idx)
-    sod_ok = (app is None) or (req != app)
-    reasons = []
-    if not approval_before_deploy:
-        reasons.append("APPROVAL_BYPASS")
-    if not sod_ok:
-        reasons.append("SOD_SELF_APPROVAL")
-    return sod_ok, approval_before_deploy, app, req, reasons
+    pending_approvers: list[str] = []
+    all_approvers: list[str] = []
+    sod_ok = True
+    approval_before_deploy = True
+    reasons: list[str] = []
+
+    def add_reason(code: str) -> None:
+        if code not in reasons:
+            reasons.append(code)
+
+    for idx, act in enumerate(acts):
+        actor = actors[idx] if idx < len(actors) else ""
+        if act in ("CAB_Rejected", "SLA_Timeout_Escalated", "RFC_Cancelled"):
+            # Rejection, timeout, or withdrawal invalidates any prior approval before rework
+            pending_approvers.clear()
+        elif act == "Approval_Granted":
+            if not actor or actor == req:
+                sod_ok = False
+                add_reason("SOD_SELF_APPROVAL")
+            elif actor != "auto-gate" and actor in pending_approvers:
+                sod_ok = False
+                add_reason("DUPLICATE_APPROVER")
+            pending_approvers.append(actor)
+            all_approvers.append(actor)
+        elif act == "Release_Deployed":
+            if not pending_approvers:
+                approval_before_deploy = False
+                add_reason("APPROVAL_BYPASS")
+            # Consume approvals on deploy so any subsequent re-deploy requires fresh approval
+            pending_approvers.clear()
+
+    last_approver = all_approvers[-1] if all_approvers else None
+    return sod_ok, approval_before_deploy, last_approver, req, reasons
 
 
 def generate_aicpa_workpaper(traces: list[dict], ocel_path: Path, sample_size: int = 25) -> dict:
@@ -252,17 +293,24 @@ def generate_aicpa_workpaper(traces: list[dict], ocel_path: Path, sample_size: i
             "activities": list(tr["activities"]),
         })
 
+    # AICPA AU-C 530 / PCAOB AS 2315: known exceptions in 100% population analytics override a zero-exception sample
+    overall_pass = (len(exceptions) == 0) and (pop_exceptions == 0)
+    uel_95_zero = round(1.0 - (0.05 ** (1.0 / max(1, k))), 4)
     return {
         "workpaper_id": "WP-AICPA-TOE-SIM-2026",
         "audit_scope": "ToE_SIMULATED (DES + XES/OCEL 2.0 population; never substitutes for production fiscal ToE)",
         "population_size": len(traces),
         "population_exceptions_count": pop_exceptions,
+        "population_exception_rate": round(pop_exceptions / max(1, len(traces)), 4),
+        "population_conclusion": "NO_POPULATION_EXCEPTIONS" if pop_exceptions == 0 else "POPULATION_EXCEPTIONS_FOUND",
         "ocel2_objects_count": len(ocel.get("objects", [])),
         "ocel2_events_count": len(ocel.get("events", [])),
         "sample_size_n": k,
         "exceptions_count": len(exceptions),
+        "sample_conclusion": "NO_SAMPLE_EXCEPTIONS" if len(exceptions) == 0 else "SAMPLE_EXCEPTIONS_FOUND",
+        "aicpa_uel_95_at_zero_dev": uel_95_zero,
         "exceptions": exceptions,
-        "conclusion": "PASS_SIMULATED_TOE" if len(exceptions) == 0 else "EXCEPTIONS_FOUND",
+        "conclusion": "PASS_SIMULATED_TOE" if overall_pass else "EXCEPTIONS_FOUND",
         "sha256_population": hashlib.sha256(ocel_path.read_bytes()).hexdigest(),
         "samples": samples_out,
     }
@@ -272,7 +320,8 @@ def main() -> None:
     require_backends = os.environ.get("REQUIRE_REAL_BACKENDS") == "1" or "--require-backends" in sys.argv[1:]
     xes_path = ARTIFACTS_DIR / "des-event-log.xes"
     ocel_path = ARTIFACTS_DIR / "des-ocel2.json"
-    r4pm_stats = run_r4pm_backend(xes_path, ocel_path)
+    ocel_data = json.loads(ocel_path.read_text(encoding="utf-8"))
+    r4pm_stats = run_r4pm_backend(xes_path, ocel_path, expected_ocel_events=len(ocel_data.get("events", [])))
     if require_backends and not r4pm_stats.get("used"):
         print(json.dumps({"status": "FAIL", "error": "r4pm_required_but_unavailable", "r4pm_backend": r4pm_stats}), file=sys.stderr)
         sys.exit(1)

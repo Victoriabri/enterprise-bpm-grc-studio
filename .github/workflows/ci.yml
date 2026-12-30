@@ -73,10 +73,26 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Deploy & execute CHG-01 + INC-01 on live Operaton 2.0.0
+      - name: Build & start live Apache KIE DMN 1.5 service for E2E Operaton integration
+        run: |
+          docker build -t bpm-kie-dmn:ci runtime/dmn-kie-service
+          docker run -d --name bpm-kie-dmn-e2e -p 8081:8081 -v "$PWD/models/dmn:/app/models/dmn:ro" bpm-kie-dmn:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8081/health; then echo ""; break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8081/health
+
+      - name: Deploy & execute CHG-01 + INC-01 E2E (Operaton 2.0.0 <-> Apache KIE DMN 1.5 <-> HMAC/OIDC SoD)
         env:
           OPERATON_BASE_URL: http://127.0.0.1:8080/engine-rest
+          KIE_DMN_BASE_URL: http://127.0.0.1:8081
+          REQUIRE_LIVE_KIE: "1"
         run: node runtime/operaton/run-execution-suite.mjs
+
+      - name: Stop Apache KIE DMN container
+        if: always()
+        run: docker rm -f bpm-kie-dmn-e2e || true
 
   kie-dmn-level3-execution:
     name: Live Apache KIE / Drools DMN 1.5 Level 3 TCK Parity (Apache-2.0)
@@ -118,6 +134,7 @@ jobs:
         env:
           REQUIRE_REAL_BACKENDS: "1"
         run: |
+          .venv-quant/bin/python -m unittest -v tests/test_quant_controls.py
           .venv-quant/bin/python quant/des_simulator.py
           .venv-quant/bin/python quant/conformance_miner.py
           npm run ipe02

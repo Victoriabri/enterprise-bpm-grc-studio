@@ -41,6 +41,7 @@ PEAK_START_H, PEAK_END_H = 8.0, 18.0
 PEAK_MULT = 1.15
 # Exact off-peak multiplier so 24h time-averaged rate == lam_base: (10*1.15 + 14*m)/24 = 1.0
 OFFPEAK_MULT = (24.0 - (PEAK_END_H - PEAK_START_H) * PEAK_MULT) / (24.0 - (PEAK_END_H - PEAK_START_H))
+CAB_SLA_H = 23.5  # Aligned with CHG-01 asymmetric interrupting boundary timer PT23H30M
 
 
 def t_critical_95(n: int) -> float:
@@ -102,7 +103,7 @@ def generate_arrivals(seed: int, lam: float, horizon: float, auto_frac: float, s
         svc_deploy = lognormal_from_mean_cv(rng, mean=0.25, cv=0.4)
         u_outcome = rng.random()
         cab_reject = u_outcome < 0.08
-        sla_timeout = 0.08 <= u_outcome < 0.12
+        clarification_hold = 0.08 <= u_outcome < 0.11  # External requester stall until PT23H30M boundary
         deploy_fail = rng.random() < 0.06
         arrivals.append({
             "idx": idx,
@@ -112,7 +113,7 @@ def generate_arrivals(seed: int, lam: float, horizon: float, auto_frac: float, s
             "svc_cab_h": svc_cab,
             "svc_deploy_h": svc_deploy,
             "cab_reject": cab_reject,
-            "sla_timeout": sla_timeout,
+            "clarification_hold": clarification_hold,
             "deploy_fail": deploy_fail,
             "requester": f"eng-user-{(idx % 7) + 1}",
             "approver": f"cab-rev-{(idx % 2) + 1}",
@@ -120,10 +121,10 @@ def generate_arrivals(seed: int, lam: float, horizon: float, auto_frac: float, s
     return arrivals
 
 
-def classify_outcome(item: dict, automate_standard: bool, t_arr: float, t_cab_end: float) -> tuple[str, bool]:
+def classify_outcome(item: dict, automate_standard: bool, timed_out: bool) -> tuple[str, bool]:
     if automate_standard and item["is_standard"]:
         return ("ROLLBACK_AND_INCIDENT" if item["deploy_fail"] else "AUTO_STANDARD"), True
-    if (t_cab_end - t_arr) > 24.0 or item["sla_timeout"]:
+    if timed_out:
         return "SLA_TIMEOUT", False
     if item["cab_reject"]:
         return "CAB_REJECTED", False
@@ -139,17 +140,21 @@ def simulate_replication(
     collect_log: bool = False,
     bin_hours: float = 6.0,
 ) -> dict:
-    """Exact FCFS G/G/c simulation with strict SimPy Resource <-> stdlib heap parity."""
+    """Exact FCFS G/G/c simulation with interrupting PT23H30M CAB SLA reneging and SimPy <-> stdlib parity."""
     all_wq, cab_wq, lead_times = [], [], []
     sla_breaches = 0
+    queue_reneges = 0
     sojourn_in_window = 0.0
     events_log = []
     n_bins = max(1, int(horizon_h // bin_hours))
     bin_wq_sum = [0.0] * n_bins
     bin_wq_cnt = [0] * n_bins
 
-    def record_job(item: dict, t_arr: float, t_start: float, t_cab_end: float, t_end: float, entered_cab: bool, variant: str, deployed: bool) -> None:
-        nonlocal sla_breaches, sojourn_in_window
+    def record_job(
+        item: dict, t_arr: float, t_start: float, t_cab_end: float, t_end: float,
+        entered_cab: bool, variant: str, deployed: bool, reneged: bool,
+    ) -> None:
+        nonlocal sla_breaches, queue_reneges, sojourn_in_window
         # Exact time-integrated WIP overlap with [warmup_h, horizon_h] for Little's Law
         overlap = max(0.0, min(t_end, horizon_h) - max(t_arr, warmup_h))
         sojourn_in_window += overlap
@@ -163,8 +168,10 @@ def simulate_replication(
             if entered_cab:
                 cab_wq.append(wq)
             lead_times.append(w)
-            if w > 24.0:
+            if variant == "SLA_TIMEOUT" or w > 24.0:
                 sla_breaches += 1
+            if reneged:
+                queue_reneges += 1
             if collect_log:
                 events_log.append((item, t_arr, t_start, t_cab_end, t_end, variant, deployed))
 
@@ -175,6 +182,8 @@ def simulate_replication(
         def handle_change(item: dict):
             yield env.timeout(item["arrival_h"])
             t_arr = env.now
+            timed_out = False
+            reneged = False
             if automate_standard and item["is_standard"]:
                 entered_cab = False
                 t_start = t_arr
@@ -183,15 +192,34 @@ def simulate_replication(
             else:
                 entered_cab = True
                 with cab.request() as req:
-                    yield req
-                    t_start = env.now
-                    yield env.timeout(item["svc_cab_h"])
+                    res = yield req | env.timeout(CAB_SLA_H)
+                    if req not in res:
+                        # Reneging from CAB queue at interrupting PT23H30M boundary (0 server time consumed)
+                        t_start = env.now
+                        t_cab_end = env.now
+                        timed_out = True
+                        reneged = True
+                    else:
+                        t_start = env.now
+                        rem = max(0.0, CAB_SLA_H - (t_start - t_arr))
+                        if item["svc_cab_h"] > rem:
+                            yield env.timeout(rem)
+                            t_cab_end = env.now
+                            timed_out = True
+                        else:
+                            yield env.timeout(item["svc_cab_h"])
+                            t_cab_end = env.now
+                if not timed_out and item["clarification_hold"]:
+                    hold_rem = max(0.0, (t_arr + CAB_SLA_H) - env.now)
+                    if hold_rem > 0.0:
+                        yield env.timeout(hold_rem)
                     t_cab_end = env.now
-            variant, deployed = classify_outcome(item, automate_standard, t_arr, t_cab_end)
+                    timed_out = True
+            variant, deployed = classify_outcome(item, automate_standard, timed_out)
             if deployed:
                 yield env.timeout(item["svc_deploy_h"])
             t_end = env.now
-            record_job(item, t_arr, t_start, t_cab_end, t_end, entered_cab, variant, deployed)
+            record_job(item, t_arr, t_start, t_cab_end, t_end, entered_cab, variant, deployed, reneged)
 
         for item in arrivals:
             env.process(handle_change(item))
@@ -201,6 +229,8 @@ def simulate_replication(
         heapq.heapify(server_free)
         for item in arrivals:
             t_arr = item["arrival_h"]
+            timed_out = False
+            reneged = False
             if automate_standard and item["is_standard"]:
                 entered_cab = False
                 t_start = t_arr
@@ -208,12 +238,28 @@ def simulate_replication(
             else:
                 entered_cab = True
                 next_free = heapq.heappop(server_free)
-                t_start = max(t_arr, next_free)
-                t_cab_end = t_start + item["svc_cab_h"]
-                heapq.heappush(server_free, t_cab_end)
-            variant, deployed = classify_outcome(item, automate_standard, t_arr, t_cab_end)
+                if next_free - t_arr >= CAB_SLA_H:
+                    # Exact parity with SimPy reneging: leave server_free unmodified
+                    heapq.heappush(server_free, next_free)
+                    t_start = t_arr + CAB_SLA_H
+                    t_cab_end = t_start
+                    timed_out = True
+                    reneged = True
+                else:
+                    t_start = max(t_arr, next_free)
+                    rem = max(0.0, CAB_SLA_H - (t_start - t_arr))
+                    if item["svc_cab_h"] > rem:
+                        t_cab_end = t_start + rem
+                        timed_out = True
+                    else:
+                        t_cab_end = t_start + item["svc_cab_h"]
+                    heapq.heappush(server_free, t_cab_end)
+                if not timed_out and item["clarification_hold"]:
+                    t_cab_end = max(t_cab_end, t_arr + CAB_SLA_H)
+                    timed_out = True
+            variant, deployed = classify_outcome(item, automate_standard, timed_out)
             t_end = t_cab_end + (item["svc_deploy_h"] if deployed else 0.0)
-            record_job(item, t_arr, t_start, t_cab_end, t_end, entered_cab, variant, deployed)
+            record_job(item, t_arr, t_start, t_cab_end, t_end, entered_cab, variant, deployed, reneged)
 
     if collect_log:
         events_log.sort(key=lambda e: (e[1], e[0]["idx"]))
@@ -230,6 +276,7 @@ def simulate_replication(
         "mean_wq_cab_h": statistics.fmean(cab_wq) if cab_wq else 0.0,
         "mean_w_h": w_mean,
         "sla_breach_rate": sla_breaches / max(1, n),
+        "queue_renege_rate": queue_reneges / max(1, n),
         "lambda_obs": lam_obs,
         "L_sim": l_sim,
         "L_little": lam_obs * w_mean,
@@ -481,6 +528,8 @@ def main() -> None:
             "crn": True,
             "horizon_hours": horizon_h,
             "cab_servers_c": c_cab,
+            "cab_sla_timeout_hours": CAB_SLA_H,
+            "cab_sla_policy": "interrupting_queue_reneging_and_service_truncation_PT23H30M",
             "nhpp": {
                 "method": "lewis_shedler_thinning",
                 "lam_base_per_h": lam_total,
@@ -517,12 +566,14 @@ def main() -> None:
             "wq_all_hours": ci95([r["mean_wq_all_h"] for r in asis_reps]),
             "lead_time_hours": ci95([r["mean_w_h"] for r in asis_reps]),
             "sla_24h_breach_rate": ci95([r["sla_breach_rate"] for r in asis_reps], clamp_unit=True),
+            "queue_renege_rate": ci95([r["queue_renege_rate"] for r in asis_reps], clamp_unit=True),
         },
         "to_be_des": {
             "wq_cab_hours": ci95([r["mean_wq_cab_h"] for r in tobe_reps]),
             "wq_all_hours": ci95([r["mean_wq_all_h"] for r in tobe_reps]),
             "lead_time_hours": ci95([r["mean_w_h"] for r in tobe_reps]),
             "sla_24h_breach_rate": ci95([r["sla_breach_rate"] for r in tobe_reps], clamp_unit=True),
+            "queue_renege_rate": ci95([r["queue_renege_rate"] for r in tobe_reps], clamp_unit=True),
         },
         "event_log_summary": log_meta,
         "status": "PASS",

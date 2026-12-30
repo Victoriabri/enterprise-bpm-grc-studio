@@ -5,7 +5,7 @@
 
 services:
   operaton:
-    image: operaton/operaton:2.0.0
+    image: operaton/operaton:2.0.0@sha256:c36085e7a8f9a83baba8377750a2bd923e1e75dee61b6371a29cd5e6690a926b
     container_name: bpm-operaton-engine
     ports:
       - "8080:8080"

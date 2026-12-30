@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { evaluateDmn01Remote, FAIL_CLOSED_DMN01 } from '../automation/dmn-client.mjs';
+import { evaluateDmn01Remote, evaluateDmn02Remote, FAIL_CLOSED_DMN01, FAIL_CLOSED_DMN02 } from '../automation/dmn-client.mjs';
 import { MockOidcIdP, SqliteGovernanceStore, verifyCryptographicSoD } from '../automation/oidc-sod-guard.mjs';
 import { computeHmacSignature, processGovernanceWebhook } from '../automation/webhook-handler.mjs';
 
@@ -195,6 +195,18 @@ test('Pilar 2b: evaluateDmn01Remote KIE HTTP integration & fail-closed on missin
       res.end(JSON.stringify({ hasErrors: true, 'Change Risk and Approval Gate': { approval_gate: 'AUTO_STANDARD', min_approvers: 0 } }));
       return;
     }
+    if (req.url === '/dmn/v1/evaluate/DMN-02') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        hasErrors: false,
+        'Incident Severity and SLA Routing': {
+          severity: 'SEV-2',
+          response_sla: '2h_ONCALL_SRE',
+          pir_requirement: 'MANDATORY_PIR_AND_TEST',
+        },
+      }));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
       hasErrors: false,
@@ -218,10 +230,21 @@ test('Pilar 2b: evaluateDmn01Remote KIE HTTP integration & fail-closed on missin
     assert.equal(okRes.source, 'APACHE_KIE_DMN_1_5');
     assert.deepEqual(okRes.required_evidence, ['SAST_AND_CI_RECEIPT', 'ROLLBACK_DRY_RUN_LOG']);
 
+    const okDmn2 = await evaluateDmn02Remote({ security_or_data_exposure: false, service_outage_tier1: true, recurrence_7d: 0 }, { baseUrl });
+    assert.equal(okDmn2.severity, 'SEV-2');
+    assert.equal(okDmn2.response_sla, '2h_ONCALL_SRE');
+    assert.equal(okDmn2.source, 'APACHE_KIE_DMN_1_5');
+
+    const noUrlDmn2 = await evaluateDmn02Remote({}, { baseUrl: null });
+    assert.equal(noUrlDmn2.severity, FAIL_CLOSED_DMN02.severity);
+    assert.equal(noUrlDmn2.source, 'FAIL_CLOSED_FALLBACK');
+
     mode = 'error';
     const errRes = await evaluateDmn01Remote({}, { baseUrl });
     assert.equal(errRes.approval_gate, FAIL_CLOSED_DMN01.approval_gate);
     assert.equal(errRes.source, 'FAIL_CLOSED_FALLBACK');
+    const errDmn2 = await evaluateDmn02Remote({}, { baseUrl });
+    assert.equal(errDmn2.severity, FAIL_CLOSED_DMN02.severity);
 
     mode = 'hasErrors';
     const kieErrRes = await evaluateDmn01Remote({}, { baseUrl });
@@ -235,6 +258,15 @@ test('Pilar 2b: evaluateDmn01Remote KIE HTTP integration & fail-closed on missin
   } finally {
     server.close();
   }
+
+  // Verify Operaton E2E runner wires real KIE DMN & webhook/SoD guard (no mocked external task completions)
+  const suiteSrc = fs.readFileSync(path.join(REPO_ROOT, 'runtime/operaton/run-execution-suite.mjs'), 'utf8');
+  assert.match(suiteSrc, /processGovernanceWebhook/);
+  assert.match(suiteSrc, /evaluateDmn01Remote/);
+  assert.match(suiteSrc, /evaluateDmn02Remote/);
+  assert.doesNotMatch(suiteSrc, /completeExternalTask\('chg01-eval-dmn01'/);
+  assert.doesNotMatch(suiteSrc, /completeExternalTask\('inc01-eval-dmn02'/);
+  assert.doesNotMatch(suiteSrc, /completeExternalTask\('chg01-verify-hmac-sod'/);
 });
 
 test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay, injected DMN & fail-closed webhook', async () => {
@@ -387,10 +419,12 @@ test('Pilar 3: DES + Erlang-C/Kingman + IEEE 1849 XES + OCEL 2.0 + 4D Conformanc
   const des = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/des-validation-report.json'), 'utf8'));
   assert.equal(des.design.replications, 30);
   assert.equal(des.design.crn, true);
+  assert.equal(des.design.cab_sla_timeout_hours, 23.5);
   assert.equal(des.queue_discipline, 'FCFS_exact_parity');
   assert.equal(des.design.nhpp.method, 'lewis_shedler_thinning');
   assert.equal(des.design.welch_warmup.as_is.stabilized, true);
   assert.equal(des.design.welch_warmup.to_be.stabilized, true);
+  assert.ok(des.as_is_des.queue_renege_rate.mean >= 0.0 && des.as_is_des.queue_renege_rate.mean <= 1.0);
 
   // Apples-to-apples Wq comparison (CAB-conditional vs global) + analytical Kingman alignment
   assert.ok(des.to_be_des.wq_cab_hours.mean < des.as_is_des.wq_cab_hours.mean, 'To-Be automation must reduce CAB queue wait');
@@ -440,9 +474,11 @@ test('Pilar 3: DES + Erlang-C/Kingman + IEEE 1849 XES + OCEL 2.0 + 4D Conformanc
 
   // Non-trivial 4D Conformance: anomaly detection (fitness < 1.0) & clean traces (== 1.0)
   const conf = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/conformance-4d-report.json'), 'utf8'));
+  assert.ok(conf.backend_roles && typeof conf.backend_roles.r4pm === 'string' && typeof conf.backend_roles.python_astar_wfnet === 'string');
   if (process.env.REQUIRE_REAL_BACKENDS === '1') {
     assert.equal(des.engine, 'simpy==4.1.1');
     assert.equal(conf.r4pm_backend.used, true);
+    assert.equal(conf.r4pm_backend.ocel_events_crosscheck_ok, true);
     assert.ok(conf.engine.startsWith('r4pm==0.7.1'));
   }
   assert.ok(conf.metrics_4d.fitness_optimal_alignments < 1.0, 'Injected anomalies must lower fitness below 1.0');
@@ -457,7 +493,12 @@ test('Pilar 3: DES + Erlang-C/Kingman + IEEE 1849 XES + OCEL 2.0 + 4D Conformanc
   assert.match(wp.audit_scope, /^ToE_SIMULATED/);
   assert.equal(wp.sample_size_n, 25);
   assert.ok(wp.population_exceptions_count >= 1, 'Population scan must detect injected control exceptions');
-  assert.equal(wp.conclusion, wp.exceptions_count === 0 ? 'PASS_SIMULATED_TOE' : 'EXCEPTIONS_FOUND');
+  assert.equal(wp.population_conclusion, 'POPULATION_EXCEPTIONS_FOUND');
+  assert.equal(
+    wp.conclusion,
+    wp.exceptions_count === 0 && wp.population_exceptions_count === 0 ? 'PASS_SIMULATED_TOE' : 'EXCEPTIONS_FOUND',
+  );
+  assert.equal(wp.conclusion, 'EXCEPTIONS_FOUND', 'Known population exceptions must prevent PASS_SIMULATED_TOE');
 
   const ipe02 = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/ipe-02-git-merge-log.json'), 'utf8'));
   assert.equal(ipe02.ipe_id, 'IPE-02');
