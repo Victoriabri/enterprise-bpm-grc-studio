@@ -337,8 +337,27 @@ test('Pilar 3: DES + Erlang-C/Kingman + IEEE 1849 XES + OCEL 2.0 + 4D Conformanc
   const des = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/des-validation-report.json'), 'utf8'));
   assert.equal(des.design.replications, 30);
   assert.equal(des.design.crn, true);
-  assert.ok(des.to_be_des.wq_hours.mean < des.as_is_des.wq_hours.mean, 'To-Be automation must reduce CAB queue wait');
+  assert.equal(des.queue_discipline, 'FCFS_exact_parity');
+  assert.equal(des.design.nhpp.method, 'lewis_shedler_thinning');
+  assert.equal(des.design.welch_warmup.as_is.stabilized, true);
+  assert.equal(des.design.welch_warmup.to_be.stabilized, true);
+
+  // Apples-to-apples Wq comparison (CAB-conditional vs global) + analytical Kingman alignment
+  assert.ok(des.to_be_des.wq_cab_hours.mean < des.as_is_des.wq_cab_hours.mean, 'To-Be automation must reduce CAB queue wait');
+  assert.ok(des.to_be_des.wq_all_hours.mean < des.to_be_des.wq_cab_hours.mean, 'Global Wq must be lower than CAB-conditional Wq');
   assert.ok(des.analytical_validation.to_be.rho < des.analytical_validation.as_is.rho);
+  const kingmanRelDiff = Math.abs(des.to_be_des.wq_cab_hours.mean - des.analytical_validation.to_be.kingman_wq_h)
+    / des.analytical_validation.to_be.kingman_wq_h;
+  assert.ok(kingmanRelDiff < 0.25, `wq_cab_hours must align with Kingman approximation (relDiff=${kingmanRelDiff})`);
+
+  // Real time-integrated Little's Law validation (< 10% relative error)
+  assert.ok(des.analytical_validation.as_is.littles_law.littles_law_rel_error_pct < 10.0);
+  assert.ok(des.analytical_validation.to_be.littles_law.littles_law_rel_error_pct < 10.0);
+
+  // Rigorous Student-t CI95 (df=29 -> 2.0452) and non-negative [0, 1] bounds on SLA breach rate
+  assert.equal(des.as_is_des.sla_24h_breach_rate.t_crit, 2.0452);
+  assert.ok(des.as_is_des.sla_24h_breach_rate.ci95_low >= 0.0 && des.as_is_des.sla_24h_breach_rate.ci95_high <= 1.0);
+  assert.ok(des.to_be_des.sla_24h_breach_rate.ci95_low >= 0.0 && des.to_be_des.sla_24h_breach_rate.ci95_high <= 1.0);
 
   const xes = fs.readFileSync(path.join(REPO_ROOT, 'artifacts/des-event-log.xes'), 'utf8');
   assert.match(xes, /xes\.version="1849-2023"/);
@@ -347,15 +366,43 @@ test('Pilar 3: DES + Erlang-C/Kingman + IEEE 1849 XES + OCEL 2.0 + 4D Conformanc
   assert.ok(ocel.objectTypes.some((o) => o.name === 'ChangeRequest'));
   assert.ok(ocel.objectTypes.some((o) => o.name === 'Incident'));
 
+  // Every declared OCEL 2.0 eventType must actually be emitted
+  const emittedTypes = new Set(ocel.events.map((e) => e.type));
+  for (const et of ocel.eventTypes) {
+    assert.ok(emittedTypes.has(et.name), `Declared OCEL 2.0 eventType ${et.name} was never emitted`);
+  }
+  // Zero orphan Incident objects (every Incident must be linked to Rollback_And_Incident_Opened)
+  const incidentIds = ocel.objects.filter((o) => o.type === 'Incident').map((o) => o.id);
+  assert.ok(incidentIds.length > 0, 'Expected at least one Incident object');
+  const linkedIncidentIds = new Set(
+    ocel.events
+      .filter((e) => e.type === 'Rollback_And_Incident_Opened')
+      .flatMap((e) => e.relationships.map((r) => r.objectId)),
+  );
+  for (const incId of incidentIds) {
+    assert.ok(linkedIncidentIds.has(incId), `Orphan Incident object detected: ${incId}`);
+  }
+  // AUTO_STANDARD approvals must link to auto-gate, not a human CAB reviewer
+  assert.ok(
+    ocel.events.some((e) => e.type === 'Approval_Granted' && e.relationships.some((r) => r.objectId === 'auto-gate')),
+    'AUTO_STANDARD Approval_Granted events must link to auto-gate',
+  );
+
+  // Non-trivial 4D Conformance: anomaly detection (fitness < 1.0) & clean traces (== 1.0)
   const conf = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/conformance-4d-report.json'), 'utf8'));
-  assert.ok(conf.metrics_4d.fitness_optimal_alignments >= 0.99);
-  assert.ok(conf.metrics_4d.precision_etc > 0);
+  assert.ok(conf.metrics_4d.fitness_optimal_alignments < 1.0, 'Injected anomalies must lower fitness below 1.0');
+  assert.ok(conf.metrics_4d.fitness_optimal_alignments > 0.9);
+  assert.equal(conf.metrics_4d.fitness_clean_traces, 1.0);
+  assert.ok(conf.anomalous_test_cases_detected.length >= 1);
+  assert.ok(conf.metrics_4d.precision_etc > 0 && conf.metrics_4d.precision_etc < 1.0, 'ETC precision must be non-trivial (< 1.0)');
   assert.ok(conf.metrics_4d.generalization_oos > 0);
-  assert.ok(conf.metrics_4d.simplicity > 0);
+  assert.ok(conf.metrics_4d.simplicity > 0 && conf.metrics_4d.simplicity < 1.0);
 
   const wp = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/aicpa-n25-workpaper.json'), 'utf8'));
+  assert.match(wp.audit_scope, /^ToE_SIMULATED/);
   assert.equal(wp.sample_size_n, 25);
-  assert.equal(wp.exceptions_count, 0);
+  assert.ok(wp.population_exceptions_count >= 1, 'Population scan must detect injected control exceptions');
+  assert.equal(wp.conclusion, wp.exceptions_count === 0 ? 'PASS_SIMULATED_TOE' : 'EXCEPTIONS_FOUND');
 
   const ipe02 = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/ipe-02-git-merge-log.json'), 'utf8'));
   assert.equal(ipe02.ipe_id, 'IPE-02');
