@@ -8,8 +8,6 @@
   "additionalProperties": false,
   "required": [
     "change_id",
-    "requester_id",
-    "approver_id",
     "change_scope",
     "touches_regulated_data",
     "has_automated_rollback",
@@ -66,6 +64,22 @@
         "tier-2",
         "tier-3"
       ]
+    },
+    "data_classification": {
+      "type": ["string", "null"],
+      "enum": [
+        "PUBLIC",
+        "INTERNAL",
+        "CONFIDENTIAL",
+        "REGULATED_SOX_PII",
+        null
+      ],
+      "description": "Data sensitivity classification consumed by DMN-01 Decision_RegulatoryExposure (null fails closed to REGULATED_SOX_PII)."
+    },
+    "planned_deploy_ts": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "ISO-8601 deployment timestamp normalized to UTC by DMN-01 Decision_ReleaseWindowPolicy (null fails closed to freeze window)."
     },
     "summary": {
       "type": "string",

@@ -208,16 +208,22 @@
     <variable id="Var_ReleaseWindow" name="Release Window Policy" typeRef="tReleaseWindowResult"/>
     <informationRequirement id="IR_RW_1"><requiredInput href="#Input_PlannedDeployTs"/></informationRequirement>
     <context id="Ctx_ReleaseWindow">
+      <contextEntry id="CE_RW_Utc">
+        <variable id="Var_RW_Utc" name="utc_deploy_ts" typeRef="date and time"/>
+        <literalExpression id="LE_RW_Utc">
+          <text>if planned_deploy_ts = null then null else if planned_deploy_ts.time offset = null then planned_deploy_ts else planned_deploy_ts - planned_deploy_ts.time offset</text>
+        </literalExpression>
+      </contextEntry>
       <contextEntry id="CE_RW_Day">
         <variable id="Var_RW_Day" name="deploy_dow" typeRef="string"/>
         <literalExpression id="LE_RW_Day">
-          <text>if planned_deploy_ts = null then "UNKNOWN" else day of week(planned_deploy_ts)</text>
+          <text>if utc_deploy_ts = null then "UNKNOWN" else day of week(utc_deploy_ts)</text>
         </literalExpression>
       </contextEntry>
       <contextEntry id="CE_RW_Hour">
         <variable id="Var_RW_Hour" name="deploy_hour" typeRef="number"/>
         <literalExpression id="LE_RW_Hour">
-          <text>if planned_deploy_ts = null then -1 else time(planned_deploy_ts).hour</text>
+          <text>if utc_deploy_ts = null then -1 else time(utc_deploy_ts).hour</text>
         </literalExpression>
       </contextEntry>
       <contextEntry id="CE_RW_Freeze">
@@ -323,7 +329,7 @@
       </rule>
 
       <rule id="CHG_R2">
-        <description>Control-plane blast radius (4) touching regulated SOX/PII data always requires dual CAB approval even below risk index 75</description>
+        <description>Defensive domain-completeness guard: control-plane blast radius (4) touching regulated SOX/PII data always requires dual CAB approval even if BKM weights are recalibrated below 75</description>
         <inputEntry id="CR2_I1"><text>4</text></inputEntry>
         <inputEntry id="CR2_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
         <inputEntry id="CR2_I3"><text>-</text></inputEntry>

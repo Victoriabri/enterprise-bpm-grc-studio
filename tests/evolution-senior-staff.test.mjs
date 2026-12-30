@@ -76,6 +76,7 @@ test('Pilar 1: CHG-01 & INC-01 satisfy OMG BPMN 2.0.2 Common Executable contract
   assert.match(chg, /<camunda:in source="service_outage_tier1" target="service_outage_tier1"\/>/);
   assert.match(chg, /<camunda:in source="recurrence_7d" target="recurrence_7d"\/>/);
   assert.match(chg, /<bpmn:subProcess id="Sub_CancelRFC_01"[^>]*triggeredByEvent="true"/);
+  assert.match(chg, /<bpmn:messageFlow id="MF_CHG_Cancelled"[^>]*sourceRef="Task_LogCancellation_01" targetRef="Catch_Rejected_01"/);
   assert.doesNotMatch(chg, /attachedToRef="tns:/);
 
   assert.match(inc, /isExecutable="true"/);
@@ -93,6 +94,7 @@ test('Pilar 2: DMN-01 algebraic UNIQUE proof, monotonicity & fail-closed contrac
   assert.match(dmn, /<businessKnowledgeModel id="BKM_ComputeRiskIndex"/);
   assert.match(dmn, /<requiredDecision href="#Decision_BlastRadius"\/>/);
   assert.match(dmn, /hitPolicy="COLLECT"/);
+  assert.match(dmn, /planned_deploy_ts\.time offset/);
   assert.match(dmn, /if planned_deploy_ts = null then true else/);
   assert.match(dmn, /<inputExpression id="InExpr_EV_Rb" typeRef="boolean"><text>has_automated_rollback = true<\/text><\/inputExpression>/);
 
@@ -243,12 +245,33 @@ test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay, injected DM
   const secret = 'super-secret-test-key-32-chars!!';
 
   const reqJwt = idp.issueToken({ sub: 'alice.eng', roles: ['requester'], nowSec });
-  const app1Jwt = idp.issueToken({ sub: 'bob.cab', roles: ['cab_reviewer'], nowSec });
-  const app2Jwt = idp.issueToken({ sub: 'carol.cab', roles: ['cab_reviewer'], nowSec });
+  const peerJwt = idp.issueToken({ sub: 'dana.peer', roles: ['peer_reviewer'], changeId: 'CHG-2026-0042', nowSec });
+  const app1Jwt = idp.issueToken({ sub: 'bob.cab', roles: ['cab_reviewer'], changeId: 'CHG-2026-0042', nowSec });
+  const app2Jwt = idp.issueToken({ sub: 'carol.cab', roles: ['cab_reviewer'], changeId: 'CHG-2026-0042', nowSec });
 
   // Self-approval must fail cryptographic SoD
   const selfSod = verifyCryptographicSoD(idp, { requesterJwt: reqJwt, approverJwt: reqJwt, minApprovers: 1, nowSec });
   assert.equal(selfSod.ok, false);
+
+  // peer_reviewer must NOT satisfy CAB_REVIEW or CAB_DUAL_APPROVAL
+  const peerOnCab = verifyCryptographicSoD(idp, {
+    requesterJwt: reqJwt, approverJwt: peerJwt, minApprovers: 1, approvalGate: 'CAB_REVIEW', changeId: 'CHG-2026-0042', nowSec,
+  });
+  assert.equal(peerOnCab.ok, false);
+  assert.equal(peerOnCab.code, 'INSUFFICIENT_ROLE');
+
+  const peerOnDual = verifyCryptographicSoD(idp, {
+    requesterJwt: reqJwt, approverJwt: peerJwt, secondaryApproverJwt: app2Jwt, minApprovers: 2, approvalGate: 'CAB_DUAL_APPROVAL', changeId: 'CHG-2026-0042', nowSec,
+  });
+  assert.equal(peerOnDual.ok, false);
+  assert.equal(peerOnDual.code, 'INSUFFICIENT_ROLE');
+
+  // Cross-RFC JWT replay (change_id mismatch) must fail closed
+  const crossRfc = verifyCryptographicSoD(idp, {
+    requesterJwt: reqJwt, approverJwt: app1Jwt, minApprovers: 1, approvalGate: 'CAB_REVIEW', changeId: 'CHG-2026-9999', nowSec,
+  });
+  assert.equal(crossRfc.ok, false);
+  assert.equal(crossRfc.reason, 'CHANGE_ID_MISMATCH');
 
   // Dual CAB approval succeeds with injected KIE evaluator & 3 distinct EdDSA-signed identities
   const payload = JSON.stringify({
@@ -288,6 +311,25 @@ test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay, injected DM
   const replay = await processGovernanceWebhook({ rawBody: payload, headers, secret, idp, store, dmnEvaluator: mockKieDual, nowMs });
   assert.equal(replay.status, 401);
 
+  // Missing persistent store must fail closed (500 REPLAY_STORE_REQUIRED)
+  const noStore = await processGovernanceWebhook({ rawBody: payload, headers, secret, idp, dmnEvaluator: mockKieDual, nowMs });
+  assert.equal(noStore.status, 500);
+  assert.equal(noStore.code, 'REPLAY_STORE_REQUIRED');
+
+  // Conflicting gate for existing change_id must return 409 IDEMPOTENCY_CONFLICT
+  const sigConflict = computeHmacSignature(payload, secret, nowSec + 5);
+  const conflictRes = await processGovernanceWebhook({
+    rawBody: payload,
+    headers: { ...headers, 'x-timestamp': String(nowSec + 5), 'x-signature-256': sigConflict },
+    secret,
+    idp,
+    store,
+    dmnEvaluator: async () => ({ risk_level: 'HIGH', approval_gate: 'CAB_REVIEW', min_approvers: 1, cab_sla_duration: 'PT23H30M', required_evidence: [] }),
+    nowMs: nowMs + 5000,
+  });
+  assert.equal(conflictRes.status, 409);
+  assert.equal(conflictRes.code, 'IDEMPOTENCY_CONFLICT');
+
   // Without dmnBaseUrl or dmnEvaluator, webhook must fail closed to CAB_DUAL_APPROVAL (min_approvers: 2)
   const payload2 = JSON.stringify({
     change_id: 'CHG-2026-0043',
@@ -299,24 +341,26 @@ test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay, injected DM
     planned_deploy_ts: '2026-05-05T10:00:00Z',
     summary: 'Minor README wording update without KIE endpoint configured',
   });
+  const app1Jwt43 = idp.issueToken({ sub: 'bob.cab', roles: ['cab_reviewer'], changeId: 'CHG-2026-0043', nowSec });
+  const app2Jwt43 = idp.issueToken({ sub: 'carol.cab', roles: ['cab_reviewer'], changeId: 'CHG-2026-0043', nowSec });
   const sig2 = computeHmacSignature(payload2, secret, nowSec + 1);
   const singleApproverHeaders = {
     'x-timestamp': String(nowSec + 1),
     'x-signature-256': sig2,
     'x-oidc-requester-jwt': reqJwt,
-    'x-oidc-approver-jwt': app1Jwt,
+    'x-oidc-approver-jwt': app1Jwt43,
   };
   const failClosedDenied = await processGovernanceWebhook({ rawBody: payload2, headers: singleApproverHeaders, secret, idp, store, nowMs: nowMs + 1000 });
   assert.equal(failClosedDenied.status, 403);
 
-  // Throwing dmnEvaluator also fails closed to CAB_DUAL_APPROVAL
+  // Throwing dmnEvaluator also fails closed to CAB_DUAL_APPROVAL with full fail-closed evidence
   const sig3 = computeHmacSignature(payload2, secret, nowSec + 2);
   const dualHeaders = {
     'x-timestamp': String(nowSec + 2),
     'x-signature-256': sig3,
     'x-oidc-requester-jwt': reqJwt,
-    'x-oidc-approver-jwt': app1Jwt,
-    'x-oidc-secondary-approver-jwt': app2Jwt,
+    'x-oidc-approver-jwt': app1Jwt43,
+    'x-oidc-secondary-approver-jwt': app2Jwt43,
   };
   const failClosedThrown = await processGovernanceWebhook({
     rawBody: payload2,
@@ -330,6 +374,12 @@ test('Pilar 4: OIDC/JWT EdDSA cryptographic SoD, SQLite anti-replay, injected DM
   assert.equal(failClosedThrown.status, 201);
   assert.equal(failClosedThrown.decision.approval_gate, 'CAB_DUAL_APPROVAL');
   assert.equal(failClosedThrown.decision.source, 'FAIL_CLOSED_FALLBACK');
+  assert.ok(failClosedThrown.decision.required_evidence.includes('DPO_COMPLIANCE_SIGNOFF'));
+  assert.ok(failClosedThrown.decision.required_evidence.includes('FREEZE_WINDOW_WAIVER'));
+
+  // n8n blueprint must NOT silently default omitted data_classification to 'INTERNAL' (fail-open)
+  const n8nRaw = fs.readFileSync(path.join(REPO_ROOT, 'automation/n8n-change-governance.blueprint.json'), 'utf8');
+  assert.doesNotMatch(n8nRaw, /data_classification \|\| 'INTERNAL'/);
   store.close();
 });
 

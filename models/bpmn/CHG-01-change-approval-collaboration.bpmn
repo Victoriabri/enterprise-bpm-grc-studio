@@ -68,6 +68,7 @@
     <bpmn:messageFlow id="MF_CHG_RejectedSod" name="Security / SoD Rejection Notice" messageRef="Msg_Rejected_01" sourceRef="Task_SendSodRejection_01" targetRef="Catch_Rejected_01"/>
     <bpmn:messageFlow id="MF_CHG_Rejected" name="CAB Rejection / Rework Notice" messageRef="Msg_Rejected_01" sourceRef="Task_SendRejection_01" targetRef="Catch_Rejected_01"/>
     <bpmn:messageFlow id="MF_CHG_SlaExpired" name="Governance SLA Expired (PT23H30M)" messageRef="Msg_SlaExpired_01" sourceRef="Task_SendSlaExpired_01" targetRef="Catch_GovSlaExpired_01"/>
+    <bpmn:messageFlow id="MF_CHG_Cancelled" name="RFC Withdrawal Closure Notice" messageRef="Msg_Rejected_01" sourceRef="Task_LogCancellation_01" targetRef="Catch_Rejected_01"/>
 
     <bpmn:correlationKey id="CorrKey_ChangeId_01" name="ChangeRequestCorrelation">
       <bpmn:correlationPropertyRef>CorrProp_ChangeId_01</bpmn:correlationPropertyRef>
@@ -530,10 +531,10 @@
         <bpmn:outgoing>SF_C01</bpmn:outgoing>
         <bpmn:messageEventDefinition id="MsgDef_CancelRfc_01" messageRef="Msg_CancelRFC_01"/>
       </bpmn:startEvent>
-      <bpmn:serviceTask id="Task_LogCancellation_01" name="Record RFC withdrawal in IPE-01" camunda:type="external" camunda:topic="chg01-log-cancellation">
+      <bpmn:sendTask id="Task_LogCancellation_01" name="Record RFC withdrawal in IPE-01 &amp; notify Engineering" messageRef="Msg_Rejected_01" camunda:type="external" camunda:topic="chg01-log-cancellation">
         <bpmn:incoming>SF_C01</bpmn:incoming>
         <bpmn:outgoing>SF_C02</bpmn:outgoing>
-      </bpmn:serviceTask>
+      </bpmn:sendTask>
       <bpmn:endEvent id="End_RfcCancelled_01" name="RFC withdrawn">
         <bpmn:incoming>SF_C02</bpmn:incoming>
       </bpmn:endEvent>
@@ -686,6 +687,7 @@
       <bpmndi:BPMNEdge id="Edge_MF_CHG_RejectedSod" bpmnElement="MF_CHG_RejectedSod"><di:waypoint x="526" y="830"/><di:waypoint x="526" y="610"/><di:waypoint x="480" y="610"/><di:waypoint x="480" y="180"/><di:waypoint x="520" y="180"/></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_MF_CHG_Rejected" bpmnElement="MF_CHG_Rejected"><di:waypoint x="1915" y="898"/><di:waypoint x="1915" y="920"/><di:waypoint x="2200" y="920"/><di:waypoint x="2200" y="610"/><di:waypoint x="500" y="610"/><di:waypoint x="500" y="180"/><di:waypoint x="520" y="180"/></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Edge_MF_CHG_SlaExpired" bpmnElement="MF_CHG_SlaExpired"><di:waypoint x="1005" y="1141"/><di:waypoint x="1005" y="618"/><di:waypoint x="465" y="618"/><di:waypoint x="465" y="128"/><di:waypoint x="520" y="128"/></bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_CHG_Cancelled" bpmnElement="MF_CHG_Cancelled"><di:waypoint x="290" y="880"/><di:waypoint x="290" y="625"/><di:waypoint x="490" y="625"/><di:waypoint x="490" y="180"/><di:waypoint x="520" y="180"/></bpmndi:BPMNEdge>
 
       <!-- Engineering Sequence Flow Edges -->
       <bpmndi:BPMNEdge id="Edge_SF_E01" bpmnElement="SF_E01"><di:waypoint x="158" y="180"/><di:waypoint x="200" y="180"/></bpmndi:BPMNEdge>

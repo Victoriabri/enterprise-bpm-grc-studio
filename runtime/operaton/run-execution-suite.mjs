@@ -334,8 +334,10 @@ async function runScenario3DeployFailCompensationInc01(c) {
 }
 
 async function runScenario4EventSubProcessAndSodReject(c) {
-  // 4a: Interrupting Event Sub-Process (Sub_CancelRFC_01)
+  // 4a: Interrupting Event Sub-Process (Sub_CancelRFC_01) with Engineering closure (zero 24h orphan wait)
   const bkCancel = 'CHG-2026-S4A-CANCEL-RFC';
+  const engCancel = await c.startProcess('Process_Engineering_01', bkCancel, { change_id: bkCancel });
+  await c.completeExternalTask('chg01-submit-rfc', bkCancel);
   const [govCancel] = await c.correlateMessage(MSG.RFC, bkCancel, {
     change_id: bkCancel,
     touches_regulated_data: false,
@@ -355,10 +357,19 @@ async function runScenario4EventSubProcessAndSodReject(c) {
   await c.correlateMessage(MSG.CANCEL_RFC, bkCancel, { change_id: bkCancel });
   await c.completeExternalTask('chg01-log-cancellation', bkCancel);
 
+  // Correlate withdrawal closure notice back to Pool_Engineering_01 (MF_CHG_Cancelled)
+  await c.correlateMessage(MSG.REJECTED, bkCancel, { change_id: bkCancel });
+  const engCancelTasks = await c.getUserTasks(engCancel.id);
+  assert.equal(engCancelTasks.length, 1, 'S4a: expected Task_CloseRejected_01 in Engineering');
+  await c.completeUserTask(engCancelTasks[0].id);
+
   const cancelActs = activityIds(await c.getActivityHistory(govCancelId));
+  const engCancelActs = activityIds(await c.getActivityHistory(engCancel.id));
   assert.ok(cancelActs.has('Sub_CancelRFC_01'), 'S4a: Sub_CancelRFC_01 must execute');
   assert.ok(cancelActs.has('End_RfcCancelled_01'), 'S4a: End_RfcCancelled_01 must be reached');
+  assert.ok(engCancelActs.has('End_ChangeRejected_01'), 'S4a: Engineering must close cleanly without 24h orphan wait');
   await c.assertCompletedCleanly(govCancelId, 'S4a Governance Cancel');
+  await c.assertCompletedCleanly(engCancel.id, 'S4a Engineering Cancel');
 
   // 4b: Fail-closed SoD rejection at GW_SodValid_01
   const bkSod = 'CHG-2026-S4B-SOD-FAILCLOSED';
@@ -389,10 +400,61 @@ async function runScenario4EventSubProcessAndSodReject(c) {
   return {
     scenario: 'S4_EVENT_SUBPROCESS_AND_SOD_REJECT',
     cancel_gov_id: govCancelId,
+    cancel_eng_id: engCancel.id,
     sod_gov_id: govSodId,
     sod_eng_id: engSod.id,
     status: 'PASS',
   };
+}
+
+async function runScenario5CabDualUnanimousAndInc01Sev2Escalation(c) {
+  // 5a: Dual CAB unanimous approval -> End_GovApproved_01 -> End_ChangeReleased_01
+  const bkDual = 'CHG-2026-S5A-CAB-DUAL-UNANIMOUS';
+  const engDual = await c.startProcess('Process_Engineering_01', bkDual, { change_id: bkDual });
+  await c.completeExternalTask('chg01-submit-rfc', bkDual);
+  const [govDual] = await c.correlateMessage(MSG.RFC, bkDual, {
+    change_id: bkDual,
+    touches_regulated_data: true,
+    service_tier: 'tier-1',
+    cab_reviewers: JSON.stringify(['cab.bob', 'cab.carol']),
+  });
+  const govDualId = govDual.processInstance.id;
+  await c.completeExternalTask('chg01-verify-hmac-sod', bkDual, { hmac_valid: true, schema_valid: true, sod_compliant: true });
+  await c.completeExternalTask('chg01-eval-dmn01', bkDual, { approval_gate: 'CAB_DUAL_APPROVAL' });
+  await c.completeExternalTask('chg01-register-itsm', bkDual);
+  await c.completeExternalTask('chg01-notify-dpo', bkDual);
+  await c.completeExternalTask('chg01-notify-exec', bkDual);
+
+  const dualTasks = await c.getUserTasks(govDualId);
+  assert.equal(dualTasks.length, 2, 'S5a: expected 2 parallel CAB tasks');
+  await c.completeUserTask(dualTasks[0].id, { cab_rejected: false, cab_approved_count: 1 });
+  await c.completeUserTask(dualTasks[1].id, { cab_rejected: false, cab_approved_count: 2 });
+  await c.completeExternalTask('chg01-send-approval', bkDual);
+  await c.correlateMessage(MSG.APPROVED, bkDual, { change_id: bkDual });
+  await c.completeExternalTask('chg01-execute-release', bkDual);
+  await c.completeExternalTask('chg01-verify-health', bkDual);
+  await c.assertCompletedCleanly(govDualId, 'S5a Governance Dual Approved');
+  await c.assertCompletedCleanly(engDual.id, 'S5a Engineering Dual Released');
+
+  // 5b: INC-01 SEV-2 Sub_RootCauseFix_02 -> Boundary_SecEscalation_02 -> SEV-1 AND containment+forensics -> PIR
+  const bkInc = 'INC-2026-S5B-SEV2-ESC';
+  const [incStart] = await c.correlateMessage('Structured Incident Alert', bkInc, { incident_id: bkInc });
+  const incId = incStart.processInstance.id;
+  await c.completeExternalTask('inc01-eval-dmn02', bkInc, { severity: 'SEV-2' });
+  const rcTasks = await c.getUserTasks(incId);
+  assert.equal(rcTasks.length, 1, 'S5b: expected Task_TraceRC_02');
+  assert.equal(rcTasks[0].taskDefinitionKey, 'Task_TraceRC_02');
+  await c.completeUserTask(rcTasks[0].id, { security_exposure_detected: true });
+
+  const sev1Tasks = await c.getUserTasks(incId);
+  assert.equal(sev1Tasks.length, 1, 'S5b: expected Task_Sev1Containment_02 after escalation');
+  await c.completeUserTask(sev1Tasks[0].id);
+  await c.completeExternalTask('inc01-preserve-forensics', bkInc);
+  const pirTasks = await c.getUserTasks(incId);
+  assert.equal(pirTasks.length, 1, 'S5b: expected Task_PublishPIR_02');
+  await c.completeUserTask(pirTasks[0].id, { pir_published: true });
+  await c.assertCompletedCleanly(incId, 'S5b INC-01 SEV-2 Escalation');
+  return { scenario: 'S5_CAB_DUAL_UNANIMOUS_AND_INC01_SEV2_ESC', gov_id: govDualId, eng_id: engDual.id, inc_id: incId, status: 'PASS' };
 }
 
 export async function runExecutionSuite(baseUrl = process.env.OPERATON_BASE_URL || 'http://127.0.0.1:8080/engine-rest', { writeReport = true } = {}) {
@@ -411,6 +473,7 @@ export async function runExecutionSuite(baseUrl = process.env.OPERATON_BASE_URL 
     await runScenario2CabDualRejectShortCircuit(c),
     await runScenario3DeployFailCompensationInc01(c),
     await runScenario4EventSubProcessAndSodReject(c),
+    await runScenario5CabDualUnanimousAndInc01Sev2Escalation(c),
   ];
 
   const report = {
