@@ -14,6 +14,7 @@
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xmlns:xsd="http://www.w3.org/2001/XMLSchema"
   xmlns:tns="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
+  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
   id="Defs_INC_01"
   targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
   expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
@@ -48,7 +49,7 @@
     </bpmn:correlationKey>
   </bpmn:collaboration>
 
-  <bpmn:process id="Process_SRE_02" name="SRE Incident Triage &amp; Remediation" isExecutable="true">
+  <bpmn:process id="Process_SRE_02" name="SRE Incident Triage &amp; Remediation" isExecutable="true" camunda:historyTimeToLive="P180D">
     <bpmn:documentation>Common Executable incident triage and remediation workflow driven by DMN-02 severity routing, explicit SEV-1 merge, parallel containment + forensic evidence preservation (AND), 30-minute non-interrupting SLA updates, security escalation boundary, and blameless PIR.</bpmn:documentation>
     <bpmn:laneSet id="LaneSet_SRE_02">
       <bpmn:lane id="Lane_Triage_02" name="Automated Classification, Routing &amp; Logging (DMN-02)">
@@ -97,7 +98,7 @@
       <bpmn:outgoing>SF_I01</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:businessRuleTask id="Task_EvalDMN02_02" name="Evaluate incident severity &amp; SLA (DMN-02)">
+    <bpmn:businessRuleTask id="Task_EvalDMN02_02" name="Evaluate incident severity &amp; SLA (DMN-02)" camunda:type="external" camunda:topic="inc01-eval-dmn02">
       <bpmn:documentation>Invokes DMN-02 UNIQUE decision table fail-closed to assign severity, SLA, and PIR obligation (RCM-03).</bpmn:documentation>
       <bpmn:incoming>SF_I01</bpmn:incoming>
       <bpmn:outgoing>SF_I02</bpmn:outgoing>
@@ -111,7 +112,7 @@
       <bpmn:outgoing>SF_I_Sev3</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:serviceTask id="Task_LogMinorSev3_02" name="Log SEV-3 minor incident &amp; monitor 7d threshold">
+    <bpmn:serviceTask id="Task_LogMinorSev3_02" name="Log SEV-3 minor incident &amp; monitor 7d threshold" camunda:type="external" camunda:topic="inc01-log-sev3">
       <bpmn:documentation>Records isolated SEV-3 defect in ITSM queue and updates 7-day recurrence counter.</bpmn:documentation>
       <bpmn:incoming>SF_I_Sev3</bpmn:incoming>
       <bpmn:outgoing>SF_I08</bpmn:outgoing>
@@ -144,7 +145,7 @@
       <bpmn:outgoing>SF_I_ContainDone</bpmn:outgoing>
     </bpmn:userTask>
 
-    <bpmn:serviceTask id="Task_PreserveForensics_02" name="Preserve forensic telemetry &amp; immutable snapshot">
+    <bpmn:serviceTask id="Task_PreserveForensics_02" name="Preserve forensic telemetry &amp; immutable snapshot" camunda:type="external" camunda:topic="inc01-preserve-forensics">
       <bpmn:documentation>Captures immutable memory, log, and audit snapshots concurrently with containment for regulatory forensics (RCM-05).</bpmn:documentation>
       <bpmn:incoming>SF_I_AndForensics</bpmn:incoming>
       <bpmn:outgoing>SF_I_ForensicsDone</bpmn:outgoing>
@@ -215,7 +216,7 @@
       </bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>
 
-    <bpmn:sendTask id="Task_SendSlaUpdate_02" name="Publish non-interrupting SLA update" messageRef="Msg_SlaUpdate_02">
+    <bpmn:sendTask id="Task_SendSlaUpdate_02" name="Publish non-interrupting SLA update" messageRef="Msg_SlaUpdate_02" camunda:type="external" camunda:topic="inc01-send-sla-update">
       <bpmn:incoming>SF_I04</bpmn:incoming>
       <bpmn:outgoing>SF_I05</bpmn:outgoing>
     </bpmn:sendTask>

@@ -3,7 +3,7 @@ name: Enterprise BPM & GRC CI (v2 Execution-First)
 
 on:
   push:
-    branches: ["main", "agent/**"]
+    branches: ["main"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:

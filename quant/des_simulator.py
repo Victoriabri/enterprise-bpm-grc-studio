@@ -96,6 +96,7 @@ def simulate_replication(arrivals: list[dict], c_cab: int, warmup_h: float, auto
         cab = simpy.PriorityResource(env, capacity=c_cab)
 
         def handle_change(item: dict):
+            nonlocal sla_breaches
             yield env.timeout(item["arrival_h"])
             t_arr = env.now
             if automate_standard and item["is_standard"]:

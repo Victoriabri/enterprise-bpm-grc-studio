@@ -14,16 +14,11 @@
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xmlns:xsd="http://www.w3.org/2001/XMLSchema"
   xmlns:tns="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
-  xmlns:inc01="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"
+  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
   id="Defs_CHG_01"
   targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
   expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
   typeLanguage="http://www.w3.org/2001/XMLSchema">
-
-  <bpmn:import
-    importType="http://www.omg.org/spec/BPMN/20100524/MODEL"
-    location="INC-01-incident-triage-escalation.bpmn"
-    namespace="https://example.org/enterprise-bpm-grc-studio/bpmn/inc-01"/>
 
   <!-- Typed ItemDefinitions (OMG BPMN 2.0.2 Common Executable) -->
   <bpmn:itemDefinition id="ItemDef_ChangeId_01" structureRef="xsd:string"/>
@@ -79,7 +74,7 @@
     </bpmn:correlationKey>
   </bpmn:collaboration>
 
-  <bpmn:process id="Process_Engineering_01" name="Engineering Change Submission &amp; Release" isExecutable="true">
+  <bpmn:process id="Process_Engineering_01" name="Engineering Change Submission &amp; Release" isExecutable="true" camunda:historyTimeToLive="P180D">
     <bpmn:documentation>Common Executable engineering release lifecycle: submit HMAC-signed RFC, await governance verdict, explicit PT23H30M SLA expiration message, or PT24H failsafe timer, and execute gated CI/CD release with compensation rollback and INC-01 escalation.</bpmn:documentation>
     <bpmn:laneSet id="LaneSet_Eng_01">
       <bpmn:lane id="Lane_Requester_01" name="Change Requester &amp; Release Manager">
@@ -114,7 +109,7 @@
       <bpmn:outgoing>SF_E01</bpmn:outgoing>
     </bpmn:startEvent>
 
-    <bpmn:sendTask id="Task_SubmitRFC_01" name="Submit RFC via HMAC-signed webhook" messageRef="Msg_RFC_01">
+    <bpmn:sendTask id="Task_SubmitRFC_01" name="Submit RFC via HMAC-signed webhook" messageRef="Msg_RFC_01" camunda:type="external" camunda:topic="chg01-submit-rfc">
       <bpmn:documentation>Submits the structured change request payload signed with HMAC-SHA256 (RCM-01).</bpmn:documentation>
       <bpmn:incoming>SF_E01</bpmn:incoming>
       <bpmn:outgoing>SF_E02</bpmn:outgoing>
@@ -188,7 +183,7 @@
       <bpmn:incoming>SF_E13</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:serviceTask id="Task_ExecuteRelease_01" name="Execute gated production release">
+    <bpmn:serviceTask id="Task_ExecuteRelease_01" name="Execute gated production release" camunda:type="external" camunda:topic="chg01-execute-release">
       <bpmn:documentation>Executes the approved production deployment and records release artifacts for compensation if post-deploy verification fails.</bpmn:documentation>
       <bpmn:incoming>SF_E06</bpmn:incoming>
       <bpmn:outgoing>SF_E06b</bpmn:outgoing>
@@ -199,11 +194,11 @@
       <bpmn:compensateEventDefinition id="CompDef_Deploy_01"/>
     </bpmn:boundaryEvent>
 
-    <bpmn:serviceTask id="Task_AutoRollback_01" name="Run automated deterministic rollback" isForCompensation="true">
+    <bpmn:serviceTask id="Task_AutoRollback_01" name="Run automated deterministic rollback" isForCompensation="true" camunda:type="external" camunda:topic="chg01-auto-rollback">
       <bpmn:documentation>Executes deterministic automated rollback to restore last known good release.</bpmn:documentation>
     </bpmn:serviceTask>
 
-    <bpmn:serviceTask id="Task_VerifyReleaseHealth_01" name="Run post-deploy smoke &amp; health checks">
+    <bpmn:serviceTask id="Task_VerifyReleaseHealth_01" name="Run post-deploy smoke &amp; health checks" camunda:type="external" camunda:topic="chg01-verify-health">
       <bpmn:documentation>Verifies production service health after Task_ExecuteRelease_01 completes; throws ERR_DEPLOY_SMOKE_FAIL on failure.</bpmn:documentation>
       <bpmn:incoming>SF_E06b</bpmn:incoming>
       <bpmn:outgoing>SF_E07</bpmn:outgoing>
@@ -260,7 +255,7 @@
     <bpmn:association id="Assoc_Rollback_01" associationDirection="One" sourceRef="Boundary_CompRollback_01" targetRef="Task_AutoRollback_01"/>
   </bpmn:process>
 
-  <bpmn:process id="Process_Governance_01" name="Automated Risk Control &amp; CAB Review" isExecutable="true">
+  <bpmn:process id="Process_Governance_01" name="Automated Risk Control &amp; CAB Review" isExecutable="true" camunda:historyTimeToLive="P180D">
     <bpmn:documentation>Common Executable governance intake enforcing HMAC-SHA256 (RCM-01), OIDC/JWT SoD (RCM-02), DMN-01 Level 3 DecisionService (RCM-03), inclusive OR compliance notifications, multi-instance CAB unanimity with short-circuit, asymmetric PT23H30M SLA timeout, and requester cancellation Event Sub-Process.</bpmn:documentation>
     <bpmn:laneSet id="LaneSet_Gov_01">
       <bpmn:lane id="Lane_AutoGate_01" name="Automated Policy, DMN-01 &amp; Dispatch Engine">
@@ -304,7 +299,7 @@
       <bpmn:messageEventDefinition id="MsgDef_StartGov_01" messageRef="Msg_RFC_01"/>
     </bpmn:startEvent>
 
-    <bpmn:serviceTask id="Task_VerifyHmacSod_01" name="Verify HMAC-SHA256, JSON Schema &amp; OIDC SoD">
+    <bpmn:serviceTask id="Task_VerifyHmacSod_01" name="Verify HMAC-SHA256, JSON Schema &amp; OIDC SoD" camunda:type="external" camunda:topic="chg01-verify-hmac-sod">
       <bpmn:documentation>Validates constant-time HMAC signature, strict JSON schema, and OIDC/JWT Segregation of Duties (requester != approver, RCM-01/RCM-02).</bpmn:documentation>
       <bpmn:incoming>SF_G01</bpmn:incoming>
       <bpmn:outgoing>SF_G02</bpmn:outgoing>
@@ -328,7 +323,7 @@
       <bpmn:outgoing>SF_G_SodOk</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:sendTask id="Task_SendSodRejection_01" name="Emit Security/SoD rejection &amp; audit entry" messageRef="Msg_Rejected_01">
+    <bpmn:sendTask id="Task_SendSodRejection_01" name="Emit Security/SoD rejection &amp; audit entry" messageRef="Msg_Rejected_01" camunda:type="external" camunda:topic="chg01-send-sod-rejection">
       <bpmn:documentation>Dispatches automated Security/SoD rejection notice and writes immutable audit record to IPE-01.</bpmn:documentation>
       <bpmn:incoming>SF_G_DefaultRejectSod</bpmn:incoming>
       <bpmn:outgoing>SF_G_SodRejEnd</bpmn:outgoing>
@@ -342,7 +337,7 @@
       <bpmn:incoming>SF_G_SodRejEnd</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:businessRuleTask id="Task_EvalDMN01_01" name="Classify change risk &amp; gate (DMN-01 Level 3)">
+    <bpmn:businessRuleTask id="Task_EvalDMN01_01" name="Classify change risk &amp; gate (DMN-01 Level 3)" camunda:type="external" camunda:topic="chg01-eval-dmn01">
       <bpmn:documentation>Invokes DMN-01 DecisionService DS_ChangeRiskGovernance (3-layer DRD + BKM + Full FEEL) fail-closed to determine risk_level, approval_gate, and required evidence artifacts (RCM-03).</bpmn:documentation>
       <bpmn:incoming>SF_G_SodOk</bpmn:incoming>
       <bpmn:outgoing>SF_G03a</bpmn:outgoing>
@@ -357,19 +352,19 @@
       <bpmn:outgoing>SF_G_OrExec</bpmn:outgoing>
     </bpmn:inclusiveGateway>
 
-    <bpmn:serviceTask id="Task_RegisterItsm_01" name="Register idempotent ITSM change record">
+    <bpmn:serviceTask id="Task_RegisterItsm_01" name="Register idempotent ITSM change record" camunda:type="external" camunda:topic="chg01-register-itsm">
       <bpmn:documentation>Always registers the change request idempotently in ITSM with DMN-01 decision trace.</bpmn:documentation>
       <bpmn:incoming>SF_G_OrItsm</bpmn:incoming>
       <bpmn:outgoing>SF_G_OrItsmDone</bpmn:outgoing>
     </bpmn:serviceTask>
 
-    <bpmn:serviceTask id="Task_NotifyDpo_01" name="Notify Data Protection Officer (DPO)">
+    <bpmn:serviceTask id="Task_NotifyDpo_01" name="Notify Data Protection Officer (DPO)" camunda:type="external" camunda:topic="chg01-notify-dpo">
       <bpmn:documentation>Notifies DPO when change touches regulated SOX/PII data.</bpmn:documentation>
       <bpmn:incoming>SF_G_OrDpo</bpmn:incoming>
       <bpmn:outgoing>SF_G_OrDpoDone</bpmn:outgoing>
     </bpmn:serviceTask>
 
-    <bpmn:serviceTask id="Task_NotifyExecComms_01" name="Notify Executive Communications (Tier-1)">
+    <bpmn:serviceTask id="Task_NotifyExecComms_01" name="Notify Executive Communications (Tier-1)" camunda:type="external" camunda:topic="chg01-notify-exec">
       <bpmn:documentation>Notifies Executive Communications for Tier-1 production service changes.</bpmn:documentation>
       <bpmn:incoming>SF_G_OrExec</bpmn:incoming>
       <bpmn:outgoing>SF_G_OrExecDone</bpmn:outgoing>
@@ -460,7 +455,7 @@
       <bpmn:outgoing>SF_G_TimeoutNotify</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:sendTask id="Task_SendSlaExpired_01" name="Emit Governance SLA expired notice" messageRef="Msg_SlaExpired_01">
+    <bpmn:sendTask id="Task_SendSlaExpired_01" name="Emit Governance SLA expired notice" messageRef="Msg_SlaExpired_01" camunda:type="external" camunda:topic="chg01-send-sla-expired">
       <bpmn:documentation>Notifies Pool_Engineering_01 explicitly that human review expired at PT23H30M so no orphan approvals occur.</bpmn:documentation>
       <bpmn:incoming>SF_G_TimeoutNotify</bpmn:incoming>
       <bpmn:outgoing>SF_G_TimeoutEnd</bpmn:outgoing>
@@ -496,7 +491,7 @@
       <bpmn:outgoing>SF_G05</bpmn:outgoing>
     </bpmn:exclusiveGateway>
 
-    <bpmn:sendTask id="Task_SendApproval_01" name="Emit signed approval &amp; update ITSM ticket" messageRef="Msg_Approved_01">
+    <bpmn:sendTask id="Task_SendApproval_01" name="Emit signed approval &amp; update ITSM ticket" messageRef="Msg_Approved_01" camunda:type="external" camunda:topic="chg01-send-approval">
       <bpmn:documentation>Emits signed approval token, updates the idempotent ITSM ticket record, and logs to IPE-01.</bpmn:documentation>
       <bpmn:incoming>SF_G05</bpmn:incoming>
       <bpmn:outgoing>SF_G06</bpmn:outgoing>
@@ -510,7 +505,7 @@
       <bpmn:incoming>SF_G06</bpmn:incoming>
     </bpmn:endEvent>
 
-    <bpmn:sendTask id="Task_SendRejection_01" name="Emit CAB rejection &amp; audit trail entry" messageRef="Msg_Rejected_01">
+    <bpmn:sendTask id="Task_SendRejection_01" name="Emit CAB rejection &amp; audit trail entry" messageRef="Msg_Rejected_01" camunda:type="external" camunda:topic="chg01-send-rejection">
       <bpmn:documentation>Dispatches CAB rejection/rework notice and writes immutable audit trail record to IPE-01.</bpmn:documentation>
       <bpmn:incoming>SF_G_DefaultCabReject</bpmn:incoming>
       <bpmn:outgoing>SF_G08</bpmn:outgoing>
@@ -531,7 +526,7 @@
         <bpmn:outgoing>SF_C01</bpmn:outgoing>
         <bpmn:messageEventDefinition id="MsgDef_CancelRfc_01" messageRef="Msg_CancelRFC_01"/>
       </bpmn:startEvent>
-      <bpmn:serviceTask id="Task_LogCancellation_01" name="Record RFC withdrawal in IPE-01">
+      <bpmn:serviceTask id="Task_LogCancellation_01" name="Record RFC withdrawal in IPE-01" camunda:type="external" camunda:topic="chg01-log-cancellation">
         <bpmn:incoming>SF_C01</bpmn:incoming>
         <bpmn:outgoing>SF_C02</bpmn:outgoing>
       </bpmn:serviceTask>
