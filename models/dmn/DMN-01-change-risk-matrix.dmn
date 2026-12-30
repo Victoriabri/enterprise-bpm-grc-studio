@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   SPDX-License-Identifier: MIT
-  Decision: DMN-01 · Enterprise Change Risk & Approval Matrix (OMG DMN 1.5 + DMNDI)
+  Decision: DMN-01 · Enterprise Change Risk & Governance Decision Service (OMG DMN 1.5 Level 3 + Full FEEL + DRD + BKM + DMNDI)
+  Conformance: OMG DMN 1.5 Level 3 (3-layer DRD, <requiredDecision>, <businessKnowledgeModel>, <decisionService>, Full FEEL 1.5 temporal arithmetic, UNIQUE + COLLECT hit policies)
   Origin: 100% synthetic enterprise reference architecture
 -->
 <definitions
@@ -10,11 +11,12 @@
   xmlns:dc="https://www.omg.org/spec/DMN/20180521/DC/"
   xmlns:di="https://www.omg.org/spec/DMN/20180521/DI/"
   id="Defs_DMN_01_ChangeRisk"
-  name="DMN-01 Enterprise Change Risk and Approval Matrix"
+  name="DMN-01 Enterprise Change Risk Governance (Level 3 DRD)"
   namespace="https://example.org/enterprise-bpm-grc-studio/dmn/dmn-01"
   expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
   typeLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/">
 
+  <!-- ItemDefinitions -->
   <itemDefinition id="ItemDef_ChangeScope" name="tChangeScope">
     <typeRef>string</typeRef>
     <allowedValues id="AV_ChangeScope">
@@ -26,6 +28,20 @@
     <typeRef>string</typeRef>
     <allowedValues id="AV_ServiceTier">
       <text>"tier-1","tier-2","tier-3"</text>
+    </allowedValues>
+  </itemDefinition>
+
+  <itemDefinition id="ItemDef_DataClassification" name="tDataClassification">
+    <typeRef>string</typeRef>
+    <allowedValues id="AV_DataClassification">
+      <text>"PUBLIC","INTERNAL","CONFIDENTIAL","REGULATED_SOX_PII"</text>
+    </allowedValues>
+  </itemDefinition>
+
+  <itemDefinition id="ItemDef_RegExposure" name="tRegExposure">
+    <typeRef>string</typeRef>
+    <allowedValues id="AV_RegExposure">
+      <text>"NONE","INTERNAL","REGULATED_SOX_PII"</text>
     </allowedValues>
   </itemDefinition>
 
@@ -43,16 +59,31 @@
     </allowedValues>
   </itemDefinition>
 
+  <itemDefinition id="ItemDef_ReleaseWindowResult" name="tReleaseWindowResult">
+    <itemComponent id="IC_RW_Freeze" name="in_freeze_window"><typeRef>boolean</typeRef></itemComponent>
+    <itemComponent id="IC_RW_Penalty" name="window_penalty"><typeRef>number</typeRef></itemComponent>
+  </itemDefinition>
+
   <itemDefinition id="ItemDef_ChangeRiskResult" name="tChangeRiskResult">
     <itemComponent id="IC_CR_Risk" name="risk_level"><typeRef>tRiskLevel</typeRef></itemComponent>
     <itemComponent id="IC_CR_Gate" name="approval_gate"><typeRef>tApprovalGate</typeRef></itemComponent>
+    <itemComponent id="IC_CR_MinApp" name="min_approvers"><typeRef>number</typeRef></itemComponent>
+    <itemComponent id="IC_CR_Sla" name="cab_sla_duration"><typeRef>string</typeRef></itemComponent>
   </itemDefinition>
 
+  <itemDefinition id="ItemDef_EvidenceList" name="tEvidenceList" isCollection="true">
+    <typeRef>string</typeRef>
+  </itemDefinition>
+
+  <!-- Input Data -->
   <inputData id="Input_ChangeScope" name="change_scope">
     <variable id="Var_ChangeScope" name="change_scope" typeRef="tChangeScope"/>
   </inputData>
   <inputData id="Input_RegulatedData" name="touches_regulated_data">
     <variable id="Var_RegulatedData" name="touches_regulated_data" typeRef="boolean"/>
+  </inputData>
+  <inputData id="Input_DataClassification" name="data_classification">
+    <variable id="Var_DataClassification" name="data_classification" typeRef="tDataClassification"/>
   </inputData>
   <inputData id="Input_AutoRollback" name="has_automated_rollback">
     <variable id="Var_AutoRollback" name="has_automated_rollback" typeRef="boolean"/>
@@ -60,30 +91,208 @@
   <inputData id="Input_ServiceTier" name="service_tier">
     <variable id="Var_ServiceTier" name="service_tier" typeRef="tServiceTier"/>
   </inputData>
+  <inputData id="Input_PlannedDeployTs" name="planned_deploy_ts">
+    <variable id="Var_PlannedDeployTs" name="planned_deploy_ts" typeRef="date and time"/>
+  </inputData>
+
   <knowledgeSource id="KS_ChangePolicy" name="Enterprise Change Governance Policy &amp; RCM-01..06"/>
 
+  <!-- Decision Service Contract (OMG DMN 1.5 Level 3 API Boundary) -->
+  <decisionService id="DS_ChangeRiskGovernance" name="Change Risk Governance Decision Service">
+    <variable id="Var_DS_ChangeRisk" name="Change Risk Governance Decision Service"/>
+    <outputDecision href="#Decision_ChangeRiskMatrix"/>
+    <outputDecision href="#Decision_RequiredEvidenceArtifacts"/>
+    <encapsulatedDecision href="#Decision_BlastRadius"/>
+    <encapsulatedDecision href="#Decision_RegulatoryExposure"/>
+    <encapsulatedDecision href="#Decision_ReleaseWindowPolicy"/>
+    <inputData href="#Input_ChangeScope"/>
+    <inputData href="#Input_RegulatedData"/>
+    <inputData href="#Input_DataClassification"/>
+    <inputData href="#Input_AutoRollback"/>
+    <inputData href="#Input_ServiceTier"/>
+    <inputData href="#Input_PlannedDeployTs"/>
+  </decisionService>
+
+  <!-- LAYER 1: Sub-Decision 1 — Blast Radius Score (UNIQUE) -->
+  <decision id="Decision_BlastRadius" name="Blast Radius Score">
+    <variable id="Var_BlastRadius" name="Blast Radius Score" typeRef="number"/>
+    <informationRequirement id="IR_BR_1"><requiredInput href="#Input_ChangeScope"/></informationRequirement>
+    <informationRequirement id="IR_BR_2"><requiredInput href="#Input_ServiceTier"/></informationRequirement>
+    <decisionTable id="Table_BlastRadius" hitPolicy="UNIQUE">
+      <input id="In_BR_Scope" label="Change Scope">
+        <inputExpression id="InExpr_BR_Scope" typeRef="tChangeScope"><text>change_scope</text></inputExpression>
+      </input>
+      <input id="In_BR_Tier" label="Service Tier">
+        <inputExpression id="InExpr_BR_Tier" typeRef="tServiceTier"><text>service_tier</text></inputExpression>
+      </input>
+      <output id="Out_BR_Score" label="Blast Radius Score" name="blast_radius_score" typeRef="number">
+        <defaultOutputEntry id="DOE_BR_Score"><text>4</text></defaultOutputEntry>
+      </output>
+      <rule id="BR_R1">
+        <description>Control plane IAM or DB schema carries maximum blast radius regardless of tier</description>
+        <inputEntry id="BR1_I1"><text>"iam_security_policy","database_schema"</text></inputEntry>
+        <inputEntry id="BR1_I2"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
+        <outputEntry id="BR1_O1"><text>4</text></outputEntry>
+      </rule>
+      <rule id="BR_R2">
+        <description>Tier-1 application or workflow change</description>
+        <inputEntry id="BR2_I1"><text>"application_code","workflow_automation"</text></inputEntry>
+        <inputEntry id="BR2_I2"><text>"tier-1"</text></inputEntry>
+        <outputEntry id="BR2_O1"><text>3</text></outputEntry>
+      </rule>
+      <rule id="BR_R3">
+        <description>Non-Tier-1 application/workflow or Tier-1 config/docs</description>
+        <inputEntry id="BR3_I1"><text>"application_code","workflow_automation"</text></inputEntry>
+        <inputEntry id="BR3_I2"><text>"tier-2","tier-3"</text></inputEntry>
+        <outputEntry id="BR3_O1"><text>2</text></outputEntry>
+      </rule>
+      <rule id="BR_R4">
+        <description>Tier-1 standard config or documentation</description>
+        <inputEntry id="BR4_I1"><text>"standard_config","documentation"</text></inputEntry>
+        <inputEntry id="BR4_I2"><text>"tier-1"</text></inputEntry>
+        <outputEntry id="BR4_O1"><text>2</text></outputEntry>
+      </rule>
+      <rule id="BR_R5">
+        <description>Non-Tier-1 standard config or documentation</description>
+        <inputEntry id="BR5_I1"><text>"standard_config","documentation"</text></inputEntry>
+        <inputEntry id="BR5_I2"><text>"tier-2","tier-3"</text></inputEntry>
+        <outputEntry id="BR5_O1"><text>1</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <!-- LAYER 1: Sub-Decision 2 — Regulatory Exposure (UNIQUE) -->
+  <decision id="Decision_RegulatoryExposure" name="Regulatory Exposure Level">
+    <variable id="Var_RegExposure" name="Regulatory Exposure Level" typeRef="tRegExposure"/>
+    <informationRequirement id="IR_RE_1"><requiredInput href="#Input_RegulatedData"/></informationRequirement>
+    <informationRequirement id="IR_RE_2"><requiredInput href="#Input_DataClassification"/></informationRequirement>
+    <decisionTable id="Table_RegExposure" hitPolicy="UNIQUE">
+      <input id="In_RE_Flag" label="Touches Regulated Data">
+        <inputExpression id="InExpr_RE_Flag" typeRef="boolean"><text>touches_regulated_data</text></inputExpression>
+      </input>
+      <input id="In_RE_Class" label="Data Classification">
+        <inputExpression id="InExpr_RE_Class" typeRef="tDataClassification"><text>data_classification</text></inputExpression>
+      </input>
+      <output id="Out_RE_Level" label="Regulatory Exposure" name="reg_exposure_level" typeRef="tRegExposure">
+        <defaultOutputEntry id="DOE_RE_Level"><text>"REGULATED_SOX_PII"</text></defaultOutputEntry>
+      </output>
+      <rule id="RE_R1">
+        <description>Any regulated data touch or SOX/PII classification escalates to REGULATED_SOX_PII</description>
+        <inputEntry id="RE1_I1"><text>true</text></inputEntry>
+        <inputEntry id="RE1_I2"><text>-</text></inputEntry>
+        <outputEntry id="RE1_O1"><text>"REGULATED_SOX_PII"</text></outputEntry>
+      </rule>
+      <rule id="RE_R2">
+        <description>Classified REGULATED_SOX_PII even if boolean flag is false (fail-closed override)</description>
+        <inputEntry id="RE2_I1"><text>false</text></inputEntry>
+        <inputEntry id="RE2_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
+        <outputEntry id="RE2_O1"><text>"REGULATED_SOX_PII"</text></outputEntry>
+      </rule>
+      <rule id="RE_R3">
+        <description>Internal or confidential non-regulated data</description>
+        <inputEntry id="RE3_I1"><text>false</text></inputEntry>
+        <inputEntry id="RE3_I2"><text>"INTERNAL","CONFIDENTIAL"</text></inputEntry>
+        <outputEntry id="RE3_O1"><text>"INTERNAL"</text></outputEntry>
+      </rule>
+      <rule id="RE_R4">
+        <description>Public non-regulated data</description>
+        <inputEntry id="RE4_I1"><text>false</text></inputEntry>
+        <inputEntry id="RE4_I2"><text>"PUBLIC"</text></inputEntry>
+        <outputEntry id="RE4_O1"><text>"NONE"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <!-- LAYER 1: Sub-Decision 3 — Release Window Policy (Full FEEL 1.5 Context & Temporal Arithmetic) -->
+  <decision id="Decision_ReleaseWindowPolicy" name="Release Window Policy">
+    <variable id="Var_ReleaseWindow" name="Release Window Policy" typeRef="tReleaseWindowResult"/>
+    <informationRequirement id="IR_RW_1"><requiredInput href="#Input_PlannedDeployTs"/></informationRequirement>
+    <context id="Ctx_ReleaseWindow">
+      <contextEntry id="CE_RW_Day">
+        <variable id="Var_RW_Day" name="deploy_dow" typeRef="string"/>
+        <literalExpression id="LE_RW_Day">
+          <text>if planned_deploy_ts = null then "UNKNOWN" else day of week(planned_deploy_ts)</text>
+        </literalExpression>
+      </contextEntry>
+      <contextEntry id="CE_RW_Hour">
+        <variable id="Var_RW_Hour" name="deploy_hour" typeRef="number"/>
+        <literalExpression id="LE_RW_Hour">
+          <text>if planned_deploy_ts = null then -1 else time(planned_deploy_ts).hour</text>
+        </literalExpression>
+      </contextEntry>
+      <contextEntry id="CE_RW_Freeze">
+        <variable id="Var_RW_Freeze" name="in_freeze_window" typeRef="boolean"/>
+        <literalExpression id="LE_RW_Freeze">
+          <text>if planned_deploy_ts = null then false else (deploy_dow = "Saturday" or deploy_dow = "Sunday" or (deploy_dow = "Friday" and deploy_hour >= 16) or deploy_hour &lt; 8 or deploy_hour >= 19)</text>
+        </literalExpression>
+      </contextEntry>
+      <contextEntry id="CE_RW_Penalty">
+        <variable id="Var_RW_Penalty" name="window_penalty" typeRef="number"/>
+        <literalExpression id="LE_RW_Penalty">
+          <text>if in_freeze_window then 25 else 0</text>
+        </literalExpression>
+      </contextEntry>
+    </context>
+  </decision>
+
+  <!-- LAYER 2: Reusable Business Knowledge Model (BKM · Full FEEL FunctionDefinition) -->
+  <businessKnowledgeModel id="BKM_ComputeRiskIndex" name="BKM_ComputeRiskIndex">
+    <variable id="Var_BKM_RiskIndex" name="BKM_ComputeRiskIndex"/>
+    <encapsulatedLogic id="Func_ComputeRiskIndex" kind="FEEL">
+      <formalParameter id="FP_Blast" name="blast_radius_score" typeRef="number"/>
+      <formalParameter id="FP_Reg" name="reg_exposure_level" typeRef="tRegExposure"/>
+      <formalParameter id="FP_Rollback" name="has_automated_rollback" typeRef="boolean"/>
+      <formalParameter id="FP_WindowPenalty" name="window_penalty" typeRef="number"/>
+      <context id="Ctx_BKM_Risk">
+        <contextEntry id="CE_BKM_Base">
+          <variable id="Var_BKM_Base" name="base_score" typeRef="number"/>
+          <literalExpression id="LE_BKM_Base">
+            <text>if blast_radius_score = null then 100 else blast_radius_score * 15</text>
+          </literalExpression>
+        </contextEntry>
+        <contextEntry id="CE_BKM_Reg">
+          <variable id="Var_BKM_Reg" name="reg_score" typeRef="number"/>
+          <literalExpression id="LE_BKM_Reg">
+            <text>if reg_exposure_level = "REGULATED_SOX_PII" then 30 else if reg_exposure_level = "INTERNAL" then 5 else if reg_exposure_level = "NONE" then 0 else 40</text>
+          </literalExpression>
+        </contextEntry>
+        <contextEntry id="CE_BKM_Rb">
+          <variable id="Var_BKM_Rb" name="rollback_penalty" typeRef="number"/>
+          <literalExpression id="LE_BKM_Rb">
+            <text>if has_automated_rollback = true then 0 else 25</text>
+          </literalExpression>
+        </contextEntry>
+        <contextEntry id="CE_BKM_Total">
+          <literalExpression id="LE_BKM_Total">
+            <text>min(100, base_score + reg_score + rollback_penalty + (if window_penalty = null then 0 else window_penalty))</text>
+          </literalExpression>
+        </contextEntry>
+      </context>
+    </encapsulatedLogic>
+  </businessKnowledgeModel>
+
+  <!-- LAYER 3: Root Decision 1 — Change Risk & Approval Gate (UNIQUE + Fail-Closed Default) -->
   <decision id="Decision_ChangeRiskMatrix" name="Change Risk and Approval Gate">
     <variable id="Var_ChangeRiskMatrix" name="Change Risk and Approval Gate" typeRef="tChangeRiskResult"/>
-    <informationRequirement id="IR_CR_1"><requiredInput href="#Input_ChangeScope"/></informationRequirement>
-    <informationRequirement id="IR_CR_2"><requiredInput href="#Input_RegulatedData"/></informationRequirement>
-    <informationRequirement id="IR_CR_3"><requiredInput href="#Input_AutoRollback"/></informationRequirement>
-    <informationRequirement id="IR_CR_4"><requiredInput href="#Input_ServiceTier"/></informationRequirement>
+    <informationRequirement id="IR_CR_D1"><requiredDecision href="#Decision_BlastRadius"/></informationRequirement>
+    <informationRequirement id="IR_CR_D2"><requiredDecision href="#Decision_RegulatoryExposure"/></informationRequirement>
+    <informationRequirement id="IR_CR_D3"><requiredDecision href="#Decision_ReleaseWindowPolicy"/></informationRequirement>
+    <informationRequirement id="IR_CR_I1"><requiredInput href="#Input_AutoRollback"/></informationRequirement>
+    <knowledgeRequirement id="KR_CR_BKM"><requiredKnowledge href="#BKM_ComputeRiskIndex"/></knowledgeRequirement>
     <authorityRequirement id="AR_CR_1"><requiredAuthority href="#KS_ChangePolicy"/></authorityRequirement>
 
     <decisionTable id="Table_DMN_01_ChangeRisk" hitPolicy="UNIQUE">
-      <input id="In_Scope" label="Change Scope">
-        <inputExpression id="InExpr_Scope" typeRef="tChangeScope"><text>change_scope</text></inputExpression>
-        <inputValues id="IV_Scope"><text>"iam_security_policy","database_schema","application_code","workflow_automation","standard_config","documentation"</text></inputValues>
+      <input id="In_BlastScore" label="Blast Radius Score">
+        <inputExpression id="InExpr_BlastScore" typeRef="number"><text>Blast Radius Score</text></inputExpression>
       </input>
-      <input id="In_RegData" label="Touches Regulated Data">
-        <inputExpression id="InExpr_RegData" typeRef="boolean"><text>touches_regulated_data</text></inputExpression>
+      <input id="In_RegExp" label="Regulatory Exposure">
+        <inputExpression id="InExpr_RegExp" typeRef="tRegExposure"><text>Regulatory Exposure Level</text></inputExpression>
       </input>
       <input id="In_Rollback" label="Automated Rollback Verified">
         <inputExpression id="InExpr_Rollback" typeRef="boolean"><text>has_automated_rollback</text></inputExpression>
       </input>
-      <input id="In_Tier" label="Service Tier">
-        <inputExpression id="InExpr_Tier" typeRef="tServiceTier"><text>service_tier</text></inputExpression>
-        <inputValues id="IV_Tier"><text>"tier-1","tier-2","tier-3"</text></inputValues>
+      <input id="In_RiskIndex" label="Composite Risk Index (BKM)">
+        <inputExpression id="InExpr_RiskIndex" typeRef="number"><text>BKM_ComputeRiskIndex(Blast Radius Score, Regulatory Exposure Level, has_automated_rollback, Release Window Policy.window_penalty)</text></inputExpression>
       </input>
 
       <output id="Out_Risk" label="Risk Level" name="risk_level" typeRef="tRiskLevel">
@@ -94,136 +303,260 @@
         <outputValues id="OV_Gate"><text>"CAB_DUAL_APPROVAL","CAB_REVIEW","PEER_AND_OWNER_APPROVAL","AUTO_STANDARD"</text></outputValues>
         <defaultOutputEntry id="DOE_Gate"><text>"CAB_DUAL_APPROVAL"</text></defaultOutputEntry>
       </output>
+      <output id="Out_MinApprovers" label="Minimum Distinct Approvers" name="min_approvers" typeRef="number">
+        <defaultOutputEntry id="DOE_MinApprovers"><text>2</text></defaultOutputEntry>
+      </output>
+      <output id="Out_CabSla" label="Governance Review SLA" name="cab_sla_duration" typeRef="string">
+        <defaultOutputEntry id="DOE_CabSla"><text>"PT23H30M"</text></defaultOutputEntry>
+      </output>
 
       <rule id="CHG_R1">
-        <description>Security/IAM control plane or database schema change touching regulated data</description>
-        <inputEntry id="CR1_I1"><text>"iam_security_policy","database_schema"</text></inputEntry>
-        <inputEntry id="CR1_I2"><text>true</text></inputEntry>
+        <description>Control-plane blast radius (4) touching regulated SOX/PII data requires dual CAB approval</description>
+        <inputEntry id="CR1_I1"><text>4</text></inputEntry>
+        <inputEntry id="CR1_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
         <inputEntry id="CR1_I3"><text>-</text></inputEntry>
-        <inputEntry id="CR1_I4"><text>-</text></inputEntry>
+        <inputEntry id="CR1_I4"><text>&gt;= 75</text></inputEntry>
         <outputEntry id="CR1_O1"><text>"CRITICAL"</text></outputEntry>
         <outputEntry id="CR1_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR1_O3"><text>2</text></outputEntry>
+        <outputEntry id="CR1_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R2">
-        <description>Application, workflow, config, or documentation change missing verified automated rollback requires CAB review (explicit domains prevent null downgrade)</description>
-        <inputEntry id="CR2_I1"><text>"application_code","workflow_automation","standard_config","documentation"</text></inputEntry>
-        <inputEntry id="CR2_I2"><text>true,false</text></inputEntry>
-        <inputEntry id="CR2_I3"><text>false</text></inputEntry>
-        <inputEntry id="CR2_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
-        <outputEntry id="CR2_O1"><text>"HIGH"</text></outputEntry>
-        <outputEntry id="CR2_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <description>High blast radius (4) without regulated data, or freeze-window critical risk index (&gt;= 75) on non-max blast</description>
+        <inputEntry id="CR2_I1"><text>[1..3]</text></inputEntry>
+        <inputEntry id="CR2_I2"><text>"NONE","INTERNAL","REGULATED_SOX_PII"</text></inputEntry>
+        <inputEntry id="CR2_I3"><text>true,false</text></inputEntry>
+        <inputEntry id="CR2_I4"><text>&gt;= 75</text></inputEntry>
+        <outputEntry id="CR2_O1"><text>"CRITICAL"</text></outputEntry>
+        <outputEntry id="CR2_O2"><text>"CAB_DUAL_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR2_O3"><text>2</text></outputEntry>
+        <outputEntry id="CR2_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R3">
-        <description>IAM security policy or database schema change without regulated data (with or without rollback)</description>
-        <inputEntry id="CR3_I1"><text>"iam_security_policy","database_schema"</text></inputEntry>
-        <inputEntry id="CR3_I2"><text>false</text></inputEntry>
+        <description>High blast radius (4) without regulated data requires single independent CAB review</description>
+        <inputEntry id="CR3_I1"><text>4</text></inputEntry>
+        <inputEntry id="CR3_I2"><text>"NONE","INTERNAL"</text></inputEntry>
         <inputEntry id="CR3_I3"><text>true,false</text></inputEntry>
-        <inputEntry id="CR3_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
+        <inputEntry id="CR3_I4"><text>[0..100]</text></inputEntry>
         <outputEntry id="CR3_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR3_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <outputEntry id="CR3_O3"><text>1</text></outputEntry>
+        <outputEntry id="CR3_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R4">
-        <description>Application, workflow, config, or documentation change touching regulated data (with rollback)</description>
-        <inputEntry id="CR4_I1"><text>"application_code","workflow_automation","standard_config","documentation"</text></inputEntry>
-        <inputEntry id="CR4_I2"><text>true</text></inputEntry>
-        <inputEntry id="CR4_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR4_I4"><text>"tier-1","tier-2","tier-3"</text></inputEntry>
+        <description>Non-control-plane change missing verified automated rollback or touching regulated data (risk index &lt; 75)</description>
+        <inputEntry id="CR4_I1"><text>[1..3]</text></inputEntry>
+        <inputEntry id="CR4_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
+        <inputEntry id="CR4_I3"><text>true,false</text></inputEntry>
+        <inputEntry id="CR4_I4"><text>[0..75)</text></inputEntry>
         <outputEntry id="CR4_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR4_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <outputEntry id="CR4_O3"><text>1</text></outputEntry>
+        <outputEntry id="CR4_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R5">
-        <description>Tier-1 application or workflow change without regulated data (with rollback)</description>
-        <inputEntry id="CR5_I1"><text>"application_code","workflow_automation"</text></inputEntry>
-        <inputEntry id="CR5_I2"><text>false</text></inputEntry>
-        <inputEntry id="CR5_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR5_I4"><text>"tier-1"</text></inputEntry>
+        <description>Non-regulated change missing automated rollback (risk index &lt; 75)</description>
+        <inputEntry id="CR5_I1"><text>[1..3]</text></inputEntry>
+        <inputEntry id="CR5_I2"><text>"NONE","INTERNAL"</text></inputEntry>
+        <inputEntry id="CR5_I3"><text>false</text></inputEntry>
+        <inputEntry id="CR5_I4"><text>[0..75)</text></inputEntry>
         <outputEntry id="CR5_O1"><text>"HIGH"</text></outputEntry>
         <outputEntry id="CR5_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <outputEntry id="CR5_O3"><text>1</text></outputEntry>
+        <outputEntry id="CR5_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R6">
-        <description>Tier-2 or Tier-3 application or workflow change without regulated data (with rollback)</description>
-        <inputEntry id="CR6_I1"><text>"application_code","workflow_automation"</text></inputEntry>
-        <inputEntry id="CR6_I2"><text>false</text></inputEntry>
+        <description>Tier-1 application/workflow change (blast 3) with rollback and no regulated data</description>
+        <inputEntry id="CR6_I1"><text>3</text></inputEntry>
+        <inputEntry id="CR6_I2"><text>"NONE","INTERNAL"</text></inputEntry>
         <inputEntry id="CR6_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR6_I4"><text>"tier-2","tier-3"</text></inputEntry>
-        <outputEntry id="CR6_O1"><text>"MEDIUM"</text></outputEntry>
-        <outputEntry id="CR6_O2"><text>"PEER_AND_OWNER_APPROVAL"</text></outputEntry>
+        <inputEntry id="CR6_I4"><text>[0..75)</text></inputEntry>
+        <outputEntry id="CR6_O1"><text>"HIGH"</text></outputEntry>
+        <outputEntry id="CR6_O2"><text>"CAB_REVIEW"</text></outputEntry>
+        <outputEntry id="CR6_O3"><text>1</text></outputEntry>
+        <outputEntry id="CR6_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R7">
-        <description>Tier-1 standard config or documentation change without regulated data (with rollback)</description>
-        <inputEntry id="CR7_I1"><text>"documentation","standard_config"</text></inputEntry>
-        <inputEntry id="CR7_I2"><text>false</text></inputEntry>
+        <description>Medium blast radius (2) with rollback and no regulated data routes to Peer &amp; Service Owner review</description>
+        <inputEntry id="CR7_I1"><text>2</text></inputEntry>
+        <inputEntry id="CR7_I2"><text>"NONE","INTERNAL"</text></inputEntry>
         <inputEntry id="CR7_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR7_I4"><text>"tier-1"</text></inputEntry>
+        <inputEntry id="CR7_I4"><text>[0..75)</text></inputEntry>
         <outputEntry id="CR7_O1"><text>"MEDIUM"</text></outputEntry>
         <outputEntry id="CR7_O2"><text>"PEER_AND_OWNER_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR7_O3"><text>1</text></outputEntry>
+        <outputEntry id="CR7_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
 
       <rule id="CHG_R8">
-        <description>Pre-approved low-risk Standard change (docs/config) on non-Tier-1 without regulated data (with rollback)</description>
-        <inputEntry id="CR8_I1"><text>"documentation","standard_config"</text></inputEntry>
-        <inputEntry id="CR8_I2"><text>false</text></inputEntry>
+        <description>Pre-approved Standard change (blast 1, rollback verified, non-regulated, outside freeze window)</description>
+        <inputEntry id="CR8_I1"><text>1</text></inputEntry>
+        <inputEntry id="CR8_I2"><text>"NONE","INTERNAL"</text></inputEntry>
         <inputEntry id="CR8_I3"><text>true</text></inputEntry>
-        <inputEntry id="CR8_I4"><text>"tier-2","tier-3"</text></inputEntry>
+        <inputEntry id="CR8_I4"><text>[0..35)</text></inputEntry>
         <outputEntry id="CR8_O1"><text>"LOW"</text></outputEntry>
         <outputEntry id="CR8_O2"><text>"AUTO_STANDARD"</text></outputEntry>
+        <outputEntry id="CR8_O3"><text>0</text></outputEntry>
+        <outputEntry id="CR8_O4"><text>"PT0M"</text></outputEntry>
+      </rule>
+
+      <rule id="CHG_R9">
+        <description>Low blast change deployed inside freeze window (index 35..74) escalates to Peer &amp; Owner review</description>
+        <inputEntry id="CR9_I1"><text>1</text></inputEntry>
+        <inputEntry id="CR9_I2"><text>"NONE","INTERNAL"</text></inputEntry>
+        <inputEntry id="CR9_I3"><text>true</text></inputEntry>
+        <inputEntry id="CR9_I4"><text>[35..75)</text></inputEntry>
+        <outputEntry id="CR9_O1"><text>"MEDIUM"</text></outputEntry>
+        <outputEntry id="CR9_O2"><text>"PEER_AND_OWNER_APPROVAL"</text></outputEntry>
+        <outputEntry id="CR9_O3"><text>1</text></outputEntry>
+        <outputEntry id="CR9_O4"><text>"PT23H30M"</text></outputEntry>
       </rule>
     </decisionTable>
   </decision>
 
+  <!-- LAYER 3: Root Decision 2 — Required Audit Evidence Artifacts (COLLECT Hit Policy) -->
+  <decision id="Decision_RequiredEvidenceArtifacts" name="Required Evidence Artifacts">
+    <variable id="Var_RequiredEvidence" name="Required Evidence Artifacts" typeRef="tEvidenceList"/>
+    <informationRequirement id="IR_EV_D1"><requiredDecision href="#Decision_ChangeRiskMatrix"/></informationRequirement>
+    <informationRequirement id="IR_EV_D2"><requiredDecision href="#Decision_RegulatoryExposure"/></informationRequirement>
+    <informationRequirement id="IR_EV_D3"><requiredDecision href="#Decision_ReleaseWindowPolicy"/></informationRequirement>
+    <informationRequirement id="IR_EV_I1"><requiredInput href="#Input_AutoRollback"/></informationRequirement>
+
+    <decisionTable id="Table_RequiredEvidence" hitPolicy="COLLECT">
+      <input id="In_EV_Risk" label="Risk Level">
+        <inputExpression id="InExpr_EV_Risk" typeRef="tRiskLevel"><text>Change Risk and Approval Gate.risk_level</text></inputExpression>
+      </input>
+      <input id="In_EV_Reg" label="Regulatory Exposure">
+        <inputExpression id="InExpr_EV_Reg" typeRef="tRegExposure"><text>Regulatory Exposure Level</text></inputExpression>
+      </input>
+      <input id="In_EV_Rb" label="Automated Rollback">
+        <inputExpression id="InExpr_EV_Rb" typeRef="boolean"><text>has_automated_rollback</text></inputExpression>
+      </input>
+      <input id="In_EV_Freeze" label="In Freeze Window">
+        <inputExpression id="InExpr_EV_Freeze" typeRef="boolean"><text>Release Window Policy.in_freeze_window</text></inputExpression>
+      </input>
+
+      <output id="Out_EV_Artifact" label="Evidence Artifact" name="artifact" typeRef="string"/>
+
+      <rule id="EV_R1">
+        <description>All changes require automated SAST and CI gate receipt</description>
+        <inputEntry id="EV1_I1"><text>-</text></inputEntry>
+        <inputEntry id="EV1_I2"><text>-</text></inputEntry>
+        <inputEntry id="EV1_I3"><text>-</text></inputEntry>
+        <inputEntry id="EV1_I4"><text>-</text></inputEntry>
+        <outputEntry id="EV1_O1"><text>"SAST_AND_CI_RECEIPT"</text></outputEntry>
+      </rule>
+      <rule id="EV_R2">
+        <description>Verified rollback test evidence required when automated rollback is declared</description>
+        <inputEntry id="EV2_I1"><text>-</text></inputEntry>
+        <inputEntry id="EV2_I2"><text>-</text></inputEntry>
+        <inputEntry id="EV2_I3"><text>true</text></inputEntry>
+        <inputEntry id="EV2_I4"><text>-</text></inputEntry>
+        <outputEntry id="EV2_O1"><text>"ROLLBACK_DRY_RUN_LOG"</text></outputEntry>
+      </rule>
+      <rule id="EV_R3">
+        <description>Manual backout runbook required when automated rollback is absent</description>
+        <inputEntry id="EV3_I1"><text>-</text></inputEntry>
+        <inputEntry id="EV3_I2"><text>-</text></inputEntry>
+        <inputEntry id="EV3_I3"><text>false</text></inputEntry>
+        <inputEntry id="EV3_I4"><text>-</text></inputEntry>
+        <outputEntry id="EV3_O1"><text>"MANUAL_BACKOUT_RUNBOOK"</text></outputEntry>
+      </rule>
+      <rule id="EV_R4">
+        <description>DPO sign-off mandatory for regulated SOX/PII changes</description>
+        <inputEntry id="EV4_I1"><text>-</text></inputEntry>
+        <inputEntry id="EV4_I2"><text>"REGULATED_SOX_PII"</text></inputEntry>
+        <inputEntry id="EV4_I3"><text>-</text></inputEntry>
+        <inputEntry id="EV4_I4"><text>-</text></inputEntry>
+        <outputEntry id="EV4_O1"><text>"DPO_COMPLIANCE_SIGNOFF"</text></outputEntry>
+      </rule>
+      <rule id="EV_R5">
+        <description>Signed CAB minutes required for HIGH or CRITICAL changes</description>
+        <inputEntry id="EV5_I1"><text>"HIGH","CRITICAL"</text></inputEntry>
+        <inputEntry id="EV5_I2"><text>-</text></inputEntry>
+        <inputEntry id="EV5_I3"><text>-</text></inputEntry>
+        <inputEntry id="EV5_I4"><text>-</text></inputEntry>
+        <outputEntry id="EV5_O1"><text>"SIGNED_CAB_MINUTES"</text></outputEntry>
+      </rule>
+      <rule id="EV_R6">
+        <description>VP Engineering freeze-window exception required outside standard release hours</description>
+        <inputEntry id="EV6_I1"><text>-</text></inputEntry>
+        <inputEntry id="EV6_I2"><text>-</text></inputEntry>
+        <inputEntry id="EV6_I3"><text>-</text></inputEntry>
+        <inputEntry id="EV6_I4"><text>true</text></inputEntry>
+        <outputEntry id="EV6_O1"><text>"FREEZE_WINDOW_WAIVER"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+
+  <!-- DMNDI Diagram -->
   <dmndi:DMNDI>
-    <dmndi:DMNDiagram id="DMNDiag_DMN_01" name="DMN-01 Change Risk DRD">
-      <dmndi:Size width="920" height="440"/>
+    <dmndi:DMNDiagram id="DMNDiag_DMN_01" name="DMN-01 Level 3 Change Risk Governance DRD">
+      <dmndi:Size width="1280" height="680"/>
+      <dmndi:DMNShape id="DMNShape_DS_ChangeRiskGovernance" dmnElementRef="DS_ChangeRiskGovernance">
+        <dc:Bounds x="40" y="30" width="960" height="440"/>
+        <dmndi:DMNLabel/>
+        <dmndi:DMNDecisionServiceDividerLine>
+          <di:waypoint x="40" y="210"/>
+          <di:waypoint x="1000" y="210"/>
+        </dmndi:DMNDecisionServiceDividerLine>
+      </dmndi:DMNShape>
       <dmndi:DMNShape id="DMNShape_Decision_ChangeRiskMatrix" dmnElementRef="Decision_ChangeRiskMatrix">
-        <dc:Bounds x="360" y="90" width="220" height="80"/>
+        <dc:Bounds x="260" y="80" width="240" height="80"/>
+        <dmndi:DMNLabel/>
+      </dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Decision_RequiredEvidenceArtifacts" dmnElementRef="Decision_RequiredEvidenceArtifacts">
+        <dc:Bounds x="640" y="80" width="240" height="80"/>
         <dmndi:DMNLabel/>
       </dmndi:DMNShape>
       <dmndi:DMNShape id="DMNShape_KS_ChangePolicy" dmnElementRef="KS_ChangePolicy">
-        <dc:Bounds x="680" y="95" width="190" height="70"/>
+        <dc:Bounds x="1040" y="85" width="200" height="70"/>
         <dmndi:DMNLabel/>
       </dmndi:DMNShape>
-      <dmndi:DMNShape id="DMNShape_Input_ChangeScope" dmnElementRef="Input_ChangeScope">
-        <dc:Bounds x="60" y="290" width="170" height="50"/>
+      <dmndi:DMNShape id="DMNShape_BKM_ComputeRiskIndex" dmnElementRef="BKM_ComputeRiskIndex">
+        <dc:Bounds x="1040" y="260" width="200" height="70"/>
         <dmndi:DMNLabel/>
       </dmndi:DMNShape>
-      <dmndi:DMNShape id="DMNShape_Input_RegulatedData" dmnElementRef="Input_RegulatedData">
-        <dc:Bounds x="260" y="290" width="190" height="50"/>
+      <dmndi:DMNShape id="DMNShape_Decision_BlastRadius" dmnElementRef="Decision_BlastRadius">
+        <dc:Bounds x="100" y="270" width="220" height="70"/>
         <dmndi:DMNLabel/>
       </dmndi:DMNShape>
-      <dmndi:DMNShape id="DMNShape_Input_AutoRollback" dmnElementRef="Input_AutoRollback">
-        <dc:Bounds x="480" y="290" width="190" height="50"/>
+      <dmndi:DMNShape id="DMNShape_Decision_RegulatoryExposure" dmnElementRef="Decision_RegulatoryExposure">
+        <dc:Bounds x="390" y="270" width="220" height="70"/>
         <dmndi:DMNLabel/>
       </dmndi:DMNShape>
-      <dmndi:DMNShape id="DMNShape_Input_ServiceTier" dmnElementRef="Input_ServiceTier">
-        <dc:Bounds x="700" y="290" width="160" height="50"/>
+      <dmndi:DMNShape id="DMNShape_Decision_ReleaseWindowPolicy" dmnElementRef="Decision_ReleaseWindowPolicy">
+        <dc:Bounds x="680" y="270" width="220" height="70"/>
         <dmndi:DMNLabel/>
       </dmndi:DMNShape>
-      <dmndi:DMNEdge id="DMNEdge_IR_CR_1" dmnElementRef="IR_CR_1">
-        <di:waypoint x="145" y="290"/>
-        <di:waypoint x="410" y="170"/>
-      </dmndi:DMNEdge>
-      <dmndi:DMNEdge id="DMNEdge_IR_CR_2" dmnElementRef="IR_CR_2">
-        <di:waypoint x="355" y="290"/>
-        <di:waypoint x="450" y="170"/>
-      </dmndi:DMNEdge>
-      <dmndi:DMNEdge id="DMNEdge_IR_CR_3" dmnElementRef="IR_CR_3">
-        <di:waypoint x="575" y="290"/>
-        <di:waypoint x="490" y="170"/>
-      </dmndi:DMNEdge>
-      <dmndi:DMNEdge id="DMNEdge_IR_CR_4" dmnElementRef="IR_CR_4">
-        <di:waypoint x="780" y="290"/>
-        <di:waypoint x="530" y="170"/>
-      </dmndi:DMNEdge>
-      <dmndi:DMNEdge id="DMNEdge_AR_CR_1" dmnElementRef="AR_CR_1">
-        <di:waypoint x="680" y="130"/>
-        <di:waypoint x="580" y="130"/>
-      </dmndi:DMNEdge>
+      <dmndi:DMNShape id="DMNShape_Input_ChangeScope" dmnElementRef="Input_ChangeScope"><dc:Bounds x="40" y="540" width="160" height="50"/><dmndi:DMNLabel/></dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_ServiceTier" dmnElementRef="Input_ServiceTier"><dc:Bounds x="220" y="540" width="160" height="50"/><dmndi:DMNLabel/></dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_RegulatedData" dmnElementRef="Input_RegulatedData"><dc:Bounds x="400" y="540" width="180" height="50"/><dmndi:DMNLabel/></dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_DataClassification" dmnElementRef="Input_DataClassification"><dc:Bounds x="600" y="540" width="170" height="50"/><dmndi:DMNLabel/></dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_AutoRollback" dmnElementRef="Input_AutoRollback"><dc:Bounds x="790" y="540" width="180" height="50"/><dmndi:DMNLabel/></dmndi:DMNShape>
+      <dmndi:DMNShape id="DMNShape_Input_PlannedDeployTs" dmnElementRef="Input_PlannedDeployTs"><dc:Bounds x="990" y="540" width="180" height="50"/><dmndi:DMNLabel/></dmndi:DMNShape>
+
+      <dmndi:DMNEdge id="DMNEdge_IR_BR_1" dmnElementRef="IR_BR_1"><di:waypoint x="120" y="540"/><di:waypoint x="180" y="340"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_BR_2" dmnElementRef="IR_BR_2"><di:waypoint x="300" y="540"/><di:waypoint x="240" y="340"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_RE_1" dmnElementRef="IR_RE_1"><di:waypoint x="490" y="540"/><di:waypoint x="480" y="340"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_RE_2" dmnElementRef="IR_RE_2"><di:waypoint x="685" y="540"/><di:waypoint x="530" y="340"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_RW_1" dmnElementRef="IR_RW_1"><di:waypoint x="1080" y="540"/><di:waypoint x="820" y="340"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_CR_D1" dmnElementRef="IR_CR_D1"><di:waypoint x="210" y="270"/><di:waypoint x="330" y="160"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_CR_D2" dmnElementRef="IR_CR_D2"><di:waypoint x="500" y="270"/><di:waypoint x="390" y="160"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_CR_D3" dmnElementRef="IR_CR_D3"><di:waypoint x="790" y="270"/><di:waypoint x="450" y="160"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_CR_I1" dmnElementRef="IR_CR_I1"><di:waypoint x="880" y="540"/><di:waypoint x="480" y="160"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_KR_CR_BKM" dmnElementRef="KR_CR_BKM"><di:waypoint x="1040" y="295"/><di:waypoint x="500" y="140"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_AR_CR_1" dmnElementRef="AR_CR_1"><di:waypoint x="1040" y="120"/><di:waypoint x="500" y="120"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_EV_D1" dmnElementRef="IR_EV_D1"><di:waypoint x="500" y="120"/><di:waypoint x="640" y="120"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_EV_D2" dmnElementRef="IR_EV_D2"><di:waypoint x="500" y="270"/><di:waypoint x="730" y="160"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_EV_D3" dmnElementRef="IR_EV_D3"><di:waypoint x="790" y="270"/><di:waypoint x="790" y="160"/></dmndi:DMNEdge>
+      <dmndi:DMNEdge id="DMNEdge_IR_EV_I1" dmnElementRef="IR_EV_I1"><di:waypoint x="880" y="540"/><di:waypoint x="840" y="160"/></dmndi:DMNEdge>
     </dmndi:DMNDiagram>
   </dmndi:DMNDI>
 </definitions>

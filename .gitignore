@@ -2,6 +2,7 @@
 node_modules/
 coverage/
 dist/
+artifacts/
 
 # Logs & local runtime files
 *.log

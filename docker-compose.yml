@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+# Enterprise BPM & GRC Execution Stack (100% SPDX Allowlisted: Apache-2.0 / MIT · $0/mes)
+# - Operaton 2.0.0 (Apache-2.0): OMG BPMN 2.0.2 Common Executable process engine
+# - Apache KIE / Drools DMN 10.1.0 (Apache-2.0): OMG DMN 1.5 Level 3 DecisionService engine
+
+services:
+  operaton:
+    image: operaton/operaton:2.0.0
+    container_name: bpm-operaton-engine
+    ports:
+      - "8080:8080"
+    environment:
+      - JAVA_OPTS=-Xmx512m -Xms256m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/engine-rest/engine || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  kie-dmn:
+    build:
+      context: ./runtime/dmn-kie-service
+      dockerfile: Dockerfile
+    container_name: bpm-kie-dmn-service
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./models/dmn:/app/models/dmn:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8081/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 24

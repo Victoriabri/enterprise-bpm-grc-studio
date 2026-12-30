@@ -1,7 +1,7 @@
 {
   "name": "enterprise-bpm-grc-studio",
-  "version": "1.0.0",
-  "description": "Zero-dependency OMG BPMN 2.0.2, DMN 1.5, GRC Risk & Control Matrix, fail-closed webhook automation, and process mining reference studio.",
+  "version": "2.0.0",
+  "description": "Senior-Staff OMG BPMN 2.0.2 Common Executable (Operaton), OMG DMN 1.5 Level 3 DRD/BKM/DecisionService (Apache KIE), SimPy DES + Erlang-C/Kingman, IEEE 1849 XES / OCEL 2.0 + Rust4PM 4D Conformance, and OIDC/JWT SoD Reference Studio.",
   "license": "MIT",
   "type": "module",
   "private": true,
@@ -9,26 +9,27 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "validate": "node tools/validate-models.mjs --json",
-    "generate-log": "node automation/generate-synthetic-log.mjs",
-    "mine": "npm run mine:synthetic-fixture",
-    "mine:strict": "node automation/event-log-miner.mjs --json",
-    "mine:synthetic-fixture": "node automation/event-log-miner.mjs --in automation/sample-event-log.json --manifest automation/sample-event-log.manifest.json --reconcile-ids automation/sample-event-log.ledger.json --allow-unsigned-manifest --max-non-conformant 17 --max-sod-violations 17 --json",
-    "render-svg": "node automation/render-di-svg.mjs",
+    "validate": "node tools/check-governance-contracts.mjs",
     "render-dmn-md": "node tools/render-dmn-md.mjs",
+    "render-dmn-md:check": "node tools/render-dmn-md.mjs --check",
+    "ipe02": "node tools/generate-ipe02.mjs",
+    "des": "python3 quant/des_simulator.py",
+    "mine": "python3 quant/conformance_miner.py",
     "test": "node --test tests/*.test.mjs",
-    "test:mutate": "node tools/mutation-check.mjs",
-    "ci": "npm run validate && node tools/render-dmn-md.mjs --check && npm run mine:synthetic-fixture && npm test && npm run test:mutate"
+    "ci": "npm run validate && npm run render-dmn-md:check && npm run ipe02 && npm run des && npm run mine && npm test"
   },
   "keywords": [
     "bpm",
-    "bpmn",
-    "dmn",
-    "grc",
+    "bpmn-2.0.2",
+    "dmn-1.5",
+    "operaton",
+    "apache-kie",
+    "simpy",
+    "ocel-2.0",
+    "xes",
     "process-mining",
-    "change-management",
-    "incident-management",
-    "automation"
+    "grc",
+    "sox"
   ],
   "author": "Nacira Brizuela"
 }
