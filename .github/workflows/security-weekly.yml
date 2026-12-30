@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+# Weekly Security Hygiene (Monday 04:00 UTC · <= 10m · 0 EUR/month).
+
+name: Weekly Security Scan
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-weekly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security:
+    name: Weekly Gitleaks + Trivy FS
+    uses: Victoriabri/pudu-ci-workflows/.github/workflows/security-weekly.yml@4d073998766c41aef0da2edc71e7ab15fa99be46
+    with:
+      run-gitleaks: true
+      run-trivy: true
+      run-npm-audit: false
+      trivy-severity: "HIGH,CRITICAL"

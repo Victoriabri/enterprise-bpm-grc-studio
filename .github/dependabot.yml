@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT
+# Enterprise BPM & GRC Studio — Dependabot Supply-Chain Policy
+# - Cooldown >= 72h (default-days: 3; semver-major-days: 7) to mitigate freshly published compromised packages.
+# - ZERO auto-merge: every PR requires CI green + explicit human review and SPDX allowlist verification.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "ci"
+    commit-message:
+      prefix: "chore(ci-deps)"
+
+  - package-ecosystem: "pip"
+    directory: "/quant"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:30"
+      timezone: "UTC"
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "python"
+    commit-message:
+      prefix: "chore(py-deps)"
+
+  - package-ecosystem: "maven"
+    directory: "/runtime/dmn-kie-service"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:00"
+      timezone: "UTC"
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "java"
+    commit-message:
+      prefix: "chore(maven-deps)"
+
+  - package-ecosystem: "docker"
+    directory: "/runtime/dmn-kie-service"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "07:30"
+      timezone: "UTC"
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+      - "docker"
+    commit-message:
+      prefix: "chore(docker-deps)"
