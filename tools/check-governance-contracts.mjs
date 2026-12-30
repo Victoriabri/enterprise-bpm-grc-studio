@@ -65,8 +65,14 @@ if (!inc.raw.includes('<bpmn:parallelGateway')) errors.push('INC-01: missing par
 // 2. Verify DMN 1.5 Level 3 contracts
 const dmn1 = checkXmlSafety('models/dmn/DMN-01-change-risk-matrix.dmn');
 const dmn2 = checkXmlSafety('models/dmn/DMN-02-incident-severity-routing.dmn');
-for (const marker of ['<decisionService', '<businessKnowledgeModel', '<requiredDecision', 'hitPolicy="COLLECT"', 'day of week(']) {
-  if (!dmn1.raw.includes(marker)) errors.push(`DMN-01: missing Level 3 marker ${marker}`);
+for (const marker of ['<decisionService', '<businessKnowledgeModel', '<requiredDecision', 'hitPolicy="COLLECT"', 'day of week(', 'planned_deploy_ts = null then true', 'has_automated_rollback = true']) {
+  if (!dmn1.raw.includes(marker)) errors.push(`DMN-01: missing Level 3 / fail-closed marker ${marker}`);
+}
+for (const f of fs.readdirSync(path.join(REPO_ROOT, 'automation')).filter((x) => /\.(m?js)$/.test(x))) {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'automation', f), 'utf8');
+  if (src.includes('evaluateDmn01Reference')) {
+    errors.push(`automation/${f}: forbidden duplicated DMN shadow engine (evaluateDmn01Reference)`);
+  }
 }
 
 // 3. Verify Buy-before-Build LOC ratio (custom runtime/tooling <= 1.5x canonical models)

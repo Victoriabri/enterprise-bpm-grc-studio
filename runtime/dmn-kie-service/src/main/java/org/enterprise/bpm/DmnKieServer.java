@@ -2,13 +2,16 @@
 // Apache KIE / Drools DMN 1.5 Level 3 DecisionService Runner & TCK Parity Verifier (Apache-2.0)
 package org.enterprise.bpm;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import org.kie.api.KieServices;
 import org.kie.api.builder.KieBuilder;
@@ -18,8 +21,12 @@ import org.kie.dmn.api.core.*;
 
 public final class DmnKieServer {
   private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final int MAX_BODY_BYTES = 65_536;
   private static final String NS_DMN01 = "https://example.org/enterprise-bpm-grc-studio/dmn/dmn-01";
   private static final String NS_DMN02 = "https://example.org/enterprise-bpm-grc-studio/dmn/dmn-02";
+  private static final String NAME_DMN01 = "DMN-01 Enterprise Change Risk Governance (Level 3 DRD)";
+  private static final String NAME_DMN02 = "DMN-02 Enterprise Incident Severity Routing";
+  private static final String DS_DMN01 = "Change Risk Governance Decision Service";
 
   public static void main(String[] args) throws Exception {
     String modelDir = System.getenv().getOrDefault("DMN_MODELS_DIR", "/app/models/dmn");
@@ -33,44 +40,84 @@ public final class DmnKieServer {
     int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8081"));
     HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
     server.createContext("/health", ex -> respond(ex, 200, Map.of("status", "UP", "engine", "Apache KIE Drools DMN 1.5")));
-    server.createContext("/dmn/v1/evaluate/DS_ChangeRiskGovernance", ex -> {
-      Map<String, Object> body = MAPPER.readValue(ex.getRequestBody(), Map.class);
-      DMNModel model = runtime.getModel(NS_DMN01, "DMN-01 Enterprise Change Risk Governance (Level 3 DRD)");
-      DMNContext ctx = runtime.newContext();
-      body.forEach((k, v) -> {
-        if ("planned_deploy_ts".equals(k) && v instanceof String s) {
-          ctx.set(k, ZonedDateTime.parse(s));
-        } else {
-          ctx.set(k, v);
-        }
-      });
-      DMNResult res = runtime.evaluateDecisionService(model, ctx, "Change Risk Governance Decision Service");
-      Map<String, Object> out = new LinkedHashMap<>();
-      res.getDecisionResults().forEach(dr -> out.put(dr.getDecisionName(), dr.getResult()));
-      out.put("hasErrors", res.hasErrors());
-      respond(ex, res.hasErrors() ? 422 : 200, out);
-    });
-    server.createContext("/dmn/v1/evaluate/DMN-02", ex -> {
-      Map<String, Object> body = MAPPER.readValue(ex.getRequestBody(), Map.class);
-      DMNModel model = runtime.getModel(NS_DMN02, "DMN-02 Enterprise Incident Severity Routing");
-      DMNContext ctx = runtime.newContext();
-      body.forEach(ctx::set);
-      DMNResult res = runtime.evaluateAll(model, ctx);
-      Map<String, Object> out = new LinkedHashMap<>();
-      res.getDecisionResults().forEach(dr -> out.put(dr.getDecisionName(), dr.getResult()));
-      out.put("hasErrors", res.hasErrors());
-      respond(ex, res.hasErrors() ? 422 : 200, out);
-    });
+    server.createContext("/dmn/v1/evaluate/DS_ChangeRiskGovernance", ex -> handleDmn01(ex, runtime));
+    server.createContext("/dmn/v1/evaluate/DMN-02", ex -> handleDmn02(ex, runtime));
     server.start();
     System.out.println("Apache KIE DMN 1.5 Level 3 server listening on :" + port);
+  }
+
+  private static void handleDmn01(HttpExchange ex, DMNRuntime runtime) throws IOException {
+    Map<String, Object> body = readJsonPostBody(ex);
+    if (body == null) return;
+    DMNModel model = runtime.getModel(NS_DMN01, NAME_DMN01);
+    DMNContext ctx = runtime.newContext();
+    for (Map.Entry<String, Object> entry : body.entrySet()) {
+      String k = entry.getKey();
+      Object v = entry.getValue();
+      if ("planned_deploy_ts".equals(k) && v != null) {
+        if (!(v instanceof String s)) {
+          respond(ex, 400, Map.of("error", "INVALID_TIMESTAMP", "field", k));
+          return;
+        }
+        try {
+          ctx.set(k, ZonedDateTime.parse(s));
+        } catch (DateTimeParseException e) {
+          respond(ex, 400, Map.of("error", "INVALID_TIMESTAMP", "field", k));
+          return;
+        }
+      } else {
+        ctx.set(k, v);
+      }
+    }
+    DMNResult res = runtime.evaluateDecisionService(model, ctx, DS_DMN01);
+    Map<String, Object> out = new LinkedHashMap<>();
+    res.getDecisionResults().forEach(dr -> out.put(dr.getDecisionName(), dr.getResult()));
+    out.put("hasErrors", res.hasErrors());
+    respond(ex, res.hasErrors() ? 422 : 200, out);
+  }
+
+  private static void handleDmn02(HttpExchange ex, DMNRuntime runtime) throws IOException {
+    Map<String, Object> body = readJsonPostBody(ex);
+    if (body == null) return;
+    DMNModel model = runtime.getModel(NS_DMN02, NAME_DMN02);
+    DMNContext ctx = runtime.newContext();
+    body.forEach(ctx::set);
+    DMNResult res = runtime.evaluateAll(model, ctx);
+    Map<String, Object> out = new LinkedHashMap<>();
+    res.getDecisionResults().forEach(dr -> out.put(dr.getDecisionName(), dr.getResult()));
+    out.put("hasErrors", res.hasErrors());
+    respond(ex, res.hasErrors() ? 422 : 200, out);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> readJsonPostBody(HttpExchange ex) throws IOException {
+    if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+      respond(ex, 405, Map.of("error", "METHOD_NOT_ALLOWED"));
+      return null;
+    }
+    byte[] raw = ex.getRequestBody().readNBytes(MAX_BODY_BYTES + 1);
+    if (raw.length > MAX_BODY_BYTES) {
+      respond(ex, 413, Map.of("error", "PAYLOAD_TOO_LARGE", "max_bytes", MAX_BODY_BYTES));
+      return null;
+    }
+    try {
+      Object parsed = MAPPER.readValue(raw, Object.class);
+      if (!(parsed instanceof Map<?, ?> map)) {
+        respond(ex, 400, Map.of("error", "INVALID_JSON_OBJECT"));
+        return null;
+      }
+      return (Map<String, Object>) map;
+    } catch (JsonProcessingException | IllegalArgumentException e) {
+      respond(ex, 400, Map.of("error", "INVALID_JSON"));
+      return null;
+    }
   }
 
   private static DMNRuntime buildRuntime(File dir) {
     KieServices ks = KieServices.Factory.get();
     KieFileSystem kfs = ks.newKieFileSystem();
     for (String f : List.of("DMN-01-change-risk-matrix.dmn", "DMN-02-incident-severity-routing.dmn")) {
-      File file = new File(dir, f);
-      kfs.write(ks.getResources().newFileSystemResource(file));
+      kfs.write(ks.getResources().newFileSystemResource(new File(dir, f)));
     }
     KieBuilder kb = ks.newKieBuilder(kfs).buildAll();
     if (kb.getResults().hasMessages(org.kie.api.builder.Message.Level.ERROR)) {
@@ -80,72 +127,149 @@ public final class DmnKieServer {
     return kc.newKieSession().getKieRuntime(DMNRuntime.class);
   }
 
-  private static void runTckParity(DMNRuntime runtime) {
-    DMNModel m1 = runtime.getModel(NS_DMN01, "DMN-01 Enterprise Change Risk Governance (Level 3 DRD)");
-    // 1. Standard LOW outside freeze window
-    DMNContext c1 = runtime.newContext();
-    c1.set("change_scope", "documentation");
-    c1.set("service_tier", "tier-3");
-    c1.set("touches_regulated_data", false);
-    c1.set("data_classification", "PUBLIC");
-    c1.set("has_automated_rollback", true);
-    c1.set("planned_deploy_ts", ZonedDateTime.parse("2026-05-05T10:00:00Z"));
-    DMNResult r1 = runtime.evaluateDecisionService(m1, c1, "Change Risk Governance Decision Service");
-    Map<?, ?> gate1 = (Map<?, ?>) r1.getDecisionResultByName("Change Risk and Approval Gate").getResult();
-    if (!"AUTO_STANDARD".equals(gate1.get("approval_gate"))) {
-      throw new AssertionError("Expected AUTO_STANDARD, got " + gate1);
-    }
-
-    // 2. Freeze-window escalation (Saturday deploy) + COLLECT FREEZE_WINDOW_WAIVER
-    DMNContext c2 = runtime.newContext();
-    c2.set("change_scope", "documentation");
-    c2.set("service_tier", "tier-3");
-    c2.set("touches_regulated_data", false);
-    c2.set("data_classification", "PUBLIC");
-    c2.set("has_automated_rollback", true);
-    c2.set("planned_deploy_ts", ZonedDateTime.parse("2026-05-09T10:00:00Z"));
-    DMNResult r2 = runtime.evaluateDecisionService(m1, c2, "Change Risk Governance Decision Service");
-    Map<?, ?> gate2 = (Map<?, ?>) r2.getDecisionResultByName("Change Risk and Approval Gate").getResult();
-    List<?> ev2 = (List<?>) r2.getDecisionResultByName("Required Evidence Artifacts").getResult();
-    if (!"PEER_AND_OWNER_APPROVAL".equals(gate2.get("approval_gate")) || !ev2.contains("FREEZE_WINDOW_WAIVER")) {
-      throw new AssertionError("Expected freeze-window escalation + waiver, got " + gate2 + " / " + ev2);
-    }
-
-    // 3. Kleene null propagation inside BKM & ReleaseWindowPolicy (has_automated_rollback=null, planned_deploy_ts=null)
-    DMNContext c3 = runtime.newContext();
-    c3.set("change_scope", "iam_security_policy");
-    c3.set("service_tier", "tier-1");
-    c3.set("touches_regulated_data", true);
-    c3.set("data_classification", "REGULATED_SOX_PII");
-    c3.set("has_automated_rollback", null);
-    c3.set("planned_deploy_ts", null);
-    DMNResult r3 = runtime.evaluateDecisionService(m1, c3, "Change Risk Governance Decision Service");
-    Map<?, ?> gate3 = (Map<?, ?>) r3.getDecisionResultByName("Change Risk and Approval Gate").getResult();
-    if (gate3 == null || !"CAB_DUAL_APPROVAL".equals(gate3.get("approval_gate"))) {
-      throw new AssertionError("Expected CAB_DUAL_APPROVAL on Kleene null rollback/ts, got " + gate3 + " errors=" + r3.getMessages());
-    }
-
-    // 4. Out-of-domain / all-null inputs must fail-closed (engine rejects allowedValues -> wrapper defaults to CAB_DUAL_APPROVAL)
-    DMNContext c4 = runtime.newContext();
-    c4.set("change_scope", null);
-    c4.set("service_tier", null);
-    c4.set("touches_regulated_data", null);
-    c4.set("data_classification", null);
-    c4.set("has_automated_rollback", null);
-    c4.set("planned_deploy_ts", null);
-    DMNResult r4 = runtime.evaluateDecisionService(m1, c4, "Change Risk Governance Decision Service");
-    Map<?, ?> gate4 = (Map<?, ?>) r4.getDecisionResultByName("Change Risk and Approval Gate").getResult();
-    String effectiveGate4 = (!r4.hasErrors() && gate4 != null && gate4.get("approval_gate") != null)
-        ? String.valueOf(gate4.get("approval_gate"))
-        : "CAB_DUAL_APPROVAL";
-    if (!"CAB_DUAL_APPROVAL".equals(effectiveGate4)) {
-      throw new AssertionError("Expected fail-closed CAB_DUAL_APPROVAL on all-null inputs, got " + effectiveGate4);
-    }
-
-    System.out.println("{\"status\":\"PASS\",\"engine\":\"Apache KIE Drools DMN 1.5\",\"vectors_passed\":4}");
+  private static DMNResult evalDmn01(DMNRuntime rt, DMNModel m, String scope, String tier,
+      Boolean regData, String dataClass, Boolean rollback, String isoTs) {
+    DMNContext c = rt.newContext();
+    c.set("change_scope", scope);
+    c.set("service_tier", tier);
+    c.set("touches_regulated_data", regData);
+    c.set("data_classification", dataClass);
+    c.set("has_automated_rollback", rollback);
+    c.set("planned_deploy_ts", isoTs == null ? null : ZonedDateTime.parse(isoTs));
+    return rt.evaluateDecisionService(m, c, DS_DMN01);
   }
 
-  private static void respond(com.sun.net.httpserver.HttpExchange ex, int status, Object body) throws java.io.IOException {
+  private static DMNResult evalDmn02(DMNRuntime rt, DMNModel m, Boolean sec, Boolean outage, Integer rec7d) {
+    DMNContext c = rt.newContext();
+    c.set("security_or_data_exposure", sec);
+    c.set("service_outage_tier1", outage);
+    c.set("recurrence_7d", rec7d);
+    return rt.evaluateAll(m, c);
+  }
+
+  private static void assertEq(String msg, Object expected, Object actual) {
+    if (!Objects.equals(expected, actual)) {
+      throw new AssertionError(msg + ": expected=" + expected + " actual=" + actual);
+    }
+  }
+
+  private static void assertTrue(String msg, boolean cond) {
+    if (!cond) throw new AssertionError(msg);
+  }
+
+  private static void runTckParity(DMNRuntime runtime) {
+    DMNModel m1 = runtime.getModel(NS_DMN01, NAME_DMN01);
+    DMNModel m2 = runtime.getModel(NS_DMN02, NAME_DMN02);
+    int passed = 0;
+
+    // 1. DMN-01: Standard LOW outside freeze window
+    DMNResult r1 = evalDmn01(runtime, m1, "documentation", "tier-3", false, "PUBLIC", true, "2026-05-05T10:00:00Z");
+    Map<?, ?> g1 = (Map<?, ?>) r1.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e1 = (List<?>) r1.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V1 risk", "LOW", g1.get("risk_level"));
+    assertEq("V1 gate", "AUTO_STANDARD", g1.get("approval_gate"));
+    assertEq("V1 approvers", 0, ((Number) g1.get("min_approvers")).intValue());
+    assertTrue("V1 evidence", e1.contains("SAST_AND_CI_RECEIPT") && e1.contains("ROLLBACK_DRY_RUN_LOG") && !e1.contains("FREEZE_WINDOW_WAIVER"));
+    passed++;
+
+    // 2. DMN-01: Freeze-window escalation (Saturday) + FREEZE_WINDOW_WAIVER
+    DMNResult r2 = evalDmn01(runtime, m1, "documentation", "tier-3", false, "PUBLIC", true, "2026-05-09T10:00:00Z");
+    Map<?, ?> g2 = (Map<?, ?>) r2.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e2 = (List<?>) r2.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V2 gate", "PEER_AND_OWNER_APPROVAL", g2.get("approval_gate"));
+    assertTrue("V2 waiver", e2.contains("FREEZE_WINDOW_WAIVER"));
+    passed++;
+
+    // 3. DMN-01: Monotonicity Blast=4 + INTERNAL + rollback=false + freeze -> CRITICAL / CAB_DUAL_APPROVAL (2)
+    DMNResult r3 = evalDmn01(runtime, m1, "iam_security_policy", "tier-2", false, "INTERNAL", false, "2026-05-09T10:00:00Z");
+    Map<?, ?> g3 = (Map<?, ?>) r3.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e3 = (List<?>) r3.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V3 risk", "CRITICAL", g3.get("risk_level"));
+    assertEq("V3 gate", "CAB_DUAL_APPROVAL", g3.get("approval_gate"));
+    assertEq("V3 approvers", 2, ((Number) g3.get("min_approvers")).intValue());
+    assertTrue("V3 evidence", e3.contains("MANUAL_BACKOUT_RUNBOOK") && e3.contains("SIGNED_CAB_MINUTES") && e3.contains("FREEZE_WINDOW_WAIVER"));
+    passed++;
+
+    // 4. DMN-01: Blast=4 + INTERNAL + rollback=true outside freeze -> HIGH / CAB_REVIEW (1)
+    DMNResult r4 = evalDmn01(runtime, m1, "database_schema", "tier-2", false, "INTERNAL", true, "2026-05-05T10:00:00Z");
+    Map<?, ?> g4 = (Map<?, ?>) r4.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e4 = (List<?>) r4.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V4 risk", "HIGH", g4.get("risk_level"));
+    assertEq("V4 gate", "CAB_REVIEW", g4.get("approval_gate"));
+    assertEq("V4 approvers", 1, ((Number) g4.get("min_approvers")).intValue());
+    assertTrue("V4 evidence", e4.contains("ROLLBACK_DRY_RUN_LOG") && e4.contains("SIGNED_CAB_MINUTES") && !e4.contains("FREEZE_WINDOW_WAIVER"));
+    passed++;
+
+    // 5. DMN-01: planned_deploy_ts=null fail-closed -> freeze window + FREEZE_WINDOW_WAIVER
+    DMNResult r5 = evalDmn01(runtime, m1, "documentation", "tier-3", false, "PUBLIC", true, null);
+    Map<?, ?> g5 = (Map<?, ?>) r5.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e5 = (List<?>) r5.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V5 gate", "PEER_AND_OWNER_APPROVAL", g5.get("approval_gate"));
+    assertTrue("V5 waiver", e5.contains("FREEZE_WINDOW_WAIVER"));
+    passed++;
+
+    // 6. DMN-01: has_automated_rollback=null fail-closed -> MANUAL_BACKOUT_RUNBOOK + CAB_DUAL_APPROVAL
+    DMNResult r6 = evalDmn01(runtime, m1, "iam_security_policy", "tier-1", true, "REGULATED_SOX_PII", null, null);
+    Map<?, ?> g6 = (Map<?, ?>) r6.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e6 = (List<?>) r6.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V6 gate", "CAB_DUAL_APPROVAL", g6.get("approval_gate"));
+    assertEq("V6 approvers", 2, ((Number) g6.get("min_approvers")).intValue());
+    assertTrue("V6 evidence", e6.contains("MANUAL_BACKOUT_RUNBOOK") && e6.contains("FREEZE_WINDOW_WAIVER") && e6.contains("DPO_COMPLIANCE_SIGNOFF"));
+    passed++;
+
+    // 7. DMN-01: All-null inputs fail-closed
+    DMNResult r7 = evalDmn01(runtime, m1, null, null, null, null, null, null);
+    Map<?, ?> g7 = (Map<?, ?>) r7.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    String eff7 = (!r7.hasErrors() && g7 != null && g7.get("approval_gate") != null) ? String.valueOf(g7.get("approval_gate")) : "CAB_DUAL_APPROVAL";
+    assertEq("V7 all-null", "CAB_DUAL_APPROVAL", eff7);
+    passed++;
+
+    // 8. DMN-02: INC_R1 security/data exposure -> SEV-1
+    DMNResult d8 = evalDmn02(runtime, m2, true, false, 0);
+    Map<?, ?> s8 = (Map<?, ?>) d8.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
+    assertEq("V8 sev", "SEV-1", s8.get("severity"));
+    assertEq("V8 sla", "15m_SECURITY_COMMANDER", s8.get("response_sla"));
+    passed++;
+
+    // 9. DMN-02: INC_R2 Tier-1 outage -> SEV-2
+    DMNResult d9 = evalDmn02(runtime, m2, false, true, 0);
+    Map<?, ?> s9 = (Map<?, ?>) d9.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
+    assertEq("V9 sev", "SEV-2", s9.get("severity"));
+    assertEq("V9 sla", "2h_ONCALL_SRE", s9.get("response_sla"));
+    passed++;
+
+    // 10. DMN-02: INC_R3 recurrence >= 3 -> SEV-2
+    DMNResult d10 = evalDmn02(runtime, m2, false, false, 3);
+    Map<?, ?> s10 = (Map<?, ?>) d10.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
+    assertEq("V10 sev", "SEV-2", s10.get("severity"));
+    assertEq("V10 pir", "MANDATORY_PIR_AND_TEST", s10.get("pir_requirement"));
+    passed++;
+
+    // 11. DMN-02: INC_R4 recurrence < 3 -> SEV-3
+    DMNResult d11 = evalDmn02(runtime, m2, false, false, 2);
+    Map<?, ?> s11 = (Map<?, ?>) d11.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
+    assertEq("V11 sev", "SEV-3", s11.get("severity"));
+    assertEq("V11 sla", "1BD_QUEUE", s11.get("response_sla"));
+    passed++;
+
+    // 12. DMN-02: recurrence_7d = -1 fail-closed -> SEV-1
+    DMNResult d12 = evalDmn02(runtime, m2, false, false, -1);
+    Map<?, ?> s12 = (Map<?, ?>) d12.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
+    String eff12 = (!d12.hasErrors() && s12 != null && s12.get("severity") != null) ? String.valueOf(s12.get("severity")) : "SEV-1";
+    assertEq("V12 negative recurrence", "SEV-1", eff12);
+    passed++;
+
+    // 13. DMN-02: all-null fail-closed -> SEV-1
+    DMNResult d13 = evalDmn02(runtime, m2, null, null, null);
+    Map<?, ?> s13 = (Map<?, ?>) d13.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
+    String eff13 = (!d13.hasErrors() && s13 != null && s13.get("severity") != null) ? String.valueOf(s13.get("severity")) : "SEV-1";
+    assertEq("V13 all-null", "SEV-1", eff13);
+    passed++;
+
+    System.out.println("{\"status\":\"PASS\",\"engine\":\"Apache KIE Drools DMN 1.5\",\"vectors_passed\":" + passed + "}");
+  }
+
+  private static void respond(HttpExchange ex, int status, Object body) throws IOException {
     byte[] bytes = MAPPER.writeValueAsBytes(body);
     ex.getResponseHeaders().set("Content-Type", "application/json");
     ex.sendResponseHeaders(status, bytes.length);

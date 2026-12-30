@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Enterprise Change Governance Webhook Handler (RCM-01 HMAC + SQLite Anti-Replay + RCM-02 OIDC SoD + RCM-03 DMN Level 3)
 import crypto from 'node:crypto';
-import { evaluateDmn01Reference, evaluateDmn01Remote } from './dmn-client.mjs';
+import { evaluateDmn01Remote, FAIL_CLOSED_DMN01 } from './dmn-client.mjs';
 import { SqliteGovernanceStore, verifyCryptographicSoD } from './oidc-sod-guard.mjs';
 
 export const MAX_WEBHOOK_BYTES = 65_536;
@@ -42,7 +42,7 @@ export function verifyHmacSignature(rawBody, sigHeader, secret, { timestampHeade
 
 export async function processGovernanceWebhook({
   rawBody, headers = {}, secret, idp, store = new SqliteGovernanceStore(':memory:'),
-  dmnBaseUrl = null, nowMs = Date.now(),
+  dmnBaseUrl = null, dmnEvaluator = null, nowMs = Date.now(),
 }) {
   if (Buffer.byteLength(rawBody || '', 'utf8') > MAX_WEBHOOK_BYTES) {
     return { status: 413, code: 'PAYLOAD_TOO_LARGE' };
@@ -69,9 +69,19 @@ export async function processGovernanceWebhook({
     return { status: 400, code: 'SCHEMA_ERROR', error: 'Invalid summary' };
   }
 
-  const decision = dmnBaseUrl
-    ? await evaluateDmn01Remote(payload, { baseUrl: dmnBaseUrl })
-    : evaluateDmn01Reference(payload);
+  let decision;
+  if (typeof dmnEvaluator === 'function') {
+    try {
+      const evaluated = await dmnEvaluator(payload);
+      decision = evaluated?.approval_gate && typeof evaluated.min_approvers === 'number'
+        ? evaluated
+        : { ...FAIL_CLOSED_DMN01, required_evidence: [...FAIL_CLOSED_DMN01.required_evidence] };
+    } catch {
+      decision = { ...FAIL_CLOSED_DMN01, required_evidence: [...FAIL_CLOSED_DMN01.required_evidence] };
+    }
+  } else {
+    decision = await evaluateDmn01Remote(payload, { baseUrl: dmnBaseUrl });
+  }
 
   const sod = verifyCryptographicSoD(idp, {
     requesterJwt: headers['x-oidc-requester-jwt'],
