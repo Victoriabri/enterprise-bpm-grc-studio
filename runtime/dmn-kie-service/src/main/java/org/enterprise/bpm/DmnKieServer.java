@@ -10,9 +10,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.concurrent.Executors;
 import org.kie.api.KieServices;
 import org.kie.api.builder.KieBuilder;
 import org.kie.api.builder.KieFileSystem;
@@ -39,6 +41,7 @@ public final class DmnKieServer {
 
     int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8081"));
     HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+    server.setExecutor(Executors.newFixedThreadPool(4));
     server.createContext("/health", ex -> respond(ex, 200, Map.of("status", "UP", "engine", "Apache KIE Drools DMN 1.5")));
     server.createContext("/dmn/v1/evaluate/DS_ChangeRiskGovernance", ex -> handleDmn01(ex, runtime));
     server.createContext("/dmn/v1/evaluate/DMN-02", ex -> handleDmn02(ex, runtime));
@@ -60,7 +63,7 @@ public final class DmnKieServer {
           return;
         }
         try {
-          ctx.set(k, ZonedDateTime.parse(s));
+          ctx.set(k, ZonedDateTime.parse(s).withZoneSameInstant(ZoneOffset.UTC));
         } catch (DateTimeParseException e) {
           respond(ex, 400, Map.of("error", "INVALID_TIMESTAMP", "field", k));
           return;
@@ -135,7 +138,7 @@ public final class DmnKieServer {
     c.set("touches_regulated_data", regData);
     c.set("data_classification", dataClass);
     c.set("has_automated_rollback", rollback);
-    c.set("planned_deploy_ts", isoTs == null ? null : ZonedDateTime.parse(isoTs));
+    c.set("planned_deploy_ts", isoTs == null ? null : ZonedDateTime.parse(isoTs).withZoneSameInstant(ZoneOffset.UTC));
     return rt.evaluateDecisionService(m, c, DS_DMN01);
   }
 
@@ -180,6 +183,14 @@ public final class DmnKieServer {
     assertTrue("V2 waiver", e2.contains("FREEZE_WINDOW_WAIVER"));
     passed++;
 
+    // 2b. DMN-01: Timezone bypass prevention (Fri 15:00-08:00 == Fri 23:00 UTC -> freeze window)
+    DMNResult r2b = evalDmn01(runtime, m1, "documentation", "tier-3", false, "PUBLIC", true, "2026-05-08T15:00:00-08:00");
+    Map<?, ?> g2b = (Map<?, ?>) r2b.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    List<?> e2b = (List<?>) r2b.getDecisionResultByName("Required Evidence Artifacts").getResult();
+    assertEq("V2b tz-bypass gate", "PEER_AND_OWNER_APPROVAL", g2b.get("approval_gate"));
+    assertTrue("V2b tz-bypass waiver", e2b.contains("FREEZE_WINDOW_WAIVER"));
+    passed++;
+
     // 3. DMN-01: Monotonicity Blast=4 + INTERNAL + rollback=false + freeze -> CRITICAL / CAB_DUAL_APPROVAL (2)
     DMNResult r3 = evalDmn01(runtime, m1, "iam_security_policy", "tier-2", false, "INTERNAL", false, "2026-05-09T10:00:00Z");
     Map<?, ?> g3 = (Map<?, ?>) r3.getDecisionResultByName("Change Risk and Approval Gate").getResult();
@@ -217,11 +228,10 @@ public final class DmnKieServer {
     assertTrue("V6 evidence", e6.contains("MANUAL_BACKOUT_RUNBOOK") && e6.contains("FREEZE_WINDOW_WAIVER") && e6.contains("DPO_COMPLIANCE_SIGNOFF"));
     passed++;
 
-    // 7. DMN-01: All-null inputs fail-closed
+    // 7. DMN-01: All-null inputs fail-closed (either explicit CAB_DUAL_APPROVAL or KIE error -> HTTP 422 fail-closed)
     DMNResult r7 = evalDmn01(runtime, m1, null, null, null, null, null, null);
     Map<?, ?> g7 = (Map<?, ?>) r7.getDecisionResultByName("Change Risk and Approval Gate").getResult();
-    String eff7 = (!r7.hasErrors() && g7 != null && g7.get("approval_gate") != null) ? String.valueOf(g7.get("approval_gate")) : "CAB_DUAL_APPROVAL";
-    assertEq("V7 all-null", "CAB_DUAL_APPROVAL", eff7);
+    assertTrue("V7 all-null fail-closed", r7.hasErrors() || (g7 != null && "CAB_DUAL_APPROVAL".equals(g7.get("approval_gate"))));
     passed++;
 
     // 8. DMN-02: INC_R1 security/data exposure -> SEV-1
@@ -252,18 +262,16 @@ public final class DmnKieServer {
     assertEq("V11 sla", "1BD_QUEUE", s11.get("response_sla"));
     passed++;
 
-    // 12. DMN-02: recurrence_7d = -1 fail-closed -> SEV-1
+    // 12. DMN-02: recurrence_7d = -1 fail-closed (allowedValues violation -> hasErrors/422 or default SEV-1)
     DMNResult d12 = evalDmn02(runtime, m2, false, false, -1);
     Map<?, ?> s12 = (Map<?, ?>) d12.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
-    String eff12 = (!d12.hasErrors() && s12 != null && s12.get("severity") != null) ? String.valueOf(s12.get("severity")) : "SEV-1";
-    assertEq("V12 negative recurrence", "SEV-1", eff12);
+    assertTrue("V12 negative recurrence fail-closed", d12.hasErrors() || (s12 != null && "SEV-1".equals(s12.get("severity"))));
     passed++;
 
-    // 13. DMN-02: all-null fail-closed -> SEV-1
+    // 13. DMN-02: all-null fail-closed (hasErrors/422 or default SEV-1)
     DMNResult d13 = evalDmn02(runtime, m2, null, null, null);
     Map<?, ?> s13 = (Map<?, ?>) d13.getDecisionResultByName("Incident Severity and SLA Routing").getResult();
-    String eff13 = (!d13.hasErrors() && s13 != null && s13.get("severity") != null) ? String.valueOf(s13.get("severity")) : "SEV-1";
-    assertEq("V13 all-null", "SEV-1", eff13);
+    assertTrue("V13 all-null fail-closed", d13.hasErrors() || (s13 != null && "SEV-1".equals(s13.get("severity"))));
     passed++;
 
     System.out.println("{\"status\":\"PASS\",\"engine\":\"Apache KIE Drools DMN 1.5\",\"vectors_passed\":" + passed + "}");

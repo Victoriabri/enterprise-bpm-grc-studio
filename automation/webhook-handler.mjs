@@ -2,7 +2,7 @@
 // Enterprise Change Governance Webhook Handler (RCM-01 HMAC + SQLite Anti-Replay + RCM-02 OIDC SoD + RCM-03 DMN Level 3)
 import crypto from 'node:crypto';
 import { evaluateDmn01Remote, FAIL_CLOSED_DMN01 } from './dmn-client.mjs';
-import { SqliteGovernanceStore, verifyCryptographicSoD } from './oidc-sod-guard.mjs';
+import { verifyCryptographicSoD } from './oidc-sod-guard.mjs';
 
 export const MAX_WEBHOOK_BYTES = 65_536;
 const CHANGE_ID_RE = /^CHG-\d{4}-\d{4}$/;
@@ -41,9 +41,12 @@ export function verifyHmacSignature(rawBody, sigHeader, secret, { timestampHeade
 }
 
 export async function processGovernanceWebhook({
-  rawBody, headers = {}, secret, idp, store = new SqliteGovernanceStore(':memory:'),
+  rawBody, headers = {}, secret, idp, store = null,
   dmnBaseUrl = null, dmnEvaluator = null, nowMs = Date.now(),
 }) {
+  if (!store || typeof store.recordReplayOnce !== 'function' || typeof store.upsertTicketIdempotent !== 'function') {
+    return { status: 500, code: 'REPLAY_STORE_REQUIRED' };
+  }
   if (Buffer.byteLength(rawBody || '', 'utf8') > MAX_WEBHOOK_BYTES) {
     return { status: 413, code: 'PAYLOAD_TOO_LARGE' };
   }
@@ -88,6 +91,8 @@ export async function processGovernanceWebhook({
     approverJwt: headers['x-oidc-approver-jwt'],
     secondaryApproverJwt: headers['x-oidc-secondary-approver-jwt'],
     minApprovers: decision.min_approvers,
+    approvalGate: decision.approval_gate,
+    changeId: payload.change_id,
     nowSec: Math.floor(nowMs / 1000),
   });
   if (!sod.ok) return { status: 403, code: sod.code, reason: sod.reason };
@@ -99,6 +104,9 @@ export async function processGovernanceWebhook({
     risk_level: decision.risk_level,
     nowMs,
   });
+  if (ticketRes.conflict) {
+    return { status: 409, code: 'IDEMPOTENCY_CONFLICT', change_id: payload.change_id, existing_ticket: ticketRes.ticket };
+  }
 
   return {
     status: 201,

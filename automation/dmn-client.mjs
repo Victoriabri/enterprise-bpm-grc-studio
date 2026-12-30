@@ -5,7 +5,13 @@ export const FAIL_CLOSED_DMN01 = Object.freeze({
   approval_gate: 'CAB_DUAL_APPROVAL',
   min_approvers: 2,
   cab_sla_duration: 'PT23H30M',
-  required_evidence: Object.freeze(['SAST_AND_CI_RECEIPT', 'SIGNED_CAB_MINUTES']),
+  required_evidence: Object.freeze([
+    'SAST_AND_CI_RECEIPT',
+    'MANUAL_BACKOUT_RUNBOOK',
+    'DPO_COMPLIANCE_SIGNOFF',
+    'SIGNED_CAB_MINUTES',
+    'FREEZE_WINDOW_WAIVER',
+  ]),
   source: 'FAIL_CLOSED_FALLBACK',
 });
 

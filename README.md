@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Enterprise BPM & GRC Studio (v2.0 · Execution-First Reference)
 
-> **Conformance Target:** OMG BPMN™ 2.0.2 **Common Executable** · OMG DMN™ 1.5 **Level 3** (3-layer DRD + BKM + `DecisionService` + Full FEEL 1.5) · **SimPy DES** + **Erlang-C / Kingman** · **IEEE 1849-2023 XES** & **OCEL 2.0** · **4D Process Mining** (*Optimal Alignments*) · **OIDC/JWT EdDSA SoD** + **SQLite Persistence** · **Buy-before-Build (`0.69:1` custom-to-model LOC)**.
+> **Conformance Target:** OMG BPMN™ 2.0.2 **Common Executable** · OMG DMN™ 1.5 **Level 3** (3-layer DRD + BKM + `DecisionService` + Full FEEL 1.5 UTC) · **SimPy DES** + **Erlang-C / Kingman** · **IEEE 1849-2023 XES** & **OCEL 2.0** · **4D Process Mining** (*Optimal Alignments*) · **OIDC/JWT EdDSA SoD** + **SQLite Persistence** · **Buy-before-Build (`<= 1.5:1` custom-to-model LOC enforced in CI)**.
 
 ## 1. Architecture & Verified SPDX Allowlist (`$0/mes`)
 
@@ -25,10 +25,10 @@ Every external dependency is verified against primary sources under strict SPDX 
    - 3-layer DRD (`Decision_BlastRadius`, `Decision_RegulatoryExposure`, `Decision_ReleaseWindowPolicy` with Full FEEL temporal freeze-window arithmetic) → reusable `BKM_ComputeRiskIndex` → `Decision_ChangeRiskMatrix` (`UNIQUE`) + `Decision_RequiredEvidenceArtifacts` (`COLLECT`), exposed via `<decisionService id="DS_ChangeRiskGovernance">`.
    - `automation/n8n-change-governance.blueprint.json` delegates 100% of risk classification to Apache KIE (`5000ms` timeout + fail-closed fallback), removing duplicated `if/else` rules.
 3. **Quantitative DES, XES / OCEL 2.0 & 4D Conformance (`quant/`):**
-   - Finite-capacity DES (`R=30`, CRN, Welch warm-up `48h`) demonstrates non-linear CAB wait reduction (`As-Is W_q ≈ 4.83h` at `ρ = 0.92` → `To-Be W_q ≈ 0.28h` at `ρ = 0.56`), cross-validated against Little's Law, Erlang-C, and Kingman.
+   - Finite-capacity DES (`R=30`, CRN, Welch warm-up `48h`) demonstrates non-linear CAB wait reduction (`As-Is W_q ≈ 4.19h` at `ρ = 0.92` → `To-Be W_q(CAB) ≈ 0.47h` / `W_q(all) ≈ 0.29h` at `ρ = 0.56`), cross-validated against Little's Law, Erlang-C, and Kingman.
    - Exports `artifacts/des-event-log.xes` (IEEE 1849-2023) and `artifacts/des-ocel2.json` (OCEL 2.0), computes out-of-sample 4D conformance (A\* Optimal Alignments Fitness, ETC Precision, Generalization, Simplicity), and emits a reproducible AICPA `n = 25` simulated `ToE` workpaper + real `IPE-02` git merge log (`tools/generate-ipe02.mjs`).
-4. **Buy-before-Build (`0.69:1`):**
-   - Legacy v1 bespoke parsers/evaluators/renderers (`11,189 LOC`, `6.44:1`) archived reversibly under `archive/v1-bespoke-tooling/`; active custom glue is `1,282 LOC` vs. `1,847 LOC` of canonical models (`0.69:1`, enforced `<= 1.5:1` in CI).
+4. **Buy-before-Build (`<= 1.5:1` enforced in CI):**
+   - Legacy v1 bespoke parsers/evaluators/renderers (`11,189 LOC`, `6.44:1`) archived reversibly under `archive/v1-bespoke-tooling/`; active custom glue is kept `<= 1.5:1` vs. canonical BPMN/DMN models (`npm run validate`).
 
 ## 3. Quick Verification
 

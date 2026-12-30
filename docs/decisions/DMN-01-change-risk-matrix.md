@@ -33,8 +33,9 @@
 
 ## `Decision_ReleaseWindowPolicy` — Release Window Policy (Full FEEL Context Expression)
 
-- `deploy_dow` = `if planned_deploy_ts = null then "UNKNOWN" else day of week(planned_deploy_ts)`
-- `deploy_hour` = `if planned_deploy_ts = null then -1 else time(planned_deploy_ts).hour`
+- `utc_deploy_ts` = `if planned_deploy_ts = null then null else if planned_deploy_ts.time offset = null then planned_deploy_ts else planned_deploy_ts - planned_deploy_ts.time offset`
+- `deploy_dow` = `if utc_deploy_ts = null then "UNKNOWN" else day of week(utc_deploy_ts)`
+- `deploy_hour` = `if utc_deploy_ts = null then -1 else time(utc_deploy_ts).hour`
 - `in_freeze_window` = `if planned_deploy_ts = null then true else (deploy_dow = "Saturday" or deploy_dow = "Sunday" or (deploy_dow = "Friday" and deploy_hour >= 16) or deploy_hour < 8 or deploy_hour >= 19)`
 - `window_penalty` = `if in_freeze_window then 25 else 0`
 

@@ -41,7 +41,7 @@
         "url": "={{ $env.KIE_DMN_BASE_URL }}/dmn/v1/evaluate/DS_ChangeRiskGovernance",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ { change_scope: $json.change_scope, service_tier: $json.service_tier, touches_regulated_data: $json.touches_regulated_data, data_classification: $json.data_classification || 'INTERNAL', has_automated_rollback: $json.has_automated_rollback, planned_deploy_ts: $json.planned_deploy_ts || null } }}",
+        "jsonBody": "={{ { change_scope: $json.change_scope, service_tier: $json.service_tier, touches_regulated_data: $json.touches_regulated_data, data_classification: $json.data_classification ?? null, has_automated_rollback: $json.has_automated_rollback, planned_deploy_ts: $json.planned_deploy_ts ?? null } }}",
         "options": {
           "timeout": 5000
         }
@@ -55,7 +55,7 @@
       "position": [940, 260],
       "parameters": {
         "language": "javaScript",
-        "jsCode": "// Fail-closed fallback: if Apache KIE DMN service times out or errors, default to CRITICAL / CAB_DUAL_APPROVAL.\nconst prev = $('Verify HMAC, Schema and SoD (Zero Duplicated DMN Rules)').first().json;\nif (prev._httpStatus !== 200) return [{ json: prev }];\nconst resp = $input.first().json || {};\nconst gate = resp['Change Risk and Approval Gate'];\nconst decision = (gate && !resp.hasErrors && gate.approval_gate)\n  ? { risk_level: gate.risk_level, approval_gate: gate.approval_gate, min_approvers: gate.min_approvers, required_evidence: resp['Required Evidence Artifacts'] || [] }\n  : { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', min_approvers: 2, required_evidence: ['SAST_AND_CI_RECEIPT', 'SIGNED_CAB_MINUTES'], fallback: 'DMN_SERVICE_FAIL_CLOSED' };\nreturn [{ json: { ...prev, decision, _httpStatus: 200 } }];"
+        "jsCode": "// Fail-closed fallback: if Apache KIE DMN service times out or errors, default to CRITICAL / CAB_DUAL_APPROVAL.\nconst prev = $('Verify HMAC, Schema and SoD (Zero Duplicated DMN Rules)').first().json;\nif (prev._httpStatus !== 200) return [{ json: prev }];\nconst resp = $input.first().json || {};\nconst gate = resp['Change Risk and Approval Gate'];\nconst decision = (gate && !resp.hasErrors && gate.approval_gate)\n  ? { risk_level: gate.risk_level, approval_gate: gate.approval_gate, min_approvers: gate.min_approvers, required_evidence: resp['Required Evidence Artifacts'] || [] }\n  : { risk_level: 'CRITICAL', approval_gate: 'CAB_DUAL_APPROVAL', min_approvers: 2, required_evidence: ['SAST_AND_CI_RECEIPT', 'MANUAL_BACKOUT_RUNBOOK', 'DPO_COMPLIANCE_SIGNOFF', 'SIGNED_CAB_MINUTES', 'FREEZE_WINDOW_WAIVER'], fallback: 'DMN_SERVICE_FAIL_CLOSED' };\nreturn [{ json: { ...prev, decision, _httpStatus: 200 } }];"
       }
     },
     {
