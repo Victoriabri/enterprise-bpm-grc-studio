@@ -15,8 +15,10 @@ import datetime as dt
 import heapq
 import json
 import math
+import os
 import random
 import statistics
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -213,6 +215,9 @@ def simulate_replication(
             t_end = t_cab_end + (item["svc_deploy_h"] if deployed else 0.0)
             record_job(item, t_arr, t_start, t_cab_end, t_end, entered_cab, variant, deployed)
 
+    if collect_log:
+        events_log.sort(key=lambda e: (e[1], e[0]["idx"]))
+
     t_obs = max(1e-9, horizon_h - warmup_h)
     n = len(lead_times)
     w_mean = statistics.fmean(lead_times) if lead_times else 0.0
@@ -384,7 +389,7 @@ def export_xes_and_ocel2(events_log: list, xes_path: Path, ocel_path: Path) -> d
         def add_ocel_ev(ev_type: str, ts_h: float, rels: list[dict]) -> None:
             nonlocal ev_seq
             ev_seq += 1
-            ocel["events"].append({"id": f"E-{ev_seq:04d}", "type": ev_type, "time": iso(ts_h), "relationships": rels})
+            ocel["events"].append({"id": f"E-{ev_seq:04d}", "type": ev_type, "time": iso(ts_h), "attributes": [], "relationships": rels})
 
         add_ocel_ev("RFC_Submitted", t_arr, [{"objectId": cid, "qualifier": "subject"}])
         add_ocel_ev("DMN_Evaluated", t_arr + 0.01, [{"objectId": cid, "qualifier": "evaluated"}])
@@ -439,6 +444,11 @@ def summarize_littles_law(reps: list[dict]) -> dict:
 
 
 def main() -> None:
+    require_backends = os.environ.get("REQUIRE_REAL_BACKENDS") == "1" or "--require-backends" in sys.argv[1:]
+    if require_backends and not HAS_SIMPY:
+        print(json.dumps({"status": "FAIL", "error": "simpy_required_but_not_installed", "engine": "missing"}), file=sys.stderr)
+        sys.exit(1)
+
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     c_cab, lam_total, mu_cab, auto_frac = 2, 1.15, 1.0 / 1.6, 0.39
     replications, warmup_h, horizon_h = 30, 48.0, 360.0

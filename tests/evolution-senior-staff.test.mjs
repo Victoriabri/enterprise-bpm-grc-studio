@@ -390,6 +390,11 @@ test('Pilar 3: DES + Erlang-C/Kingman + IEEE 1849 XES + OCEL 2.0 + 4D Conformanc
 
   // Non-trivial 4D Conformance: anomaly detection (fitness < 1.0) & clean traces (== 1.0)
   const conf = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'artifacts/conformance-4d-report.json'), 'utf8'));
+  if (process.env.REQUIRE_REAL_BACKENDS === '1') {
+    assert.equal(des.engine, 'simpy==4.1.1');
+    assert.equal(conf.r4pm_backend.used, true);
+    assert.ok(conf.engine.startsWith('r4pm==0.7.1'));
+  }
   assert.ok(conf.metrics_4d.fitness_optimal_alignments < 1.0, 'Injected anomalies must lower fitness below 1.0');
   assert.ok(conf.metrics_4d.fitness_optimal_alignments > 0.9);
   assert.equal(conf.metrics_4d.fitness_clean_traces, 1.0);

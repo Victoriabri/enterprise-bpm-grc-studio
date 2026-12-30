@@ -12,7 +12,9 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
+import os
 import random
+import sys
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -50,10 +52,18 @@ def run_r4pm_backend(xes_path: Path, ocel_path: Path) -> dict:
             dfg_res = bindings.discover_dfg(event_log=log_id)
             stats["r4pm_dfg_discovered"] = dfg_res is not None
         ocel_id = r4pm.import_item("OCEL", str(ocel_path))
-        locel_id = bindings.slim_link_ocel(ocel=ocel_id)
         stats["ocel_registry_id"] = str(ocel_id)
-        if hasattr(bindings, "num_events"):
-            stats["r4pm_ocel_num_events"] = int(bindings.num_events(ocel=locel_id))
+        locel_id = None
+        if hasattr(bindings, "slim_link_ocel"):
+            locel_id = bindings.slim_link_ocel(ocel=ocel_id)
+        elif hasattr(ocel_id, "convert"):
+            locel_id = ocel_id.convert("SlimLinkedOCEL")
+        elif hasattr(bindings, "index_link_ocel"):
+            locel_id = bindings.index_link_ocel(ocel=ocel_id)
+        if locel_id is not None:
+            stats["ocel_linked_id"] = str(locel_id)
+            if hasattr(bindings, "num_events"):
+                stats["r4pm_ocel_num_events"] = int(bindings.num_events(ocel=locel_id))
         stats["used"] = True
         return stats
     except Exception as exc:
@@ -259,9 +269,13 @@ def generate_aicpa_workpaper(traces: list[dict], ocel_path: Path, sample_size: i
 
 
 def main() -> None:
+    require_backends = os.environ.get("REQUIRE_REAL_BACKENDS") == "1" or "--require-backends" in sys.argv[1:]
     xes_path = ARTIFACTS_DIR / "des-event-log.xes"
     ocel_path = ARTIFACTS_DIR / "des-ocel2.json"
     r4pm_stats = run_r4pm_backend(xes_path, ocel_path)
+    if require_backends and not r4pm_stats.get("used"):
+        print(json.dumps({"status": "FAIL", "error": "r4pm_required_but_unavailable", "r4pm_backend": r4pm_stats}), file=sys.stderr)
+        sys.exit(1)
     traces = parse_xes_traces(xes_path)
     conf = compute_4d_conformance(traces, r4pm_stats)
     wp = generate_aicpa_workpaper(traces, ocel_path, sample_size=25)
