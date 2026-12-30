@@ -1,5 +1,14 @@
 # SPDX-License-Identifier: MIT
 # 100% SPDX Allowlisted Quantitative & Process Mining Stack ($0/mes)
 # Hard-blocked: pm4py (AGPL-3.0)
-simpy==4.1.1
-r4pm==0.7.1
+simpy==4.1.1 \
+    --hash=sha256:7c5ae380240fd2238671160e4830956f8055830a8317edf5c05e495b3823cd88 \
+    --hash=sha256:06d0750a7884b11e0e8e20ce0bc7c6d4ed5f1743d456695340d13fdff95001a6
+r4pm==0.7.1 \
+    --hash=sha256:69b68e0e734326d7d7a99221f57c143fa48f2ff9b7b0ce274b9ad64bb96ea963 \
+    --hash=sha256:b1c5c8b98978314449f9364fece51657e987cbbc80a5c40eb0b0f64f4fd8dfc3 \
+    --hash=sha256:021745a6d4e9ffb97a5758e8626cc9a586cab29276ce8ca90ad349831c71794b \
+    --hash=sha256:e6608bfcf53cd266f2a2a8ad5f2a834280a233baa13ea8f0610580536d4123d1 \
+    --hash=sha256:9de34a85a13b120f0f69576bbd212b39bc4a2b9c8ba3a7f3f66a00980409465c \
+    --hash=sha256:da0beffbbbd2fe8d075e0e18ed5ccb480df49a08b502bc003ea5cab499633d4e \
+    --hash=sha256:cb174228a6514c391239f2e47a5e87a91a4b8244f5441220081bc33f7254ba4d
