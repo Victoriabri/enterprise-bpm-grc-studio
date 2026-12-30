@@ -37,6 +37,27 @@ for (const [name, xml] of [['CHG-01', chg.raw], ['INC-01', inc.raw]]) {
 if (!chg.raw.includes('PT23H30M') || !chg.raw.includes('PT24H')) errors.push('CHG-01: missing asymmetric SLA (PT23H30M vs PT24H)');
 if (!chg.raw.includes('<bpmn:completionCondition')) errors.push('CHG-01: missing multi-instance completionCondition');
 if (!chg.raw.includes('<bpmn:inclusiveGateway')) errors.push('CHG-01: missing inclusiveGateway (OR)');
+if (/<bpmn:inclusiveGateway[^>]*id="GW_OrNotifySplit_01"[^>]*default="/.test(chg.raw)) {
+  errors.push('CHG-01: GW_OrNotifySplit_01 must not set default= (breaks OMG BPMN 2.0.2 §13.2.2 unconditional ITSM)');
+}
+if (chg.raw.includes('<bpmn:loopCardinality') && chg.raw.includes('camunda:collection=')) {
+  errors.push('CHG-01: Task_CabReview_01 must not mix loopCardinality with camunda:collection');
+}
+if (!chg.raw.includes('camunda:collection="${S(cab_reviewers).elements()}"') || !chg.raw.includes('camunda:elementVariable="reviewer"')) {
+  errors.push('CHG-01: Task_CabReview_01 missing Operaton camunda:collection/elementVariable');
+}
+for (const v of ['change_id', 'security_or_data_exposure', 'service_outage_tier1', 'recurrence_7d']) {
+  if (!chg.raw.includes(`<camunda:in source="${v}" target="${v}"/>`)) {
+    errors.push(`CHG-01: Call_OpenIncident_01 missing <camunda:in> propagation for ${v}`);
+  }
+}
+for (const [name, xml] of [['CHG-01', chg.raw], ['INC-01', inc.raw]]) {
+  for (const m of xml.matchAll(/<bpmn:(?:conditionExpression|completionCondition)[^>]*>([^<]+)<\/bpmn:(?:conditionExpression|completionCondition)>/g)) {
+    if (!/^\$\{.+\}$/.test(m[1].trim())) {
+      errors.push(`${name}: non-JUEL expression in gateway/MI: ${m[1].trim()}`);
+    }
+  }
+}
 if (!chg.raw.includes('triggeredByEvent="true"')) errors.push('CHG-01: missing Event Sub-Process');
 if (!inc.raw.includes('GW_MergeSev1_02')) errors.push('INC-01: missing explicit GW_MergeSev1_02 XOR merge');
 if (!inc.raw.includes('<bpmn:parallelGateway')) errors.push('INC-01: missing parallelGateway (AND)');

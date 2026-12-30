@@ -17,7 +17,7 @@
   xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
   id="Defs_CHG_01"
   targetNamespace="https://example.org/enterprise-bpm-grc-studio/bpmn/chg-01"
-  expressionLanguage="https://www.omg.org/spec/DMN/20230324/FEEL/"
+  expressionLanguage="http://www.jcp.org/en/jsr/detail?id=245"
   typeLanguage="http://www.w3.org/2001/XMLSchema">
 
   <!-- Typed ItemDefinitions (OMG BPMN 2.0.2 Common Executable) -->
@@ -219,6 +219,15 @@
 
     <bpmn:callActivity id="Call_OpenIncident_01" name="Escalate to Incident Triage (INC-01)" calledElement="Process_SRE_02">
       <bpmn:documentation>Invokes INC-01 SRE Incident Triage &amp; Remediation following failed release rollback.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:in businessKey="#{execution.processBusinessKey}"/>
+        <camunda:in source="change_id" target="change_id"/>
+        <camunda:in source="security_or_data_exposure" target="security_or_data_exposure"/>
+        <camunda:in source="service_outage_tier1" target="service_outage_tier1"/>
+        <camunda:in source="recurrence_7d" target="recurrence_7d"/>
+        <camunda:out source="severity" target="incident_severity"/>
+        <camunda:out source="pir_published" target="incident_pir_published"/>
+      </bpmn:extensionElements>
       <bpmn:incoming>SF_E08b</bpmn:incoming>
       <bpmn:outgoing>SF_E09</bpmn:outgoing>
     </bpmn:callActivity>
@@ -344,8 +353,8 @@
     </bpmn:businessRuleTask>
 
     <!-- Legitimate Inclusive Gateway (OR-split / OR-join) for conditional parallel compliance notifications -->
-    <bpmn:inclusiveGateway id="GW_OrNotifySplit_01" name="Compliance &amp; stakeholder notifications" default="SF_G_OrItsm">
-      <bpmn:documentation>Dispatches mandatory ITSM registration and optional parallel notifications to DPO (if touches_regulated_data) and Executive Comms (if service_tier = tier-1).</bpmn:documentation>
+    <bpmn:inclusiveGateway id="GW_OrNotifySplit_01" name="Compliance &amp; stakeholder notifications">
+      <bpmn:documentation>Dispatches unconditional mandatory ITSM registration and optional parallel notifications to DPO (if touches_regulated_data) and Executive Comms (if service_tier = tier-1).</bpmn:documentation>
       <bpmn:incoming>SF_G03a</bpmn:incoming>
       <bpmn:outgoing>SF_G_OrItsm</bpmn:outgoing>
       <bpmn:outgoing>SF_G_OrDpo</bpmn:outgoing>
@@ -415,7 +424,7 @@
       </bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>
 
-    <bpmn:userTask id="Task_CabReview_01" name="Perform dual independent CAB review">
+    <bpmn:userTask id="Task_CabReview_01" name="Perform dual independent CAB review" camunda:assignee="${reviewer.stringValue()}">
       <bpmn:documentation>Two distinct OIDC-authenticated CAB reviewers assess CRITICAL / fail-closed DEFAULT changes in parallel with short-circuit completionCondition on first REJECTED verdict (DMN-01 CAB_DUAL_APPROVAL, RCM-02).</bpmn:documentation>
       <bpmn:incoming>SF_G_DefaultCab</bpmn:incoming>
       <bpmn:outgoing>SF_G04</bpmn:outgoing>
@@ -429,13 +438,8 @@
           <bpmn:dataOutputRefs>DO_CabVerdicts_01</bpmn:dataOutputRefs>
         </bpmn:outputSet>
       </bpmn:ioSpecification>
-      <bpmn:multiInstanceLoopCharacteristics isSequential="false">
-        <bpmn:loopCardinality xsi:type="bpmn:tFormalExpression">2</bpmn:loopCardinality>
-        <bpmn:loopDataInputRef>DI_CabReviewers_01</bpmn:loopDataInputRef>
-        <bpmn:loopDataOutputRef>DO_CabVerdicts_01</bpmn:loopDataOutputRef>
-        <bpmn:inputDataItem id="Item_Reviewer_01" name="reviewer" itemSubjectRef="ItemDef_String_01"/>
-        <bpmn:outputDataItem id="Item_Verdict_01" name="verdict" itemSubjectRef="ItemDef_String_01"/>
-        <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">some v in cab_verdicts satisfies v = "REJECTED" or count(cab_verdicts) = 2</bpmn:completionCondition>
+      <bpmn:multiInstanceLoopCharacteristics isSequential="false" camunda:collection="${S(cab_reviewers).elements()}" camunda:elementVariable="reviewer">
+        <bpmn:completionCondition xsi:type="bpmn:tFormalExpression">${execution.getVariable('cab_rejected') == true or nrOfCompletedInstances &gt;= 2}</bpmn:completionCondition>
       </bpmn:multiInstanceLoopCharacteristics>
     </bpmn:userTask>
 
@@ -546,28 +550,30 @@
     <bpmn:sequenceFlow id="SF_G_DefaultRejectSod" name="default · invalid signature/schema/SoD" sourceRef="GW_SodValid_01" targetRef="Task_SendSodRejection_01"/>
     <bpmn:sequenceFlow id="SF_G_SodRejEnd" sourceRef="Task_SendSodRejection_01" targetRef="End_GovRejectedSod_01"/>
     <bpmn:sequenceFlow id="SF_G_SodOk" name="valid &amp; SoD compliant" sourceRef="GW_SodValid_01" targetRef="Task_EvalDMN01_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">hmac_valid = true and schema_valid = true and sod_compliant = true</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('hmac_valid') == true and execution.getVariable('schema_valid') == true and execution.getVariable('sod_compliant') == true}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G03a" sourceRef="Task_EvalDMN01_01" targetRef="GW_OrNotifySplit_01"/>
-    <bpmn:sequenceFlow id="SF_G_OrItsm" name="default · always ITSM" sourceRef="GW_OrNotifySplit_01" targetRef="Task_RegisterItsm_01"/>
+    <bpmn:sequenceFlow id="SF_G_OrItsm" name="always · ITSM" sourceRef="GW_OrNotifySplit_01" targetRef="Task_RegisterItsm_01">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${true}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G_OrDpo" name="regulated data" sourceRef="GW_OrNotifySplit_01" targetRef="Task_NotifyDpo_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">touches_regulated_data = true</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('touches_regulated_data') == true}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G_OrExec" name="tier-1 service" sourceRef="GW_OrNotifySplit_01" targetRef="Task_NotifyExecComms_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">service_tier = "tier-1"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('service_tier') == 'tier-1'}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G_OrItsmDone" sourceRef="Task_RegisterItsm_01" targetRef="GW_OrNotifyJoin_01"/>
     <bpmn:sequenceFlow id="SF_G_OrDpoDone" sourceRef="Task_NotifyDpo_01" targetRef="GW_OrNotifyJoin_01"/>
     <bpmn:sequenceFlow id="SF_G_OrExecDone" sourceRef="Task_NotifyExecComms_01" targetRef="GW_OrNotifyJoin_01"/>
     <bpmn:sequenceFlow id="SF_G03" sourceRef="GW_OrNotifyJoin_01" targetRef="GW_RiskRoute_01"/>
     <bpmn:sequenceFlow id="SF_G_Standard" name="AUTO_STANDARD (LOW)" sourceRef="GW_RiskRoute_01" targetRef="GW_MergeApprove_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approval_gate = "AUTO_STANDARD"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('approval_gate') == 'AUTO_STANDARD'}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G_PeerOwner" name="PEER_AND_OWNER (MEDIUM)" sourceRef="GW_RiskRoute_01" targetRef="Task_PeerOwnerReview_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approval_gate = "PEER_AND_OWNER_APPROVAL"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('approval_gate') == 'PEER_AND_OWNER_APPROVAL'}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G_CabSingle" name="CAB_REVIEW (HIGH)" sourceRef="GW_RiskRoute_01" targetRef="Task_CabSingleReview_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">approval_gate = "CAB_REVIEW"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${execution.getVariable('approval_gate') == 'CAB_REVIEW'}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G_DefaultCab" name="default · CAB_DUAL_APPROVAL (CRITICAL)" sourceRef="GW_RiskRoute_01" targetRef="Task_CabReview_01"/>
     <bpmn:sequenceFlow id="SF_G_PeerDone" sourceRef="Task_PeerOwnerReview_01" targetRef="GW_MergeReview_01"/>
@@ -581,7 +587,7 @@
     <bpmn:sequenceFlow id="SF_G_ReviewToOutcome" sourceRef="GW_MergeReview_01" targetRef="GW_CabOutcome_01"/>
     <bpmn:sequenceFlow id="SF_G_DefaultCabReject" name="default · rejected" sourceRef="GW_CabOutcome_01" targetRef="Task_SendRejection_01"/>
     <bpmn:sequenceFlow id="SF_G_CabApproved" name="unanimously approved" sourceRef="GW_CabOutcome_01" targetRef="GW_MergeApprove_01">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">(approval_gate = "CAB_DUAL_APPROVAL" and count(cab_verdicts) = 2 and every v in cab_verdicts satisfies v = "APPROVED") or (approval_gate != "CAB_DUAL_APPROVAL" and cab_verdict = "APPROVED")</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${(execution.getVariable('approval_gate') == 'CAB_DUAL_APPROVAL' and execution.getVariable('cab_rejected') != true and execution.getVariable('cab_approved_count') == 2) or ((execution.getVariable('approval_gate') == 'PEER_AND_OWNER_APPROVAL' or execution.getVariable('approval_gate') == 'CAB_REVIEW') and execution.getVariable('cab_verdict') == 'APPROVED')}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SF_G05" sourceRef="GW_MergeApprove_01" targetRef="Task_SendApproval_01"/>
     <bpmn:sequenceFlow id="SF_G06" sourceRef="Task_SendApproval_01" targetRef="End_GovApproved_01"/>
