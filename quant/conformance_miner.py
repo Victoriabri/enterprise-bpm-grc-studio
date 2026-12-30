@@ -52,10 +52,18 @@ def run_r4pm_backend(xes_path: Path, ocel_path: Path) -> dict:
             dfg_res = bindings.discover_dfg(event_log=log_id)
             stats["r4pm_dfg_discovered"] = dfg_res is not None
         ocel_id = r4pm.import_item("OCEL", str(ocel_path))
-        locel_id = bindings.slim_link_ocel(ocel=ocel_id)
         stats["ocel_registry_id"] = str(ocel_id)
-        if hasattr(bindings, "num_events"):
-            stats["r4pm_ocel_num_events"] = int(bindings.num_events(ocel=locel_id))
+        locel_id = None
+        if hasattr(bindings, "slim_link_ocel"):
+            locel_id = bindings.slim_link_ocel(ocel=ocel_id)
+        elif hasattr(ocel_id, "convert"):
+            locel_id = ocel_id.convert("SlimLinkedOCEL")
+        elif hasattr(bindings, "index_link_ocel"):
+            locel_id = bindings.index_link_ocel(ocel=ocel_id)
+        if locel_id is not None:
+            stats["ocel_linked_id"] = str(locel_id)
+            if hasattr(bindings, "num_events"):
+                stats["r4pm_ocel_num_events"] = int(bindings.num_events(ocel=locel_id))
         stats["used"] = True
         return stats
     except Exception as exc:
