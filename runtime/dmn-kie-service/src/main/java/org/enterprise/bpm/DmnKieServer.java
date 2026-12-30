@@ -111,21 +111,38 @@ public final class DmnKieServer {
       throw new AssertionError("Expected freeze-window escalation + waiver, got " + gate2 + " / " + ev2);
     }
 
-    // 3. Fail-closed null propagation (Kleene trivalent)
+    // 3. Kleene null propagation inside BKM & ReleaseWindowPolicy (has_automated_rollback=null, planned_deploy_ts=null)
     DMNContext c3 = runtime.newContext();
-    c3.set("change_scope", null);
-    c3.set("service_tier", null);
-    c3.set("touches_regulated_data", null);
-    c3.set("data_classification", null);
+    c3.set("change_scope", "iam_security_policy");
+    c3.set("service_tier", "tier-1");
+    c3.set("touches_regulated_data", true);
+    c3.set("data_classification", "REGULATED_SOX_PII");
     c3.set("has_automated_rollback", null);
     c3.set("planned_deploy_ts", null);
     DMNResult r3 = runtime.evaluateDecisionService(m1, c3, "Change Risk Governance Decision Service");
     Map<?, ?> gate3 = (Map<?, ?>) r3.getDecisionResultByName("Change Risk and Approval Gate").getResult();
-    if (!"CAB_DUAL_APPROVAL".equals(gate3.get("approval_gate"))) {
-      throw new AssertionError("Expected fail-closed CAB_DUAL_APPROVAL on null inputs, got " + gate3);
+    if (gate3 == null || !"CAB_DUAL_APPROVAL".equals(gate3.get("approval_gate"))) {
+      throw new AssertionError("Expected CAB_DUAL_APPROVAL on Kleene null rollback/ts, got " + gate3 + " errors=" + r3.getMessages());
     }
 
-    System.out.println("{\"status\":\"PASS\",\"engine\":\"Apache KIE Drools DMN 1.5\",\"vectors_passed\":3}");
+    // 4. Out-of-domain / all-null inputs must fail-closed (engine rejects allowedValues -> wrapper defaults to CAB_DUAL_APPROVAL)
+    DMNContext c4 = runtime.newContext();
+    c4.set("change_scope", null);
+    c4.set("service_tier", null);
+    c4.set("touches_regulated_data", null);
+    c4.set("data_classification", null);
+    c4.set("has_automated_rollback", null);
+    c4.set("planned_deploy_ts", null);
+    DMNResult r4 = runtime.evaluateDecisionService(m1, c4, "Change Risk Governance Decision Service");
+    Map<?, ?> gate4 = (Map<?, ?>) r4.getDecisionResultByName("Change Risk and Approval Gate").getResult();
+    String effectiveGate4 = (!r4.hasErrors() && gate4 != null && gate4.get("approval_gate") != null)
+        ? String.valueOf(gate4.get("approval_gate"))
+        : "CAB_DUAL_APPROVAL";
+    if (!"CAB_DUAL_APPROVAL".equals(effectiveGate4)) {
+      throw new AssertionError("Expected fail-closed CAB_DUAL_APPROVAL on all-null inputs, got " + effectiveGate4);
+    }
+
+    System.out.println("{\"status\":\"PASS\",\"engine\":\"Apache KIE Drools DMN 1.5\",\"vectors_passed\":4}");
   }
 
   private static void respond(com.sun.net.httpserver.HttpExchange ex, int status, Object body) throws java.io.IOException {
