@@ -45,11 +45,36 @@ function makeBadge(text, className) {
 }
 
 function makeExternalLink(url, label) {
+  let isSafeHttps = false;
+  try {
+    isSafeHttps = new URL(url).protocol === 'https:';
+  } catch {
+    isSafeHttps = false;
+  }
+  if (!isSafeHttps) {
+    return el('span', { className: 'finding-id' }, label ?? String(url));
+  }
   return el('a', {
     href: url,
     target: '_blank',
     rel: 'noopener noreferrer',
   }, label ?? formatHostname(url));
+}
+
+function safeStorageGet(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota/SecurityError in sandboxed or strict privacy contexts.
+  }
 }
 
 function initThemeToggle() {
@@ -58,7 +83,7 @@ function initThemeToggle() {
   if (!button) return;
 
   const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const saved = window.localStorage.getItem('pm-dach-theme');
+  const saved = safeStorageGet('pm-dach-theme');
   let theme = saved || (prefersDark ? 'dark' : 'light');
 
   function applyTheme(next) {
@@ -71,7 +96,7 @@ function initThemeToggle() {
   applyTheme(theme);
   button.addEventListener('click', () => {
     const next = theme === 'dark' ? 'light' : 'dark';
-    window.localStorage.setItem('pm-dach-theme', next);
+    safeStorageSet('pm-dach-theme', next);
     applyTheme(next);
   });
 }
