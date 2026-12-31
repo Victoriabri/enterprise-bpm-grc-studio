@@ -15,10 +15,20 @@ const canonical = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'observator
 test('canonical observatory.json passes all integrity and KILL-gate checks', () => {
   const errors = validateObservatoryData(canonical);
   assert.deepEqual(errors, []);
+  assert.equal(canonical.executive_synthesis.length, 4);
+  assert.equal(canonical.maturity_stages.length, 4);
+  assert.equal(canonical.scenario_playbooks.length, 3);
   assert.equal(canonical.dach_findings.length, 11);
   assert.equal(canonical.global_benchmarks.length, 4);
   assert.equal(canonical.explicit_gaps.length, 4);
   assert.equal(canonical.traceability.length, 10);
+});
+
+test('synthesis, maturity stages, and playbooks reject unknown evidence references', () => {
+  const brokenRef = structuredClone(canonical);
+  brokenRef.maturity_stages[0].evidence_refs.push('C99');
+  const errors = validateObservatoryData(brokenRef);
+  assert.ok(errors.some((e) => e.includes('unknown evidence_ref: C99')));
 });
 
 test('KILL-gate rejects finding missing https:// URL or non-boolean coi_flag', () => {

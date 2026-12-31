@@ -1,23 +1,31 @@
 <!-- SPDX-License-Identifier: MIT -->
-# Process Mining DACH vs. Global — Structural, Academic & Regulatory Observatory (2026)
+# Process Mining Adoption in DACH vs. Global — Observatory (2026)
 
 Zero-dependency interactive web observatory and validated open-evidence dataset (`PM-DACH-2026-OBSERVATORY`), built from sanitized Pool A synthesis (`PM-DACH-2026-F1-RESEARCH`, H2 approved).
+
+## Key Interactive Views
+
+1. **Executive Synthesis:** Four adoption takeaways translating Pool A academic, statutory, ERP proxy, and vendor-survey evidence into actionable strategy.
+2. **Interactive SVG Conceptual Map:** Clickable 4-stage DACH adoption & maturity journey (`ERP & Event Logs` → `Governance & Legal Gate` → `CoE & Multi-Tool Stack` → `OCPM & Agentic AI`) with continuous EU AI Act / Betriebsrat compliance loop.
+3. **Interactive SVG Analytics Hub:**
+   - Executive AI & Silo signals (`C07`, `n=1,649`, `Vendor / COI: true`)
+   - Qualitative Global Structural Asymmetry Map (`DACH`, `USA`, `China`, `RoE`, dashed rings for explicit `NULL`)
+   - Strictly separated DSAG S/4HANA ERP Proxy cohorts (`C04` 2025 `n=243` vs. `C05` 2026 `n=198`) with category filters
+4. **Tool-Stack & Enterprise Friction Explorer:** Interactive scenario playbooks contrasting DACH SAP ECC→S/4HANA, Global CoE & Agentic AI, and Open-Source/R&D teams.
+5. **Full Evidence Catalog, Global 4-Axis Matrix, Explicit `NULL` Gaps (`N01`–`N04`), and Source Traceability.**
 
 ## Provenance & Editorial Guardrails
 
 - **Provenance:** `ORIGINAL_SYNTHESIS` — zero copied paywalled tables (Gartner / Forrester / Everest), zero PII, zero sanctioned geographies (`ru` / `mm`), zero private vault access.
-- **LENS Compliance:**
-  - `@DataScientist`: DSAG 2025 (`n=243`, joint distribution bias with SAP, `coi_flag: true`) and DSAG 2026 (`n=198`, independent DSAG, `coi_flag: false`) are strictly separated — never merged into a homogeneous time series.
-  - `@BILead`: ERP migration proxy (DSAG S/4HANA) is separated from direct Process Mining adoption (`NULL` by country).
-  - `@DataVizLead`: Explicit `Vendor / COI` badges, explicit `NULL` cells with zero fabricated charts, and Okabe-Ito WCAG 2.1 AA dual-theme palette.
-- **KILL Gate:** `npm run validate` fails closed (`exit 1`) if any non-`NULL` finding lacks a valid `https://` URL or boolean `coi_flag`, or if any `NULL` gap contains fabricated values.
+- **CSP-Ready & Portable:** Zero external CDNs, zero inline scripts (`unsafe-inline`), zero `innerHTML`/`eval` — ready to drop directly into static hosts (e.g. Cloudflare Pages / Astro `public/observatory/`).
+- **LENS Compliance:** `@DataScientist` (separated DSAG cohorts + `n` + `NULL`), `@BILead` (ERP proxy vs. direct adoption `NULL`), `@DataVizLead` (`Vendor/COI` badges, explicit `NULL` cells, Okabe-Ito WCAG 2.1 AA dual-theme).
 
 ## Local Preview (0 Dependencies)
 
 ```bash
 cd observatories/process-mining-dach-2026
-python3 -m http.server 8080
-# Open http://localhost:8080
+python3 -m http.server 8080 --bind 127.0.0.1
+# Open http://localhost:8080 (or via SSH tunnel: ssh -N -L 8080:127.0.0.1:8080 <host>)
 ```
 
 ## Deterministic Verification (`Gate #3a`)
@@ -26,9 +34,3 @@ python3 -m http.server 8080
 cd observatories/process-mining-dach-2026
 npm run ci
 ```
-
-This runs:
-1. `npm run check:syntax` (`node --check` on all `.js`/`.mjs` files)
-2. `npm run validate` (fail-closed schema, COI, URL, DSAG separation, NULL, PII & sanctions check)
-3. `npm run export:csv:check` (byte-for-byte parity between `data/observatory.json` and `data/*.csv`)
-4. `npm test` (`node --test` unit, negative KILL-gate, and UI security/WCAG guardrail tests)

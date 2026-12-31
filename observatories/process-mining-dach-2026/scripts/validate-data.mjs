@@ -38,18 +38,18 @@ export function validateObservatoryData(data) {
   }
 
   // 2. DACH findings (C01..C11) — KILL-gate: every finding MUST have valid https:// URL(s) and boolean coi_flag
+  const knownRefs = new Set();
   if (!Array.isArray(data.dach_findings) || data.dach_findings.length === 0) {
     errors.push('dach_findings must be a non-empty array');
   } else {
-    const seenIds = new Set();
     for (const item of data.dach_findings) {
       if (!/^C\d{2}$/.test(String(item.id))) {
         errors.push(`Invalid finding id: ${item.id}`);
       }
-      if (seenIds.has(item.id)) {
+      if (knownRefs.has(item.id)) {
         errors.push(`Duplicate finding id: ${item.id}`);
       }
-      seenIds.add(item.id);
+      knownRefs.add(item.id);
 
       if (typeof item.coi_flag !== 'boolean') {
         errors.push(`KILL-GATE [${item.id}]: coi_flag must be a boolean`);
@@ -66,7 +66,57 @@ export function validateObservatoryData(data) {
     }
   }
 
-  // 3. DSAG ERP Proxy separation (@DataScientist + @BILead guardrail)
+  // 3. Explicit NULL gaps (N01..N04) — must remain strictly NULL with zero fabricated values
+  if (!Array.isArray(data.explicit_gaps) || data.explicit_gaps.length < 4) {
+    errors.push('explicit_gaps must contain at least 4 explicit NULL gap entries (N01–N04)');
+  } else {
+    for (const gap of data.explicit_gaps) {
+      if (!/^N\d{2}$/.test(String(gap.id))) {
+        errors.push(`Invalid gap id: ${gap.id}`);
+      }
+      knownRefs.add(gap.id);
+      if (gap.value !== null || gap.source_tier !== null || gap.coi_flag !== null || gap.url !== null) {
+        errors.push(`Gap ${gap.id} must keep value, source_tier, coi_flag, and url strictly null`);
+      }
+      if (gap.status !== 'NULL') {
+        errors.push(`Gap ${gap.id} status must equal "NULL"`);
+      }
+    }
+  }
+
+  // 4. Adoption synthesis, maturity concept map, and scenario playbooks must cite valid refs & boolean coi_flag
+  for (const [sectionName, list] of [
+    ['executive_synthesis', data.executive_synthesis],
+    ['maturity_stages', data.maturity_stages],
+    ['scenario_playbooks', data.scenario_playbooks],
+  ]) {
+    if (!Array.isArray(list) || list.length === 0) {
+      errors.push(`${sectionName} must be a non-empty array`);
+      continue;
+    }
+    for (const entry of list) {
+      if (typeof entry.coi_flag !== 'boolean') {
+        errors.push(`KILL-GATE [${sectionName}.${entry.id}]: coi_flag must be a boolean`);
+      }
+      if (!Array.isArray(entry.evidence_refs) || entry.evidence_refs.length === 0) {
+        errors.push(`${sectionName}.${entry.id} must cite at least one evidence_ref`);
+      } else {
+        for (const ref of entry.evidence_refs) {
+          if (!knownRefs.has(ref)) {
+            errors.push(`${sectionName}.${entry.id} cites unknown evidence_ref: ${ref}`);
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Executive AI signals (C07, Vendor/COI)
+  const aiSignals = data.executive_ai_signals;
+  if (!aiSignals || aiSignals.coi_flag !== true || !isValidHttpsUrl(aiSignals.url) || !knownRefs.has(aiSignals.finding_ref)) {
+    errors.push('executive_ai_signals must reference a valid finding, carry coi_flag=true, and a valid https:// URL');
+  }
+
+  // 6. DSAG ERP Proxy separation (@DataScientist + @BILead guardrail)
   if (data.dsag_erp_proxy?.non_homogeneous_series !== true) {
     errors.push('dsag_erp_proxy.non_homogeneous_series must be true (DSAG 2025 vs 2026 cannot be merged)');
   }
@@ -89,7 +139,7 @@ export function validateObservatoryData(data) {
     }
   }
 
-  // 4. Global 4-axis benchmarks
+  // 7. Global 4-axis benchmarks
   const expectedRegions = ['DACH', 'USA', 'China', 'RoE'];
   if (!Array.isArray(data.global_benchmarks) || data.global_benchmarks.length !== 4) {
     errors.push('global_benchmarks must contain exactly 4 comparable axes');
@@ -117,24 +167,7 @@ export function validateObservatoryData(data) {
     }
   }
 
-  // 5. Explicit NULL gaps (N01..N04) — must remain strictly NULL with zero fabricated values
-  if (!Array.isArray(data.explicit_gaps) || data.explicit_gaps.length < 4) {
-    errors.push('explicit_gaps must contain at least 4 explicit NULL gap entries (N01–N04)');
-  } else {
-    for (const gap of data.explicit_gaps) {
-      if (!/^N\d{2}$/.test(String(gap.id))) {
-        errors.push(`Invalid gap id: ${gap.id}`);
-      }
-      if (gap.value !== null || gap.source_tier !== null || gap.coi_flag !== null || gap.url !== null) {
-        errors.push(`Gap ${gap.id} must keep value, source_tier, coi_flag, and url strictly null`);
-      }
-      if (gap.status !== 'NULL') {
-        errors.push(`Gap ${gap.id} status must equal "NULL"`);
-      }
-    }
-  }
-
-  // 6. Traceability URLs
+  // 8. Traceability URLs
   if (!Array.isArray(data.traceability) || data.traceability.length === 0) {
     errors.push('traceability must be a non-empty array');
   } else {
@@ -145,12 +178,11 @@ export function validateObservatoryData(data) {
     }
   }
 
-  // 7. Zero PII & Zero sanctioned geographies across serialized payload
+  // 9. Zero PII & Zero sanctioned geographies across serialized payload
   const serialized = JSON.stringify(data);
   if (PII_PATTERN.test(serialized)) {
     errors.push('PII email pattern detected in observatory.json');
   }
-  // Check outside provenance_guarantees note (which explicitly states "Zero sanctioned geographies (ru / mm)")
   const scrubbed = JSON.stringify({ ...data, metadata: { ...data.metadata, provenance_guarantees: [] } });
   if (SANCTIONED_GEO_PATTERN.test(scrubbed)) {
     errors.push('Sanctioned geography reference (ru/mm) detected in dataset payload');
@@ -166,6 +198,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const report = {
     tool: 'validate-data',
     dataset: path.relative(ROOT, DATA_PATH),
+    executive_insights: data.executive_synthesis?.length ?? 0,
+    maturity_stages: data.maturity_stages?.length ?? 0,
+    scenario_playbooks: data.scenario_playbooks?.length ?? 0,
     dach_findings: data.dach_findings?.length ?? 0,
     global_axes: data.global_benchmarks?.length ?? 0,
     explicit_gaps: data.explicit_gaps?.length ?? 0,

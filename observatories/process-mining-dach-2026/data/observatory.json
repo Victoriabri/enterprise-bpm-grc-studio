@@ -1,8 +1,8 @@
 {
   "metadata": {
     "id": "PM-DACH-2026-OBSERVATORY",
-    "title": "Process Mining DACH vs. Global — Structural, Academic & Regulatory Observatory (2026)",
-    "subtitle": "Open-evidence synthesis contrasting DACH (Germany, Austria, Switzerland) against USA, China, and Rest of Europe with explicit Vendor/COI badges and NULL data-gap accounting.",
+    "title": "Process Mining Adoption in DACH vs. Global — Observatory (2026)",
+    "subtitle": "From raw evidence to adoption reality: how DACH enterprises combine tools, navigate works-council & EU AI Act gates, and tackle S/4HANA & Agentic AI maturity — with explicit Vendor/COI badges and NULL gaps.",
     "source_pool": "PM-DACH-2026-F1-RESEARCH",
     "human_gate": "H2 Approved",
     "provenance": "ORIGINAL_SYNTHESIS",
@@ -12,10 +12,255 @@
       "Zero sanctioned geographies (ru / mm)",
       "Zero private vault access"
     ],
-    "editorial_focus": "Structural, Academic & Regulatory Observatory DACH vs. Global with explicit Vendor/COI badges and explicit NULL cells",
+    "editorial_focus": "Adoption-focused Structural, Academic & Regulatory Observatory DACH vs. Global with explicit Vendor/COI badges and explicit NULL cells",
     "as_of": "2026-12-31",
     "license": "MIT",
     "language": "en"
+  },
+  "executive_synthesis": [
+    {
+      "id": "I01",
+      "tag": "The DACH Paradox",
+      "title": "Global epicenter of Process Mining tech — yet strictest workplace compliance gate",
+      "insight": "Germany concentrates foundational standards (RWTH Aachen, Fraunhofer FIT, OCEL 2.0, PM4Py, ICPM 2026 in Karlsruhe) and flagship vendors (Celonis, SAP Signavio, ARIS, mpmX). Yet adoption is never purely technical: any event log containing User-IDs triggers mandatory Betriebsrat co-determination (BetrVG § 87(1) Nr. 6 in DE; ArbVG §§ 96/96a in AT) plus EU AI Act Annex III 4(b) High-Risk rules — even during a PoC with real data.",
+      "implication": "Successful DACH teams design pseudonymization, aggregate-level analytics, and a Betriebsvereinbarung on Day 1 rather than treating governance as an afterthought.",
+      "evidence_refs": ["C01", "C02", "C03", "C08", "C09", "C10"],
+      "coi_flag": false
+    },
+    {
+      "id": "I02",
+      "tag": "The S/4HANA Catalyst",
+      "title": "ERP migration urgency drives demand — but S/4HANA is a proxy, not direct PM adoption",
+      "insight": "In DSAG's independent 2026 member survey (n=198), ~56% run S/4HANA On-Premises, only 17% Private Cloud and 5–6% Public Cloud, and just 37% expect to complete migration before end-2027 standard support. Process Mining is heavily positioned as an X-ray for SAP ECC tables (BKPF, BSEG, VBFA, EKKO) prior to and during migration.",
+      "implication": "Treat DSAG numbers as an auditable ERP modernization proxy only; country-level direct Process Mining adoption rates remain explicitly NULL (N04).",
+      "evidence_refs": ["C04", "C05", "C11", "N04"],
+      "coi_flag": false
+    },
+    {
+      "id": "I03",
+      "tag": "AI & Action-Value-Gap",
+      "title": "Executives chase 'Agentic Enterprise', but silos block real ROI without process context",
+      "insight": "Vendor-backed research (Celonis n=1,649 across 10 countries excluding China, plus Celonis + Fraunhofer FIT 2026) highlights an 'Action-Value-Gap': 89% say AI needs real process context for ROI and 85% target an agentic enterprise in 3 years, while 54% still struggle with departmental silos. In parallel, US suites consolidate (Salesforce closed Apromore on 2025-11-03 for Agentforce).",
+      "implication": "Object-Centric Process Mining (OCEL 2.0 / OCPM) bridges multi-department silos — but always read vendor survey percentages with the Vendor/COI badge in view.",
+      "evidence_refs": ["C02", "C06", "C07"],
+      "coi_flag": true
+    },
+    {
+      "id": "I04",
+      "tag": "Talent & Open-Data Reality",
+      "title": "Maturity shifts from isolated analysts to hybrid CoEs — while commercial sizing stays NULL",
+      "insight": "DACH job portals (StepStone, XING, Indeed, Arbeitsagentur) show mature internal roles (Process Mining Engineer, Value Engineer, CoE Lead) requiring a hybrid stack: Celonis/Signavio + SAP data models + SQL/Python/BI + German B2/C1 for organizational change. Meanwhile, vendor market shares (N02), China adoption % (N01), and official salary medians (N03) remain paywalled or unverified.",
+      "implication": "Decision-makers should anchor strategy on verifiable structural, legal, and technical signals rather than opaque analyst market-share estimates.",
+      "evidence_refs": ["C11", "N01", "N02", "N03"],
+      "coi_flag": false
+    }
+  ],
+  "maturity_stages": [
+    {
+      "id": "S1",
+      "step": 1,
+      "short_label": "ERP & Event Logs",
+      "title": "Stage 1 · Legacy ERP Extraction & Data Reality",
+      "maturity_level": "Foundational / Exploratory",
+      "summary": "Organizations start by extracting raw event logs from SAP ECC or S/4HANA On-Premises (tables BKPF, BSEG, VBFA, EKKO) to make hidden process variants visible before major ERP transitions.",
+      "tools": ["SAP ECC / S/4HANA tables (BKPF, BSEG, VBFA, EKKO)", "SQL & Python ETL", "IEEE XES / OCEL 2.0 log schemas", "PM4Py (open-source prototyping)"],
+      "challenges": [
+        "Fragmented ERP instances (~56% S/4HANA On-Premises in DSAG 2026; only 37% expect completion before end-2027 standard support).",
+        "Data quality gaps and single-case-ID limitations when orders, invoices, and deliveries interact many-to-many."
+      ],
+      "legal_gates": ["GDPR/DSGVO Art. 5 (data minimization) before extracting production tables."],
+      "evidence_refs": ["C01", "C02", "C05", "C11"],
+      "coi_flag": false
+    },
+    {
+      "id": "S2",
+      "step": 2,
+      "short_label": "Governance & Legal Gate",
+      "title": "Stage 2 · Co-Determination, Privacy & EU AI Act Gate",
+      "maturity_level": "Compliance & Trust Prerequisite",
+      "summary": "In DACH, moving from synthetic PoC to real operational logs requires formal worker-representation approval and privacy-by-design architecture.",
+      "tools": ["Pseudonymization / User-ID stripping pipelines", "DPIA / DSFA documentation (DSGVO Art. 35)", "Betriebsvereinbarung templates (DE/AT)"],
+      "challenges": [
+        "PoCs with real User-IDs stall if Betriebsrat is engaged too late (BetrVG § 87(1) Nr. 6 DE; ArbVG §§ 96/96a AT).",
+        "EU AI Act Annex III 4(b) classifies AI worker-monitoring as High-Risk with no profiling exemption (Art. 6(3))."
+      ],
+      "legal_gates": [
+        "DE: BetrVG § 87(1) Nr. 6 + DSGVO Art. 5, 35, 88",
+        "AT: ArbVG §§ 96 & 96a · CH: nDSG (SR 235.1)",
+        "EU: AI Act Annex III 4(b), Art. 6(3), Art. 26(7)"
+      ],
+      "evidence_refs": ["C08", "C09", "C10"],
+      "coi_flag": false
+    },
+    {
+      "id": "S3",
+      "step": 3,
+      "short_label": "CoE & Multi-Tool Stack",
+      "title": "Stage 3 · Center of Excellence (CoE) & Hybrid Tooling",
+      "maturity_level": "Operational & Cross-Functional",
+      "summary": "Mature DACH enterprises in banking, energy, insurance, and automotive establish internal CoEs combining commercial Process Mining platforms, BI layers, and bilingual change leadership.",
+      "tools": ["Celonis / SAP Signavio / Software AG ARIS / MEHRWERK mpmX", "SQL, Python & BI dashboards (e.g. Qlik / Power BI)", "Dedicated CoE roles (Process Mining Engineer, Value Engineer, CoE Lead)"],
+      "challenges": [
+        "Departmental silos (54% reported in Celonis global survey, coi_flag: true) limit end-to-end remediation.",
+        "Talent bottleneck: scarce profiles combining SAP table literacy, data engineering, and German B2/C1 change management."
+      ],
+      "legal_gates": ["Ongoing auditability of Betriebsvereinbarung scope when adding new business units or Task Mining."],
+      "evidence_refs": ["C03", "C07", "C11"],
+      "coi_flag": true
+    },
+    {
+      "id": "S4",
+      "step": 4,
+      "short_label": "OCPM & Agentic AI",
+      "title": "Stage 4 · Object-Centric Process Intelligence & Agentic AI",
+      "maturity_level": "Transformational / Emerging",
+      "summary": "Frontier teams adopt Object-Centric Process Mining (OCEL 2.0 / OCPM) to connect cross-departmental objects and feed real operational context into AI agents — closing the 'Action-Value-Gap'.",
+      "tools": ["OCEL 2.0 (SQLite/JSON/XML) & PM4Py", "OCPM engines (Celonis, mpmX, SAP Signavio)", "Agentic AI suites (e.g. Salesforce + Apromore / Agentforce, UiPath, Microsoft, ServiceNow)"],
+      "challenges": [
+        "Action-Value-Gap: 89% of surveyed executives say AI needs real process context for ROI and 85% aim for agentic enterprise in 3 years (Vendor/COI: true), yet enterprise-wide execution lags.",
+        "Real-world enterprise OCEL 2.0 production adoption rate remains unverified (NULL)."
+      ],
+      "legal_gates": ["EU AI Act Art. 26(7) worker notification & High-Risk governance whenever AI agents evaluate or trigger actions affecting staff."],
+      "evidence_refs": ["C02", "C06", "C07", "C10"],
+      "coi_flag": true
+    }
+  ],
+  "executive_ai_signals": {
+    "finding_ref": "C07",
+    "source_label": "Celonis Process Optimization Report (n=1,649; >$500M enterprises; 10 countries excl. China)",
+    "sample_size": 1649,
+    "source_tier": "Vendor",
+    "coi_flag": true,
+    "url": "https://www.celonis.com/",
+    "caveat": "Vendor-commissioned executive perception survey (coi_flag: true). Excludes China; reflects large enterprises (>$500M), not SME/Mittelstand averages.",
+    "metrics": [
+      {
+        "id": "AI1",
+        "label": "Say AI needs real process context to deliver ROI",
+        "value_pct": 89,
+        "display": "89%",
+        "theme": "context"
+      },
+      {
+        "id": "AI2",
+        "label": "Target becoming an 'agentic enterprise' within 3 years",
+        "value_pct": 85,
+        "display": "85%",
+        "theme": "agentic"
+      },
+      {
+        "id": "AI3",
+        "label": "Report departmental silos blocking optimization",
+        "value_pct": 54,
+        "display": "54%",
+        "theme": "silos"
+      }
+    ]
+  },
+  "scenario_playbooks": [
+    {
+      "id": "SC1",
+      "profile": "DACH Enterprise on SAP ECC → S/4HANA",
+      "maturity_badge": "Stages 1–2 · ERP Modernization",
+      "context": "Industrial, energy, or financial enterprise in Germany/Austria running SAP ECC or S/4HANA On-Premises facing the end-2027 standard support milestone.",
+      "tool_combination": [
+        { "layer": "Source Systems", "stack": "SAP ECC / S/4HANA tables (BKPF, BSEG, VBFA, EKKO)" },
+        { "layer": "Process Mining", "stack": "SAP Signavio or Celonis (or MEHRWERK mpmX if Qlik-centric)" },
+        { "layer": "Data & BI", "stack": "SQL + Python extraction pipelines + corporate BI" },
+        { "layer": "Governance Layer", "stack": "User-ID pseudonymization + DSFA (DSGVO Art. 35)" }
+      ],
+      "key_problems": [
+        "Only 37% of DSAG 2026 respondents expect S/4HANA migration done before end-2027 — high timeline pressure.",
+        "PoCs stall if event logs expose employee User-IDs without a Betriebsvereinbarung (BetrVG § 87(1) Nr. 6 / ArbVG §§ 96/96a)."
+      ],
+      "recommended_moves": [
+        "Engage Betriebsrat & Data Protection Officer before ingesting any real User-IDs; start with anonymized/aggregate case logs.",
+        "Use Process Mining to map real ECC variants before S/4HANA redesign instead of migrating broken processes."
+      ],
+      "evidence_refs": ["C03", "C05", "C08", "C09", "C11"],
+      "coi_flag": false
+    },
+    {
+      "id": "SC2",
+      "profile": "Global Enterprise Scaling CoE & Agentic AI",
+      "maturity_badge": "Stages 3–4 · Cross-Silo & Agentic",
+      "context": "Multinational operating across DACH and USA aiming to connect order-to-cash, procure-to-pay, and AI agents across departmental boundaries.",
+      "tool_combination": [
+        { "layer": "Event Standard", "stack": "Object-Centric Event Logs (OCEL 2.0) to link multi-object workflows" },
+        { "layer": "Intelligence & Automation", "stack": "Celonis / SAP Signavio / UiPath / Salesforce+Apromore (Agentforce) / Microsoft" },
+        { "layer": "Operating Model", "stack": "Internal CoE (Value Engineer + Process Mining Engineer + CoE Lead)" },
+        { "layer": "Cross-Border Compliance", "stack": "EU AI Act Annex III 4(b) controls (EU) + CPRA HR notices (California) + PIPL/DSL (China)" }
+      ],
+      "key_problems": [
+        "Action-Value-Gap (Celonis + Fraunhofer FIT 2026) and departmental silos (54%, coi_flag: true) prevent AI pilots from reaching production ROI.",
+        "Sharp regulatory asymmetry: monitoring acceptable under US ECPA with notice can be unlawful or High-Risk in Germany/EU."
+      ],
+      "recommended_moves": [
+        "Build a shared process-context layer (OCPM) before deploying autonomous AI agents.",
+        "Design to the strictest common denominator (DACH/EU AI Act + GDPR) for global templates to avoid costly regional rework."
+      ],
+      "evidence_refs": ["C02", "C06", "C07", "C10", "C11"],
+      "coi_flag": true
+    },
+    {
+      "id": "SC3",
+      "profile": "Open-Source / R&D & Lean Validation Team",
+      "maturity_badge": "Zero-License Prototyping · Academic Grade",
+      "context": "Analytics team, university lab, or lean enterprise unit validating Process Mining value with zero commercial vendor lock-in before procuring a suite.",
+      "tool_combination": [
+        { "layer": "Open Standards", "stack": "IEEE XES & OCEL 2.0 (SQLite / JSON / XML)" },
+        { "layer": "Discovery & Conformance", "stack": "PM4Py (Fraunhofer FIT / RWTH Aachen, Python)" },
+        { "layer": "Data & Visualization", "stack": "SQL + Python notebooks + static/open BI" },
+        { "layer": "Synthetic Testing", "stack": "Synthetic or strictly anonymized logs for zero-risk PoCs" }
+      ],
+      "key_problems": [
+        "Lacks turnkey enterprise connectors and pre-built ERP extractors out of the box compared with commercial suites.",
+        "Requires internal Python/data-engineering skills and explicit business sponsorship to move from insight to action."
+      ],
+      "recommended_moves": [
+        "Validate conformance and bottleneck hypotheses using PM4Py + OCEL 2.0 on synthetic/anonymized extracts before committing to multi-year vendor licenses.",
+        "Track ICPM 2026 (Karlsruhe) and IEEE TFPM standards to keep internal data schemas vendor-neutral."
+      ],
+      "evidence_refs": ["C01", "C02", "C08", "C11"],
+      "coi_flag": false
+    }
+  ],
+  "structural_profile_matrix": {
+    "note": "Qualitative structural profile derived strictly from Pool A evidence (zero fabricated numeric scores). 'NULL' marks axes lacking verifiable open adoption/market data.",
+    "axes": [
+      {
+        "id": "SP1",
+        "label": "Academic Standards Leadership",
+        "DACH": { "tier": "High", "detail": "RWTH Aachen, Fraunhofer FIT, OCEL 2.0, PM4Py, ICPM 2026" },
+        "USA": { "tier": "Moderate", "detail": "Distributed CS/IS research; corporate adoption focus" },
+        "China": { "tier": "Moderate", "detail": "Tsinghua Univ. (Prof. Lijie Wen), process big data & ICPM" },
+        "RoE": { "tier": "High", "detail": "TU Eindhoven (NL), Univ. of Tartu (EE), ICPM 2024/2027" }
+      },
+      {
+        "id": "SP2",
+        "label": "Vendor Ecosystem & Consolidation",
+        "DACH": { "tier": "High", "detail": "Celonis, SAP Signavio, ARIS, mpmX (S/4HANA & OCPM)" },
+        "USA": { "tier": "High", "detail": "Microsoft, UiPath, IBM, ServiceNow, Salesforce+Apromore" },
+        "China": { "tier": "Emerging", "detail": "MNCs (on-prem) + local vendors (e.g. Proxverse)" },
+        "RoE": { "tier": "Moderate", "detail": "Fluxicon/Disco (NL); Apromore academic roots (EE)" }
+      },
+      {
+        "id": "SP3",
+        "label": "Workplace Monitoring Strictness",
+        "DACH": { "tier": "High", "detail": "BetrVG § 87(1)6, ArbVG §§ 96/96a, nDSG, EU AI Act" },
+        "USA": { "tier": "Low-Mod", "detail": "ECPA business notice; stricter in CA (CPRA HR)" },
+        "China": { "tier": "High", "detail": "PIPL & DSL strict log consent & cross-border controls" },
+        "RoE": { "tier": "High", "detail": "GDPR + EU AI Act Annex III 4(b); national labor rules" }
+      },
+      {
+        "id": "SP4",
+        "label": "Open Adoption / Market Sizing Data",
+        "DACH": { "tier": "Proxy Only", "detail": "DSAG ERP proxy + vendor surveys; direct % = NULL" },
+        "USA": { "tier": "Vendor Only", "detail": "Vendor surveys (coi_flag: true); market share = NULL" },
+        "China": { "tier": "NULL", "detail": "No open verifiable adoption % or market size (N01)" },
+        "RoE": { "tier": "NULL", "detail": "No open country-level adoption series (N04)" }
+      }
+    ]
   },
   "dach_findings": [
     {
