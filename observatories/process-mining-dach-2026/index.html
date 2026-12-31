@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Process Mining Adoption in DACH vs. Global — Observatory (2026)</title>
+  <meta name="description" content="Zero-dependency interactive observatory explaining Process Mining adoption, enterprise maturity, tool combinations, regulatory gates, and open-data gaps in DACH vs. Global (2026).">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="header-copy">
+        <div class="pill-row" id="provenance-pills" aria-label="Provenance guarantees">
+          <span class="pill pill-academic">ORIGINAL_SYNTHESIS</span>
+          <span class="pill pill-independent">H2 Approved · Pool A</span>
+          <span class="pill pill-neutral">0 Paywalled Copies · 0 PII · MIT</span>
+        </div>
+        <h1 id="obs-title">Process Mining Adoption in DACH vs. Global — Observatory (2026)</h1>
+        <p class="subtitle" id="obs-subtitle">From raw evidence to adoption reality: how DACH enterprises combine tools, navigate works-council &amp; EU AI Act gates, and tackle S/4HANA &amp; Agentic AI maturity — with explicit Vendor/COI badges and NULL gaps.</p>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="theme-toggle" class="btn btn-secondary" aria-pressed="false" aria-label="Switch color theme">
+          Dark theme
+        </button>
+        <div class="download-group" aria-label="Download datasets">
+          <a class="btn btn-outline" href="./data/observatory.json" download>JSON</a>
+          <a class="btn btn-outline" href="./data/dach_findings.csv" download>DACH CSV</a>
+          <a class="btn btn-outline" href="./data/global_benchmarks.csv" download>Benchmarks CSV</a>
+          <a class="btn btn-outline" href="./data/explicit_gaps.csv" download>NULL Gaps CSV</a>
+        </div>
+      </div>
+    </div>
+
+    <nav class="site-nav" aria-label="Observatory sections">
+      <div class="container nav-links">
+        <a href="#synthesis">Adoption Insights</a>
+        <a href="#concept-map">Maturity Concept Map</a>
+        <a href="#charts-hub">Interactive Charts</a>
+        <a href="#stack-explorer">Tool Stacks &amp; Blockers</a>
+        <a href="#dach-explorer">DACH Evidence (C01–C11)</a>
+        <a href="#global-matrix">Global 4-Axis Matrix</a>
+        <a href="#explicit-gaps">NULL Gaps (N01–N04)</a>
+        <a href="#traceability">Traceability</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main-content" class="container">
+    <div id="load-error" class="alert alert-coi" role="alert" hidden></div>
+
+    <!-- Executive KPI Strip + Adoption Insights -->
+    <section id="synthesis" class="section" aria-labelledby="synthesis-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="synthesis-heading">Executive Synthesis · Making Sense of DACH Adoption</h2>
+          <p class="section-lead">Distilling Pool A academic, legal, ERP proxy, and vendor-survey evidence into four practical takeaways — with every claim traced to its source and COI status.</p>
+        </div>
+        <p class="section-meta" id="as-of-label">As of 2026-12-31 · Okabe-Ito WCAG 2.1 AA</p>
+      </div>
+      <div class="kpi-grid" id="kpi-grid" aria-live="polite"></div>
+      <div class="insights-grid" id="insights-grid"></div>
+    </section>
+
+    <!-- Interactive SVG Conceptual Map: Maturity & Adoption Journey -->
+    <section id="concept-map" class="section" aria-labelledby="map-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="map-heading">1. Interactive Conceptual Map · DACH Adoption &amp; Maturity Journey</h2>
+          <p class="section-lead">Select any stage in the diagram (click or press Enter) to inspect the tool stack, enterprise blockers, mandatory legal gates, and grounded Pool A citations.</p>
+        </div>
+        <div class="region-toggle" id="stage-buttons" role="group" aria-label="Select maturity stage"></div>
+      </div>
+
+      <div class="svg-panel" id="concept-map-wrap">
+        <div id="concept-map-svg-host" class="svg-host"></div>
+      </div>
+
+      <div id="stage-inspector" class="inspector-card" aria-live="polite"></div>
+    </section>
+
+    <!-- Interactive SVG Charts Hub -->
+    <section id="charts-hub" class="section" aria-labelledby="charts-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="charts-heading">2. Interactive Visual Analytics (SVG · Zero Fabricated NULL Bars)</h2>
+          <p class="section-lead">Three complementary views: vendor-flagged executive AI signals (<code>C07</code>), strictly separated DSAG S/4HANA ERP proxy cohorts (<code>C04</code> vs. <code>C05</code>), and a qualitative global asymmetry map showing explicit <code>NULL</code> gaps.</p>
+        </div>
+      </div>
+
+      <div class="charts-two-col">
+        <!-- Chart A: Executive AI & Silo Signals (C07) -->
+        <article class="chart-card chart-card-coi" aria-labelledby="chart-ai-title">
+          <div class="chart-card-head">
+            <div>
+              <h3 id="chart-ai-title">Enterprise AI &amp; Silo Signals (C07)</h3>
+              <p class="cohort-sub" id="chart-ai-sub"></p>
+            </div>
+            <div class="pill-row">
+              <span class="badge badge-coi">Vendor / COI: true</span>
+              <span class="badge badge-neutral">n=1,649</span>
+            </div>
+          </div>
+          <div id="chart-ai-svg" class="svg-host"></div>
+          <p class="chart-note" id="chart-ai-caveat"></p>
+        </article>
+
+        <!-- Chart C: Global Qualitative Structural Asymmetry Map -->
+        <article class="chart-card" aria-labelledby="chart-asym-title">
+          <div class="chart-card-head">
+            <div>
+              <h3 id="chart-asym-title">Global Structural Asymmetry Map (Qualitative)</h3>
+              <p class="cohort-sub">Click any dot to inspect regional evidence. Dashed rings = explicit <code>NULL</code> (no open verifiable data).</p>
+            </div>
+            <span class="badge badge-academic">0 Fabricated Scores</span>
+          </div>
+          <div id="chart-asym-svg" class="svg-host"></div>
+          <div class="asym-detail" id="asym-detail" aria-live="polite"></div>
+        </article>
+      </div>
+
+      <!-- Chart B: Separated DSAG ERP Proxy Cohorts -->
+      <div class="dsag-block">
+        <div class="section-head dsag-subhead">
+          <div>
+            <h3>DSAG S/4HANA Migration — ERP Proxy Only (Non-Comparable Cohorts)</h3>
+            <p class="section-lead">Enforcing <code>@DataScientist</code> and <code>@BILead</code>: never plotted as a continuous series and never equated to direct Process Mining adoption (<code>NULL</code>).</p>
+          </div>
+          <div class="region-toggle" id="dsag-category-filter" role="group" aria-label="Filter DSAG metric category">
+            <button type="button" class="btn btn-chip is-active" data-cat="all">All Metrics</button>
+            <button type="button" class="btn btn-chip" data-cat="usage">Usage</button>
+            <button type="button" class="btn btn-chip" data-cat="intent">Investment Intent</button>
+            <button type="button" class="btn btn-chip" data-cat="readiness">2027 Readiness</button>
+          </div>
+        </div>
+        <div class="alert alert-coi" id="dsag-warning" role="note"></div>
+        <div class="dsag-grid" id="dsag-cohorts"></div>
+      </div>
+    </section>
+
+    <!-- Interactive Tool-Stack & Enterprise Friction Explorer -->
+    <section id="stack-explorer" class="section" aria-labelledby="stack-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="stack-heading">3. Tool Combinations, Enterprise Maturity &amp; Real-World Blockers</h2>
+          <p class="section-lead">Select an organizational profile to inspect how tools combine across layers, which friction points stall initiatives, and which moves de-risk adoption.</p>
+        </div>
+      </div>
+      <div class="scenario-tabs" id="scenario-tabs" role="tablist" aria-label="Enterprise adoption scenarios"></div>
+      <div id="scenario-panel" class="scenario-panel" role="tabpanel" aria-live="polite"></div>
+    </section>
+
+    <!-- Full DACH Evidence Catalog -->
+    <section id="dach-explorer" class="section" aria-labelledby="dach-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="dach-heading">4. DACH Deep-Dive Evidence Catalog (C01–C11)</h2>
+          <p class="section-lead">Filter all primary findings across academic standards, vendor footprint, ERP migration proxies, workplace regulation, and qualitative labor demand.</p>
+        </div>
+        <p class="result-count" id="dach-count" aria-live="polite"></p>
+      </div>
+
+      <form class="filter-bar" id="dach-filters" aria-label="Filter DACH findings">
+        <label class="filter-field">
+          <span>Axis</span>
+          <select id="filter-axis" name="axis">
+            <option value="ALL">All axes</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>Source Tier</span>
+          <select id="filter-tier" name="tier">
+            <option value="ALL">All tiers</option>
+            <option value="Academic">Academic</option>
+            <option value="Independent">Independent</option>
+            <option value="Vendor">Vendor</option>
+          </select>
+        </label>
+        <label class="filter-field">
+          <span>COI Flag</span>
+          <select id="filter-coi" name="coi">
+            <option value="ALL">All (show COI badges)</option>
+            <option value="false">COI-Free only (false)</option>
+            <option value="true">Vendor / COI flagged (true)</option>
+          </select>
+        </label>
+        <label class="filter-field filter-search">
+          <span>Search</span>
+          <input id="filter-search" name="search" type="search" placeholder="e.g. BetrVG, OCEL 2.0, S/4HANA, AI Act...">
+        </label>
+        <div class="filter-actions">
+          <button type="button" id="filter-reset" class="btn btn-secondary">Reset</button>
+        </div>
+      </form>
+
+      <div class="findings-grid" id="dach-findings-list" aria-live="polite"></div>
+    </section>
+
+    <!-- Global 4-Axis Benchmark Matrix -->
+    <section id="global-matrix" class="section" aria-labelledby="matrix-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="matrix-heading">5. Strictly Comparable 4-Axis Benchmark: DACH vs. USA vs. China vs. RoE</h2>
+          <p class="section-lead">Highlight any region to inspect cross-axis structural asymmetries. Cells lacking auditable open data remain explicitly marked <code>NULL</code> with zero fabricated charts.</p>
+        </div>
+        <div class="region-toggle" id="region-focus-controls" role="group" aria-label="Highlight region column">
+          <button type="button" class="btn btn-chip is-active" data-region="ALL">All Regions</button>
+          <button type="button" class="btn btn-chip" data-region="DACH">DACH</button>
+          <button type="button" class="btn btn-chip" data-region="USA">USA</button>
+          <button type="button" class="btn btn-chip" data-region="China">China</button>
+          <button type="button" class="btn btn-chip" data-region="RoE">RoE</button>
+        </div>
+      </div>
+
+      <div class="table-wrap" role="region" aria-labelledby="matrix-heading" tabindex="0">
+        <table class="data-table benchmark-table" id="benchmark-table">
+          <thead>
+            <tr>
+              <th scope="col">Comparable Axis</th>
+              <th scope="col" data-region-col="DACH">DACH (DE, AT, CH)</th>
+              <th scope="col" data-region-col="USA">USA (US)</th>
+              <th scope="col" data-region-col="China">China (CN)</th>
+              <th scope="col" data-region-col="RoE">Rest of Europe (RoE)</th>
+            </tr>
+          </thead>
+          <tbody id="benchmark-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Explicit NULL Gaps -->
+    <section id="explicit-gaps" class="section" aria-labelledby="gaps-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="gaps-heading">6. Explicit Data Gaps Registry (NULL / Unverified = Pending)</h2>
+          <p class="section-lead">Metrics intentionally left <code>NULL</code> rather than imputed or copied from paywalled analyst tables.</p>
+        </div>
+      </div>
+
+      <div class="table-wrap" role="region" aria-labelledby="gaps-heading" tabindex="0">
+        <table class="data-table" id="gaps-table">
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">Metric Definition</th>
+              <th scope="col">Region</th>
+              <th scope="col">Year</th>
+              <th scope="col">Value / Tier / COI / URL</th>
+              <th scope="col">Reason for NULL</th>
+            </tr>
+          </thead>
+          <tbody id="gaps-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Traceability & Governance -->
+    <section id="traceability" class="section" aria-labelledby="trace-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="trace-heading">7. Source Traceability, COI Map, LENS Review &amp; Pre-Mortem</h2>
+          <p class="section-lead">Every non-NULL claim links directly to its primary or auditable source. Any figure missing a valid <code>https://</code> URL or boolean <code>coi_flag</code> trips the automated <code>KILL</code> gate.</p>
+        </div>
+      </div>
+
+      <div class="governance-grid" id="governance-cards"></div>
+
+      <div class="table-wrap" role="region" aria-label="Source traceability table" tabindex="0">
+        <table class="data-table" id="traceability-table">
+          <thead>
+            <tr>
+              <th scope="col">Source &amp; Evidence Level</th>
+              <th scope="col">Date</th>
+              <th scope="col">Revision / Version</th>
+              <th scope="col">Method</th>
+              <th scope="col">Scope &amp; Limits</th>
+            </tr>
+          </thead>
+          <tbody id="traceability-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>Process Mining Adoption Observatory (DACH vs. Global, 2026) · <code>ORIGINAL_SYNTHESIS</code> · MIT License · Zero runtime dependencies.</p>
+      <p>Palette: Okabe-Ito WCAG 2.1 AA dual-theme · CSP-ready (0 inline scripts, 0 CDNs) · Validated via <code>npm run ci</code>.</p>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
