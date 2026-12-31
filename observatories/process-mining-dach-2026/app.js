@@ -1,8 +1,38 @@
 // SPDX-License-Identifier: MIT
-// Zero-dependency interactive client for PM-DACH-2026 Observatory.
+// Zero-dependency interactive client for Process Mining Observatory (DACH vs. Global, 2026).
 // Uses safe DOM & SVG construction (createElement / createElementNS + textContent; zero innerHTML).
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const UI_COPY = {
+  themeLight: 'Light theme',
+  themeDark: 'Dark theme',
+  independentBadge: 'Independent sources',
+  independentSingleBadge: 'Independent source',
+  vendorBadge: 'Vendor-sponsored source',
+  mixedVendorBadge: 'Includes vendor data',
+  vendorDistributionBadge: 'Joint vendor distribution',
+  noPublicDataBadge: 'No public data',
+  noPublicDataShort: 'No data',
+  subMetricsMissing: 'Some sub-metrics unavailable',
+  practicalTakeaway: 'Practical takeaway: ',
+  methodologicalNote: 'Methodological note: ',
+  dsagGuardrailLead: 'Why these two cohorts are shown separately: ',
+  sourceNoteLead: 'Source independence note: ',
+  undoFilter: 'Undo filter',
+  resetFilters: 'Reset filters',
+  tryAgain: 'Try again',
+  emptyTitle: 'No results match these filters. ',
+  emptyBody: 'Try resetting filters to see all 11 DACH evidence entries.',
+  loadErrorTitle: 'We could not load the observatory data right now. ',
+  loadErrorLocalHint: 'If you opened this file directly from disk, run a local server and try again: ',
+};
+
+const QUALITY_CHECK_LABELS = {
+  '@DataScientist': 'Statistical integrity',
+  '@BILead': 'Metric scope & comparability',
+  '@DataVizLead': 'Visual & accessibility transparency',
+};
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -49,6 +79,55 @@ function svgEl(tag, attrs = {}, children = []) {
   return node;
 }
 
+// Deterministic presentation sanitizer so raw internal governance tokens in canonical JSON
+// never leak into external UI prose while keeping observatory.json byte-for-byte untouched.
+function humanizeText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/\(\s*coi_flag:\s*true\s*\)/gi, '(vendor-sponsored survey)')
+    .replace(/\(\s*Vendor\/COI:\s*true\s*\)/gi, '(vendor-sponsored survey)')
+    .replace(/,\s*coi_flag:\s*true/gi, ', vendor-sponsored survey')
+    .replace(/,\s*coi_flag:\s*false/gi, ', independent distribution')
+    .replace(/with coi_flag:\s*true/gi, 'as vendor-sponsored sources')
+    .replace(/an explicit boolean coi_flag/gi, 'an explicit source-independence label')
+    .replace(/coi_flag:\s*true/gi, 'vendor-sponsored source')
+    .replace(/coi_flag:\s*false/gi, 'independent source')
+    .replace(/Vendor\/COI badge/gi, 'vendor-sponsored source label')
+    .replace(/Vendor\/COI/gi, 'vendor-sponsored')
+    .replace(/High COI\s*\([^)]*\)/gi, 'Vendor-sponsored source (potential conflict of interest)')
+    .replace(/High COI/gi, 'Potential conflict of interest')
+    .replace(/RO Web Search\s*\(Pool A\)/gi, 'Verified public sources')
+    .replace(/\bPool A\b/g, 'verified public sources')
+    .replace(/direct % = NULL/gi, 'direct adoption % not publicly reported')
+    .replace(/market share = NULL/gi, 'market share not publicly reported')
+    .replace(/= NULL\b/gi, 'is not publicly reported')
+    .replace(/\(\s*NULL\s*\)/gi, '(no public data)')
+    .replace(/explicitly NULL/gi, 'not publicly reported')
+    .replace(/strictly NULL/gi, 'not publicly reported')
+    .replace(/stays NULL/gi, 'remains unavailable')
+    .replace(/explicit NULLs/gi, 'missing public data')
+    .replace(/explicit NULL cells/gi, 'explicit no-data cells')
+    .replace(/non-NULL/gi, 'reported')
+    .replace(/^NULL\b/g, 'No public data')
+    .replace(/\bNULL\b/g, 'no public data')
+    .replace(/remain N1 \/ unverified/gi, 'remain unverified')
+    .replace(/\bCOI\b/g, 'conflict of interest');
+}
+
+function formatEditorialDate(isoDate) {
+  if (typeof isoDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
+    return 'Dec 31, 2026';
+  }
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 function formatHostname(url) {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -78,11 +157,15 @@ function makeExternalLink(url, label) {
   if (!isSafeHttps) {
     return el('span', { className: 'finding-id' }, label ?? String(url));
   }
-  return el('a', {
-    href: url,
-    target: '_blank',
-    rel: 'noopener noreferrer',
-  }, label ?? formatHostname(url));
+  return el(
+    'a',
+    {
+      href: url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+    },
+    label ?? formatHostname(url),
+  );
 }
 
 function safeStorageGet(key) {
@@ -125,7 +208,7 @@ function initThemeToggle() {
     theme = next;
     root.setAttribute('data-theme', next);
     button.setAttribute('aria-pressed', String(next === 'dark'));
-    button.textContent = next === 'dark' ? 'Light theme' : 'Dark theme';
+    button.textContent = next === 'dark' ? UI_COPY.themeLight : UI_COPY.themeDark;
   }
 
   applyTheme(theme);
@@ -141,29 +224,29 @@ function renderKpisAndInsights(data) {
   grid.replaceChildren();
 
   const totalFindings = data.dach_findings.length;
-  const coiFreeCount = data.dach_findings.filter((f) => f.coi_flag === false).length;
-  const coiFlaggedCount = data.dach_findings.filter((f) => f.coi_flag === true).length;
+  const independentCount = data.dach_findings.filter((f) => f.coi_flag === false).length;
+  const vendorFlaggedCount = data.dach_findings.filter((f) => f.coi_flag === true).length;
 
   const cards = [
     {
-      label: 'DACH Evidence Base',
-      value: `${totalFindings} Findings`,
-      note: `${coiFreeCount} COI-free (Academic/Law/Independent) · ${coiFlaggedCount} Vendor/COI-flagged`,
+      label: 'Verified DACH evidence',
+      value: `${totalFindings} primary records`,
+      note: `${independentCount} independent (academic, law, member survey) · ${vendorFlaggedCount} vendor-flagged`,
     },
     {
-      label: 'S/4HANA End-2027 Readiness',
-      value: '37% (DSAG 2026)',
-      note: 'Independent member survey (n=198) — ERP modernization proxy only',
+      label: 'S/4HANA ready by end-2027',
+      value: '37%',
+      note: 'Independent DSAG 2026 member survey (n = 198) · ERP migration proxy only',
     },
     {
-      label: 'AI Needs Process Context',
-      value: '89% (COI: true)',
-      note: 'Celonis executive survey (n=1,649; 10 countries excl. China)',
+      label: 'Executives linking AI ROI to process context',
+      value: '89%',
+      note: 'Vendor-sponsored Celonis survey (n = 1,649; 10 countries excl. China)',
     },
     {
-      label: 'Explicit NULL Data Gaps',
-      value: `${data.explicit_gaps.length} (N01–N04)`,
-      note: 'Direct country adoption %, vendor shares & CN sizing kept strictly NULL',
+      label: 'Open-data gaps kept unestimated',
+      value: `${data.explicit_gaps.length} key metrics`,
+      note: 'Country adoption %, vendor market shares, China sizing, and official salary medians',
     },
   ];
 
@@ -181,27 +264,25 @@ function renderKpisAndInsights(data) {
   insightsGrid.replaceChildren();
 
   for (const item of data.executive_synthesis) {
-    const badges = [
-      makeBadge(item.tag, item.coi_flag ? 'badge badge-coi' : 'badge badge-academic'),
-      item.coi_flag
-        ? makeBadge('Includes Vendor/COI', 'badge badge-coi')
-        : makeBadge('COI-Free Synthesis', 'badge badge-independent'),
-    ];
+    const sourceBadge = item.coi_flag
+      ? makeBadge(UI_COPY.mixedVendorBadge, 'badge badge-coi')
+      : makeBadge(UI_COPY.independentBadge, 'badge badge-independent');
 
     insightsGrid.appendChild(
       el('article', { className: item.coi_flag ? 'insight-card insight-coi' : 'insight-card' }, [
-        el('div', { className: 'pill-row' }, badges),
-        el('h3', {}, item.title),
-        el('p', { className: 'finding-body' }, item.insight),
-        el('p', { className: 'insight-implication' }, [
-          el('strong', {}, 'Practical takeaway: '),
-          item.implication,
+        el('div', { className: 'insight-top' }, [
+          el('p', { className: 'card-eyebrow' }, item.tag),
+          sourceBadge,
         ]),
-        el(
-          'div',
-          { className: 'pill-row' },
-          item.evidence_refs.map((ref) => makeBadge(ref, ref.startsWith('N') ? 'badge badge-null' : 'badge badge-neutral')),
-        ),
+        el('h3', {}, humanizeText(item.title)),
+        el('p', { className: 'finding-body' }, humanizeText(item.insight)),
+        el('p', { className: 'insight-implication' }, [
+          el('strong', {}, UI_COPY.practicalTakeaway),
+          humanizeText(item.implication),
+        ]),
+        el('div', { className: 'insight-foot' }, [
+          el('a', { href: '#methodology' }, `Inspect ${item.evidence_refs.length} linked records in methodology`),
+        ]),
       ]),
     );
   }
@@ -219,29 +300,26 @@ function renderMaturityConceptMap(data) {
     inspector.replaceChildren(
       el('div', { className: 'inspector-head' }, [
         el('div', {}, [
-          el('h3', {}, stage.title),
-          el('p', { className: 'cohort-sub' }, `Maturity tier: ${stage.maturity_level}`),
+          el('p', { className: 'card-eyebrow' }, `Stage ${stage.step} · ${stage.maturity_level}`),
+          el('h3', {}, stage.title.replace(/^Stage \d+\s*·\s*/, '')),
         ]),
-        el('div', { className: 'pill-row' }, [
-          stage.coi_flag
-            ? makeBadge('Contains Vendor/COI Evidence', 'badge badge-coi')
-            : makeBadge('COI-Free Evidence', 'badge badge-independent'),
-          ...stage.evidence_refs.map((r) => makeBadge(r, 'badge badge-neutral')),
-        ]),
+        stage.coi_flag
+          ? makeBadge(UI_COPY.mixedVendorBadge, 'badge badge-coi')
+          : makeBadge(UI_COPY.independentBadge, 'badge badge-independent'),
       ]),
-      el('p', { className: 'finding-body' }, stage.summary),
+      el('p', { className: 'finding-body' }, humanizeText(stage.summary)),
       el('div', { className: 'inspector-cols' }, [
         el('div', { className: 'inspector-box' }, [
-          el('h4', {}, 'Tool Combination'),
-          el('ul', {}, stage.tools.map((t) => el('li', {}, t))),
+          el('h4', {}, 'Typical tool stack'),
+          el('ul', {}, stage.tools.map((t) => el('li', {}, humanizeText(t)))),
         ]),
         el('div', { className: 'inspector-box' }, [
-          el('h4', {}, 'Enterprise Challenges'),
-          el('ul', {}, stage.challenges.map((c) => el('li', {}, c))),
+          el('h4', {}, 'Enterprise blockers'),
+          el('ul', {}, stage.challenges.map((c) => el('li', {}, humanizeText(c)))),
         ]),
         el('div', { className: 'inspector-box' }, [
-          el('h4', {}, 'Mandatory Legal & Governance Gates'),
-          el('ul', {}, stage.legal_gates.map((g) => el('li', {}, g))),
+          el('h4', {}, 'Mandatory legal & governance gates'),
+          el('ul', {}, stage.legal_gates.map((g) => el('li', {}, humanizeText(g)))),
         ]),
       ]),
     );
@@ -266,9 +344,9 @@ function renderMaturityConceptMap(data) {
     }
 
     const svg = svgEl('svg', {
-      viewBox: '0 0 980 215',
+      viewBox: '0 0 980 210',
       role: 'img',
-      'aria-label': 'Interactive 4-stage Process Mining adoption and maturity concept map in DACH',
+      'aria-label': 'Interactive 4-stage process mining adoption and maturity journey in DACH',
     });
 
     const defs = svgEl('defs', {}, [
@@ -288,16 +366,16 @@ function renderMaturityConceptMap(data) {
     ]);
     svg.appendChild(defs);
 
-    const nodeW = 205;
-    const nodeH = 112;
+    const nodeW = 206;
+    const nodeH = 108;
     const gap = 36;
     const startX = 24;
-    const yTop = 26;
+    const yTop = 24;
 
-    // Feedback governance arc from Stage 4 back to Stage 2
+    // Feedback compliance arc from Stage 4 back to Stage 2
     svg.appendChild(
       svgEl('path', {
-        d: `M ${startX + 3 * (nodeW + gap) + nodeW / 2} ${yTop + nodeH} C ${startX + 3 * (nodeW + gap)} 198, ${startX + 1 * (nodeW + gap) + 40} 198, ${startX + 1 * (nodeW + gap) + nodeW / 2} ${yTop + nodeH + 4}`,
+        d: `M ${startX + 3 * (nodeW + gap) + nodeW / 2} ${yTop + nodeH} C ${startX + 3 * (nodeW + gap)} 192, ${startX + 1 * (nodeW + gap) + 40} 192, ${startX + 1 * (nodeW + gap) + nodeW / 2} ${yTop + nodeH + 4}`,
         fill: 'none',
         stroke: 'var(--oi-purple)',
         'stroke-width': '2',
@@ -310,13 +388,13 @@ function renderMaturityConceptMap(data) {
         'text',
         {
           x: '590',
-          y: '204',
+          y: '198',
           'text-anchor': 'middle',
           fill: 'var(--oi-purple)',
           'font-size': '12',
-          'font-weight': '700',
+          'font-weight': '600',
         },
-        'Continuous Compliance Loop: EU AI Act Art. 26(7) & Betriebsrat re-audit',
+        'Continuous compliance loop: EU AI Act Art. 26(7) & works-council review',
       ),
     );
 
@@ -344,7 +422,7 @@ function renderMaturityConceptMap(data) {
             x2: x + nodeW + gap - 4,
             y2: yTop + nodeH / 2,
             stroke: 'var(--border-strong)',
-            'stroke-width': '2.5',
+            'stroke-width': '2',
             'marker-end': 'url(#pm-arrow)',
           }),
         );
@@ -367,7 +445,7 @@ function renderMaturityConceptMap(data) {
           rx: '12',
           fill: bgFill,
           stroke: accent,
-          'stroke-width': isSelected ? '3.5' : '1.75',
+          'stroke-width': isSelected ? '3' : '1.5',
         }),
       );
 
@@ -375,13 +453,13 @@ function renderMaturityConceptMap(data) {
         svgEl(
           'text',
           {
-            x: x + 14,
+            x: x + 16,
             y: yTop + 26,
             fill: accent,
             'font-size': '11.5',
-            'font-weight': '800',
+            'font-weight': '700',
           },
-          `STAGE ${stage.step} · ${stage.coi_flag ? 'COI MIXED' : 'COI-FREE'}`,
+          `STAGE ${stage.step} · ${stage.coi_flag ? 'MIXED SOURCES' : 'INDEPENDENT'}`,
         ),
       );
 
@@ -389,11 +467,11 @@ function renderMaturityConceptMap(data) {
         svgEl(
           'text',
           {
-            x: x + 14,
-            y: yTop + 52,
+            x: x + 16,
+            y: yTop + 54,
             fill: 'var(--text)',
             'font-size': '15',
-            'font-weight': '800',
+            'font-weight': '700',
           },
           stage.short_label,
         ),
@@ -403,26 +481,12 @@ function renderMaturityConceptMap(data) {
         svgEl(
           'text',
           {
-            x: x + 14,
-            y: yTop + 74,
+            x: x + 16,
+            y: yTop + 78,
             fill: 'var(--text-muted)',
             'font-size': '11.5',
           },
           stage.maturity_level,
-        ),
-      );
-
-      g.appendChild(
-        svgEl(
-          'text',
-          {
-            x: x + 14,
-            y: yTop + 96,
-            fill: 'var(--text-muted)',
-            'font-size': '11',
-            'font-family': 'var(--font-mono)',
-          },
-          `Refs: ${stage.evidence_refs.join(', ')}`,
         ),
       );
 
@@ -450,11 +514,11 @@ function renderMaturityConceptMap(data) {
 
 function renderExecutiveAiChart(data) {
   const ai = data.executive_ai_signals;
-  document.getElementById('chart-ai-sub').textContent = ai.source_label;
+  document.getElementById('chart-ai-sub').textContent = `${ai.source_label}`;
   const caveatEl = document.getElementById('chart-ai-caveat');
   caveatEl.replaceChildren(
-    el('strong', {}, 'Methodological Caveat: '),
-    ai.caveat,
+    el('strong', {}, UI_COPY.methodologicalNote),
+    humanizeText(ai.caveat),
     ' ',
     makeExternalLink(ai.url, 'celonis.com'),
   );
@@ -463,10 +527,9 @@ function renderExecutiveAiChart(data) {
   const svg = svgEl('svg', {
     viewBox: '0 0 540 210',
     role: 'img',
-    'aria-label': 'Executive AI and departmental silo survey signals (Celonis n=1649, COI flagged)',
+    'aria-label': 'Executive AI and departmental silo survey signals from vendor-sponsored Celonis report (n = 1,649)',
   });
 
-  // Grid lines 0%, 25%, 50%, 75%, 100%
   const left = 18;
   const right = 492;
   const span = right - left;
@@ -553,7 +616,7 @@ function renderExecutiveAiChart(data) {
           y: yBase + 31,
           fill: 'var(--text)',
           'font-size': '12.5',
-          'font-weight': '800',
+          'font-weight': '700',
         },
         m.display,
       ),
@@ -571,27 +634,38 @@ function renderAsymmetryMap(data) {
 
   let selected = { axis: matrix.axes[0], region: 'DACH' };
 
+  function displayTier(tier) {
+    if (tier === 'NULL') return UI_COPY.noPublicDataShort;
+    return tier;
+  }
+
+  function displayTierFull(tier) {
+    if (tier === 'NULL') return UI_COPY.noPublicDataBadge;
+    return tier;
+  }
+
   function tierStyle(tier) {
-    if (tier === 'High') return { fill: 'var(--oi-academic)', stroke: 'var(--oi-academic)', r: 13, dashed: false };
-    if (tier === 'Moderate') return { fill: 'var(--oi-bar-intent)', stroke: 'var(--oi-bar-intent)', r: 10, dashed: false };
+    if (tier === 'High') return { fill: 'var(--oi-academic)', stroke: 'var(--oi-academic)', r: 12, dashed: false };
+    if (tier === 'Moderate') return { fill: 'var(--oi-bar-intent)', stroke: 'var(--oi-bar-intent)', r: 9.5, dashed: false };
     if (tier === 'Emerging' || tier === 'Low-Mod') return { fill: 'var(--oi-bar-readiness)', stroke: 'var(--oi-bar-readiness)', r: 8, dashed: false };
     if (tier === 'Proxy Only' || tier === 'Vendor Only') return { fill: 'var(--oi-coi)', stroke: 'var(--oi-coi)', r: 9, dashed: false };
-    return { fill: 'none', stroke: 'var(--border-strong)', r: 11, dashed: true };
+    return { fill: 'none', stroke: 'var(--border-strong)', r: 10.5, dashed: true };
   }
 
   function updateDetail() {
     const cell = selected.axis[selected.region];
+    const regionLabel = selected.region === 'RoE' ? 'Rest of Europe' : selected.region;
     detailBox.replaceChildren(
-      el('strong', {}, `${selected.region} · ${selected.axis.label} [${cell.tier}]: `),
-      cell.detail,
+      el('strong', {}, `${regionLabel} · ${selected.axis.label} (${displayTierFull(cell.tier)}): `),
+      humanizeText(cell.detail),
     );
   }
 
   function draw() {
     const svg = svgEl('svg', {
-      viewBox: '0 0 540 225',
+      viewBox: '0 0 540 228',
       role: 'img',
-      'aria-label': 'Qualitative global structural asymmetry map across DACH, USA, China, and RoE',
+      'aria-label': 'Qualitative global structural comparison across DACH, USA, China, and Rest of Europe',
     });
 
     const colStart = 228;
@@ -607,7 +681,7 @@ function renderAsymmetryMap(data) {
             'text-anchor': 'middle',
             fill: 'var(--text)',
             'font-size': '12',
-            'font-weight': '800',
+            'font-weight': '700',
           },
           reg,
         ),
@@ -634,7 +708,7 @@ function renderAsymmetryMap(data) {
             y: cy + 4,
             fill: 'var(--text)',
             'font-size': '11.5',
-            'font-weight': '700',
+            'font-weight': '600',
           },
           axis.label,
         ),
@@ -650,7 +724,7 @@ function renderAsymmetryMap(data) {
           class: 'asym-dot-btn',
           role: 'button',
           tabindex: '0',
-          'aria-label': `${reg} ${axis.label}: ${cell.tier}`,
+          'aria-label': `${reg} ${axis.label}: ${displayTierFull(cell.tier)}`,
         });
 
         // WCAG 2.2 AA 2.5.8 Target Size (>= 24x24 CSS px hit area)
@@ -697,9 +771,9 @@ function renderAsymmetryMap(data) {
               'text-anchor': 'middle',
               fill: 'var(--text-muted)',
               'font-size': '9.5',
-              'font-weight': '700',
+              'font-weight': '600',
             },
-            cell.tier,
+            displayTier(cell.tier),
           ),
         );
 
@@ -731,8 +805,8 @@ function renderDsagProxy(data) {
   const container = document.getElementById('dsag-cohorts');
   const filterGroup = document.getElementById('dsag-category-filter');
   warningEl.replaceChildren(
-    el('strong', {}, 'Methodological Guardrail (@DataScientist & @BILead): '),
-    data.dsag_erp_proxy.methodology_warning,
+    el('strong', {}, UI_COPY.dsagGuardrailLead),
+    humanizeText(data.dsag_erp_proxy.methodology_warning),
   );
 
   let activeCat = 'all';
@@ -741,18 +815,15 @@ function renderDsagProxy(data) {
     container.replaceChildren();
 
     for (const cohort of data.dsag_erp_proxy.cohorts) {
-      const cardClass = cohort.coi_flag ? 'cohort-card cohort-coi' : 'cohort-card cohort-independent';
-      const badges = [
-        makeBadge(`n=${cohort.sample_size}`, 'badge badge-neutral'),
-        cohort.coi_flag
-          ? makeBadge('COI / SAP Bias: true', 'badge badge-coi')
-          : makeBadge('Independent · COI: false', 'badge badge-independent'),
-      ];
+      const cardClass = cohort.coi_flag ? 'cohort-card cohort-coi' : 'cohort-card';
+      const sourceBadge = cohort.coi_flag
+        ? makeBadge(UI_COPY.vendorDistributionBadge, 'badge badge-coi')
+        : makeBadge(UI_COPY.independentSingleBadge, 'badge badge-independent');
 
       const visibleMetrics = cohort.metrics.filter((m) => activeCat === 'all' || m.category === activeCat);
       const bars =
         visibleMetrics.length === 0
-          ? [el('p', { className: 'cohort-sub' }, 'Not measured in this cohort (explicitly omitted — zero imputed bars).')]
+          ? [el('p', { className: 'cohort-sub' }, 'Not measured in this survey cohort (omitted rather than estimated).')]
           : visibleMetrics.map((m) => {
               const barFill =
                 m.category === 'intent'
@@ -787,15 +858,15 @@ function renderDsagProxy(data) {
         el('article', { className: cardClass }, [
           el('div', { className: 'cohort-header' }, [
             el('div', {}, [
-              el('h3', {}, `${cohort.label} (${cohort.finding_ref})`),
-              el('p', { className: 'cohort-sub' }, cohort.distribution),
+              el('h3', {}, cohort.label),
+              el('p', { className: 'cohort-sub' }, `n = ${cohort.sample_size} · ${humanizeText(cohort.distribution)}`),
             ]),
-            el('div', { className: 'pill-row' }, badges),
+            sourceBadge,
           ]),
           el('div', { className: 'bar-list' }, bars),
           el('div', { className: 'finding-links' }, [
             makeExternalLink(cohort.url, 'dsag.de (official source)'),
-            el('span', { className: 'finding-id' }, 'Direct Process Mining adoption % = NULL'),
+            el('span', { className: 'cohort-sub' }, 'Direct process mining adoption: not reported'),
           ]),
         ]),
       );
@@ -845,16 +916,13 @@ function renderScenarioExplorer(data) {
     panelEl.replaceChildren(
       el('div', { className: 'inspector-head' }, [
         el('div', {}, [
+          el('p', { className: 'card-eyebrow' }, active.maturity_badge),
           el('h3', {}, active.profile),
-          el('p', { className: 'cohort-sub' }, active.context),
+          el('p', { className: 'cohort-sub' }, humanizeText(active.context)),
         ]),
-        el('div', { className: 'pill-row' }, [
-          makeBadge(active.maturity_badge, 'badge badge-academic'),
-          active.coi_flag
-            ? makeBadge('Includes Vendor/COI Signals', 'badge badge-coi')
-            : makeBadge('COI-Free Sources', 'badge badge-independent'),
-          ...active.evidence_refs.map((r) => makeBadge(r, 'badge badge-neutral')),
-        ]),
+        active.coi_flag
+          ? makeBadge(UI_COPY.mixedVendorBadge, 'badge badge-coi')
+          : makeBadge(UI_COPY.independentBadge, 'badge badge-independent'),
       ]),
       el(
         'div',
@@ -868,12 +936,12 @@ function renderScenarioExplorer(data) {
       ),
       el('div', { className: 'inspector-cols' }, [
         el('div', { className: 'inspector-box' }, [
-          el('h4', {}, 'Key Problems & Friction Points'),
-          el('ul', {}, active.key_problems.map((p) => el('li', {}, p))),
+          el('h4', {}, 'Common blockers'),
+          el('ul', {}, active.key_problems.map((p) => el('li', {}, humanizeText(p)))),
         ]),
         el('div', { className: 'inspector-box' }, [
-          el('h4', {}, 'Recommended Adoption Moves'),
-          el('ul', {}, active.recommended_moves.map((m) => el('li', {}, m))),
+          el('h4', {}, 'Recommended moves'),
+          el('ul', {}, active.recommended_moves.map((m) => el('li', {}, humanizeText(m)))),
         ]),
       ]),
     );
@@ -928,9 +996,9 @@ function renderDachExplorer(data) {
       return true;
     });
 
-    const countChildren = [`Showing ${filtered.length} of ${data.dach_findings.length} findings`];
+    const countChildren = [`Showing ${filtered.length} of ${data.dach_findings.length} evidence records`];
     if (previousState) {
-      const undoBtn = el('button', { type: 'button', className: 'btn btn-secondary' }, 'Undo filter');
+      const undoBtn = el('button', { type: 'button', className: 'btn btn-ghost' }, UI_COPY.undoFilter);
       undoBtn.addEventListener('click', () => {
         const target = previousState;
         previousState = null;
@@ -942,15 +1010,15 @@ function renderDachExplorer(data) {
     listEl.replaceChildren();
 
     if (filtered.length === 0) {
-      const resetCta = el('button', { type: 'button', className: 'btn btn-secondary' }, 'Reset all filters');
+      const resetCta = el('button', { type: 'button', className: 'btn btn-secondary' }, UI_COPY.resetFilters);
       resetCta.addEventListener('click', () => {
         applyFilterState({ axis: 'ALL', tier: 'ALL', coi: 'ALL', search: '' }, true);
       });
       listEl.appendChild(
         el('div', { className: 'empty-state', role: 'status' }, [
           el('div', {}, [
-            el('strong', {}, 'No findings match the active filters. '),
-            'Clear one or more filters to view the full DACH catalog (C01–C11).',
+            el('strong', {}, UI_COPY.emptyTitle),
+            UI_COPY.emptyBody,
           ]),
           resetCta,
         ]),
@@ -959,27 +1027,20 @@ function renderDachExplorer(data) {
     }
 
     for (const item of filtered) {
-      const accentClass = item.coi_flag
-        ? 'has-coi'
-        : item.source_tier === 'Academic'
-          ? 'is-academic'
-          : 'is-independent';
-
       const badges = [
         makeBadge(item.source_tier, tierBadgeClass(item.source_tier)),
         item.coi_flag
-          ? makeBadge('Vendor / COI: true', 'badge badge-coi')
-          : makeBadge('COI: false', 'badge badge-independent'),
-        makeBadge(`Level ${item.level}`, 'badge badge-neutral'),
+          ? makeBadge(UI_COPY.vendorBadge, 'badge badge-coi')
+          : makeBadge(UI_COPY.independentSingleBadge, 'badge badge-independent'),
       ];
 
       const metaParts = [
-        `Axis: ${item.axis}`,
-        `Region: ${item.region}`,
-        `Year: ${item.year}`,
+        `${item.axis}`,
+        `${item.region}`,
+        `${item.year}`,
       ];
       if (item.sample_size !== null) {
-        metaParts.push(`Sample: n=${item.sample_size.toLocaleString('en-US')}`);
+        metaParts.push(`n = ${item.sample_size.toLocaleString('en-US')}`);
       }
 
       const cardChildren = [
@@ -988,15 +1049,15 @@ function renderDachExplorer(data) {
           el('div', { className: 'pill-row' }, badges),
         ]),
         el('h3', { className: 'finding-title' }, item.title),
-        el('p', { className: 'finding-body' }, item.metric_definition),
-        el('div', { className: 'finding-meta' }, metaParts.map((m) => el('span', {}, m))),
+        el('p', { className: 'finding-body' }, humanizeText(item.metric_definition)),
+        el('p', { className: 'finding-meta' }, metaParts.join(' · ')),
       ];
 
       if (item.coi_note) {
         cardChildren.push(
           el('p', { className: 'finding-meta' }, [
-            el('strong', {}, 'COI / Bias Note: '),
-            item.coi_note,
+            el('strong', {}, UI_COPY.sourceNoteLead),
+            humanizeText(item.coi_note),
           ]),
         );
       }
@@ -1009,7 +1070,9 @@ function renderDachExplorer(data) {
         ),
       );
 
-      listEl.appendChild(el('article', { className: `finding-card ${accentClass}` }, cardChildren));
+      listEl.appendChild(
+        el('article', { className: item.coi_flag ? 'finding-card has-coi' : 'finding-card' }, cardChildren),
+      );
     }
   }
 
@@ -1054,24 +1117,23 @@ function renderBenchmarkMatrix(data) {
 
       const badges = [];
       if (cell.is_null) {
-        badges.push(makeBadge('NULL — Unverified', 'badge badge-null'));
+        badges.push(makeBadge(UI_COPY.noPublicDataBadge, 'badge badge-null'));
       } else {
         badges.push(makeBadge(cell.source_tier, tierBadgeClass(cell.source_tier)));
         badges.push(
           cell.coi_flag
-            ? makeBadge('Vendor / COI: true', 'badge badge-coi')
-            : makeBadge('COI: false', 'badge badge-independent'),
+            ? makeBadge(UI_COPY.vendorBadge, 'badge badge-coi')
+            : makeBadge(UI_COPY.independentSingleBadge, 'badge badge-independent'),
         );
-        if (cell.level) badges.push(makeBadge(cell.level, 'badge badge-neutral'));
-      }
-      if (Array.isArray(cell.partial_null_metrics)) {
-        badges.push(makeBadge('Sub-metrics: NULL', 'badge badge-null'));
       }
 
       const cellNodes = [
-        el('div', {}, cell.summary),
+        el('div', {}, humanizeText(cell.summary)),
         el('div', { className: 'cell-badges' }, badges),
       ];
+      if (Array.isArray(cell.partial_null_metrics)) {
+        cellNodes.push(el('p', { className: 'finding-meta' }, UI_COPY.subMetricsMissing));
+      }
       if (Array.isArray(cell.urls) && cell.urls.length > 0) {
         cellNodes.push(
           el(
@@ -1114,11 +1176,11 @@ function renderExplicitGaps(data) {
     tbody.appendChild(
       el('tr', {}, [
         el('th', { scope: 'row' }, el('code', {}, gap.id)),
-        el('td', {}, gap.metric_definition),
+        el('td', {}, humanizeText(gap.metric_definition)),
         el('td', {}, gap.region),
         el('td', {}, gap.year),
-        el('td', { className: 'cell-null' }, makeBadge('NULL (unverified = pending)', 'badge badge-null')),
-        el('td', {}, gap.reason),
+        el('td', { className: 'cell-null' }, makeBadge(UI_COPY.noPublicDataBadge, 'badge badge-null')),
+        el('td', {}, humanizeText(gap.reason)),
       ]),
     );
   }
@@ -1130,19 +1192,22 @@ function renderGovernanceAndTraceability(data) {
 
   govGrid.appendChild(
     el('article', { className: 'gov-card' }, [
-      el('h3', {}, 'COI Transparency Map'),
-      el('ul', {}, data.governance.coi_map.map((line) => el('li', {}, line))),
+      el('h3', {}, 'Source independence disclosures'),
+      el('ul', {}, data.governance.coi_map.map((line) => el('li', {}, humanizeText(line)))),
     ]),
   );
 
   govGrid.appendChild(
     el('article', { className: 'gov-card' }, [
-      el('h3', {}, 'Adversarial LENS Review'),
+      el('h3', {}, 'Quality & methodology checks'),
       el(
         'ul',
         {},
         data.governance.lens_review.map((entry) =>
-          el('li', {}, [el('strong', {}, `${entry.role}: `), entry.requirement]),
+          el('li', {}, [
+            el('strong', {}, `${QUALITY_CHECK_LABELS[entry.role] ?? 'Editorial review'}: `),
+            humanizeText(entry.requirement),
+          ]),
         ),
       ),
     ]),
@@ -1150,20 +1215,20 @@ function renderGovernanceAndTraceability(data) {
 
   govGrid.appendChild(
     el('article', { className: 'gov-card' }, [
-      el('h3', {}, 'Steelman Editorial Pivot'),
-      el('p', { className: 'finding-body' }, data.governance.steelman_pivot),
+      el('h3', {}, 'Editorial scope'),
+      el('p', { className: 'finding-body' }, humanizeText(data.governance.steelman_pivot)),
     ]),
   );
 
   govGrid.appendChild(
     el('article', { className: 'gov-card' }, [
-      el('h3', {}, 'Pre-Mortem (30–60d Triggers)'),
+      el('h3', {}, 'Update & quality criteria'),
       el('ul', {}, [
         ...data.governance.premortem_30_60d.tune_triggers.map((t) =>
-          el('li', {}, [el('strong', {}, 'TUNE: '), t]),
+          el('li', {}, [el('strong', {}, 'Review trigger: '), humanizeText(t)]),
         ),
         ...data.governance.premortem_30_60d.kill_triggers.map((k) =>
-          el('li', {}, [el('strong', {}, 'KILL: '), k]),
+          el('li', {}, [el('strong', {}, 'Publication block: '), humanizeText(k)]),
         ),
       ]),
     ]),
@@ -1182,13 +1247,13 @@ function renderGovernanceAndTraceability(data) {
     tbody.appendChild(
       el('tr', {}, [
         el('td', {}, [
-          el('div', {}, [el('strong', {}, row.source_label), ' ', makeBadge(row.level, 'badge badge-neutral')]),
+          el('div', {}, el('strong', {}, row.source_label)),
           el('div', { className: 'finding-links' }, linkList),
         ]),
         el('td', {}, row.date),
         el('td', {}, row.version),
-        el('td', {}, row.method),
-        el('td', {}, row.scope_limits),
+        el('td', {}, humanizeText(row.method)),
+        el('td', {}, humanizeText(row.scope_limits)),
       ]),
     );
   }
@@ -1206,13 +1271,13 @@ async function loadObservatory() {
   try {
     const response = await fetch('./data/observatory.json', { cache: 'no-store' });
     if (!response.ok) {
-      throw new Error(`HTTP ${response.status} while loading ./data/observatory.json`);
+      throw new Error(`HTTP ${response.status}`);
     }
     const data = await response.json();
 
-    document.getElementById('obs-title').textContent = data.metadata.title;
-    document.getElementById('obs-subtitle').textContent = data.metadata.subtitle;
-    document.getElementById('as-of-label').textContent = `As of ${data.metadata.as_of} · ${data.metadata.provenance} · OKLCH Okabe-Ito WCAG 2.2 AA`;
+    const formattedDate = formatEditorialDate(data.metadata.as_of);
+    document.getElementById('as-of-label').textContent =
+      `Updated ${formattedDate} · Verified public sources · No paywalled copies · MIT open dataset`;
 
     renderKpisAndInsights(data);
     renderMaturityConceptMap(data);
@@ -1226,14 +1291,14 @@ async function loadObservatory() {
     renderGovernanceAndTraceability(data);
   } catch (error) {
     errBox.hidden = false;
-    const retryBtn = el('button', { type: 'button', className: 'btn btn-secondary' }, 'Retry loading dataset');
+    const retryBtn = el('button', { type: 'button', className: 'btn btn-secondary' }, UI_COPY.tryAgain);
     retryBtn.addEventListener('click', () => {
       loadObservatory();
     });
     errBox.replaceChildren(
-      el('strong', {}, 'Unable to load ./data/observatory.json: '),
-      `${error.message}. If opening directly via file://, serve locally with: `,
-      el('code', {}, 'python3 -m http.server 8080 --bind 127.0.0.1'),
+      el('strong', {}, UI_COPY.loadErrorTitle),
+      `${UI_COPY.loadErrorLocalHint}`,
+      el('code', {}, 'python3 -m http.server 8088 --bind 127.0.0.1'),
       el('span', { className: 'state-actions' }, [retryBtn]),
     );
   } finally {
@@ -1242,6 +1307,10 @@ async function loadObservatory() {
   }
 }
 
-initThemeToggle();
-initOfflineMonitor();
-loadObservatory();
+export { UI_COPY, humanizeText, formatEditorialDate };
+
+if (typeof document !== 'undefined') {
+  initThemeToggle();
+  initOfflineMonitor();
+  loadObservatory();
+}
