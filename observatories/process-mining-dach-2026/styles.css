@@ -310,63 +310,6 @@ summary:focus-visible,
   filter: brightness(1.06);
 }
 
-/* Loading skeleton & Offline/Empty/Error state helpers (6 UI States) */
-.skeleton-wrap {
-  padding: 1.5rem 0;
-}
-
-.skeleton-line {
-  height: 1.5rem;
-  border-radius: 8px;
-  background: var(--surface-alt);
-  border: 1px solid var(--border);
-  margin-bottom: 1rem;
-}
-
-.skeleton-title {
-  width: 48%;
-}
-
-.skeleton-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 1rem;
-}
-
-.skeleton-box {
-  height: 112px;
-  border-radius: var(--radius);
-  background: var(--surface-alt);
-  border: 1px solid var(--border);
-}
-
-.alert-offline {
-  background: var(--oi-academic-bg);
-  border-color: var(--oi-academic);
-  color: var(--text);
-  margin-top: 1rem;
-}
-
-.empty-state {
-  grid-column: 1 / -1;
-  background: var(--surface);
-  border: 1.5px dashed var(--border-strong);
-  border-radius: var(--radius);
-  padding: 1.5rem;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 1rem;
-}
-
-.state-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-left: 0.5rem;
-}
-
 .btn-secondary:hover,
 .btn-outline:hover,
 .btn-ghost:hover,
