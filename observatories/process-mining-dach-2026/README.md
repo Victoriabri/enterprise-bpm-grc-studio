@@ -17,8 +17,8 @@ Zero-dependency interactive web observatory and validated open-evidence dataset 
 ## Provenance & Editorial Guardrails
 
 - **Provenance:** `ORIGINAL_SYNTHESIS` — zero copied paywalled tables (Gartner / Forrester / Everest), zero PII, zero sanctioned geographies (`ru` / `mm`), zero private vault access.
-- **CSP-Ready & Portable:** Zero external CDNs, zero inline scripts (`unsafe-inline`), zero `innerHTML`/`eval` — ready to drop directly into static hosts (e.g. Cloudflare Pages / Astro `public/observatory/`).
-- **LENS Compliance:** `@DataScientist` (separated DSAG cohorts + `n` + `NULL`), `@BILead` (ERP proxy vs. direct adoption `NULL`), `@DataVizLead` (`Vendor/COI` badges, explicit `NULL` cells, Okabe-Ito WCAG 2.1 AA dual-theme).
+- **UI/UX Studio (`ui-ux-studio` v1.0.0) & OWASP ASVS 5.0 Ready:** OKLCH Okabe-Ito dual-theme tokens, WCAG 2.2 AA (`2.4.11` Focus Not Obscured, `2.5.8` Target Size `>= 24×24 CSS px`, `prefers-reduced-motion`), 6 explicit UI states (`default`, `loading`, `empty`, `error`, `offline`, `optimistic` + Undo), zero external CDNs, zero inline scripts/styles (`Strict CSP` + `Trusted Types` compatible).
+- **LENS Compliance:** `@DataScientist` (separated DSAG cohorts + `n` + `NULL`), `@BILead` (ERP proxy vs. direct adoption `NULL`), `@DataVizLead` (`Vendor/COI` badges, explicit `NULL` cells, OKLCH Okabe-Ito WCAG 2.2 AA dual-theme).
 
 ## Local Preview (0 Dependencies)
 

@@ -49,8 +49,20 @@
     </nav>
   </header>
 
-  <main id="main-content" class="container">
+  <main id="main-content" class="container" aria-busy="true">
+    <div id="offline-banner" class="alert alert-offline" role="status" aria-live="polite" hidden>
+      <strong>Offline mode detected:</strong> The local observatory remains fully interactive, while external primary-source links require an internet connection.
+    </div>
     <div id="load-error" class="alert alert-coi" role="alert" hidden></div>
+    <div id="loading-skeleton" class="skeleton-wrap" aria-label="Loading observatory data">
+      <div class="skeleton-line skeleton-title"></div>
+      <div class="skeleton-grid">
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+        <div class="skeleton-box"></div>
+      </div>
+    </div>
 
     <!-- Executive KPI Strip + Adoption Insights -->
     <section id="synthesis" class="section" aria-labelledby="synthesis-heading">
@@ -59,7 +71,7 @@
           <h2 id="synthesis-heading">Executive Synthesis · Making Sense of DACH Adoption</h2>
           <p class="section-lead">Distilling Pool A academic, legal, ERP proxy, and vendor-survey evidence into four practical takeaways — with every claim traced to its source and COI status.</p>
         </div>
-        <p class="section-meta" id="as-of-label">As of 2026-12-31 · Okabe-Ito WCAG 2.1 AA</p>
+        <p class="section-meta" id="as-of-label">As of 2026-12-31 · OKLCH Okabe-Ito · WCAG 2.2 AA</p>
       </div>
       <div class="kpi-grid" id="kpi-grid" aria-live="polite"></div>
       <div class="insights-grid" id="insights-grid"></div>
@@ -288,7 +300,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <p>Process Mining Adoption Observatory (DACH vs. Global, 2026) · <code>ORIGINAL_SYNTHESIS</code> · MIT License · Zero runtime dependencies.</p>
-      <p>Palette: Okabe-Ito WCAG 2.1 AA dual-theme · CSP-ready (0 inline scripts, 0 CDNs) · Validated via <code>npm run ci</code>.</p>
+      <p>Palette: OKLCH Okabe-Ito WCAG 2.2 AA dual-theme · Strict CSP &amp; Trusted Types ready (0 inline scripts/styles, 0 CDNs) · Validated via <code>npm run ci</code>.</p>
     </div>
   </footer>
 
