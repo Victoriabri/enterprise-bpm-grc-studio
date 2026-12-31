@@ -17,15 +17,15 @@ Zero-dependency interactive web observatory and validated open-evidence dataset 
 ## Provenance & Editorial Guardrails
 
 - **Provenance:** `ORIGINAL_SYNTHESIS` — zero copied paywalled tables (Gartner / Forrester / Everest), zero PII, zero sanctioned geographies (`ru` / `mm`), zero private vault access.
-- **UI/UX Studio (`ui-ux-studio` v1.0.0) & OWASP ASVS 5.0 Ready:** OKLCH Okabe-Ito dual-theme tokens, WCAG 2.2 AA (`2.4.11` Focus Not Obscured, `2.5.8` Target Size `>= 24×24 CSS px`, `prefers-reduced-motion`), 6 explicit UI states (`default`, `loading`, `empty`, `error`, `offline`, `optimistic` + Undo), zero external CDNs, zero inline scripts/styles (`Strict CSP` + `Trusted Types` compatible).
+- **UI/UX Studio (`ui-ux-studio` v1.2.0) & OWASP ASVS 5.0 Ready:** 3-layer editorial progressive disclosure (Executive Overview -> Visual Exploration -> Collapsible Methodology & Open Data), zero internal jargon leakage in external UI (verified by deterministic 0-deps denylist test), OKLCH Okabe-Ito dual-theme tokens, WCAG 2.2 AA (`2.4.11` Focus Not Obscured, `2.5.8` Target Size `>= 24×24 CSS px`, `prefers-reduced-motion`), 6 explicit UI states (`default`, `loading`, `empty`, `error`, `offline`, `optimistic` + Undo), zero external CDNs, zero inline scripts/styles (`Strict CSP` + `Trusted Types` compatible).
 - **LENS Compliance:** `@DataScientist` (separated DSAG cohorts + `n` + `NULL`), `@BILead` (ERP proxy vs. direct adoption `NULL`), `@DataVizLead` (`Vendor/COI` badges, explicit `NULL` cells, OKLCH Okabe-Ito WCAG 2.2 AA dual-theme).
 
 ## Local Preview (0 Dependencies)
 
 ```bash
 cd observatories/process-mining-dach-2026
-python3 -m http.server 8080 --bind 127.0.0.1
-# Open http://localhost:8080 (or via SSH tunnel: ssh -N -L 8080:127.0.0.1:8080 <host>)
+python3 -m http.server 8088 --bind 127.0.0.1
+# Open http://127.0.0.1:8088 (or via SSH tunnel: ssh -N -L 8088:127.0.0.1:8088 <host>)
 ```
 
 ## Deterministic Verification (`Gate #3a`)
