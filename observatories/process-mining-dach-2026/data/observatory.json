@@ -1,0 +1,607 @@
+{
+  "metadata": {
+    "id": "PM-DACH-2026-OBSERVATORY",
+    "title": "Process Mining DACH vs. Global — Structural, Academic & Regulatory Observatory (2026)",
+    "subtitle": "Open-evidence synthesis contrasting DACH (Germany, Austria, Switzerland) against USA, China, and Rest of Europe with explicit Vendor/COI badges and NULL data-gap accounting.",
+    "source_pool": "PM-DACH-2026-F1-RESEARCH",
+    "human_gate": "H2 Approved",
+    "provenance": "ORIGINAL_SYNTHESIS",
+    "provenance_guarantees": [
+      "Zero copied paywalled tables (Gartner / Forrester / Everest)",
+      "Zero PII",
+      "Zero sanctioned geographies (ru / mm)",
+      "Zero private vault access"
+    ],
+    "editorial_focus": "Structural, Academic & Regulatory Observatory DACH vs. Global with explicit Vendor/COI badges and explicit NULL cells",
+    "as_of": "2026-12-31",
+    "license": "MIT",
+    "language": "en"
+  },
+  "dach_findings": [
+    {
+      "id": "C01",
+      "axis": "Academia & Standards",
+      "title": "IEEE Task Force on Process Mining & ICPM 2024–2027",
+      "metric_definition": "IEEE Task Force on Process Mining (XES standard & Process Mining Manifesto) and ICPM conference calendar: 2024 (Copenhagen), 2025 (Montevideo), 2026 (Karlsruhe, Germany; Industry Days in Mar 2026), and 2027 (Rende, Italy).",
+      "region": "DACH (DE) / Global",
+      "year": "2024–2027",
+      "source_tier": "Academic",
+      "source_tier_note": null,
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://www.tf-pm.org/",
+        "https://icpmconference.org/"
+      ]
+    },
+    {
+      "id": "C02",
+      "axis": "Academia & Open-Source",
+      "title": "OCEL 2.0 Standard & PM4Py Ecosystem",
+      "metric_definition": "Open standard OCEL 2.0 (SQLite/JSON/XML support, many-to-many object relationships, evolving attributes) and open-source library PM4Py driven by RWTH Aachen (PADS, Prof. Wil van der Aalst) and Fraunhofer FIT; regional academic participation at TU Wien (AT).",
+      "region": "DACH (DE, AT) / Global",
+      "year": "2024–2026",
+      "source_tier": "Academic",
+      "source_tier_note": null,
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N3",
+      "sample_size": null,
+      "urls": [
+        "https://www.ocel-standard.org/",
+        "https://pm4py.fit.fraunhofer.de/"
+      ]
+    },
+    {
+      "id": "C03",
+      "axis": "Vendor Ecosystem",
+      "title": "German Vendor Headquarters & Platform Concentration",
+      "metric_definition": "Concentration of core Process Mining vendor headquarters/origins in Germany: Celonis (founded in Munich in 2011; co-HQ Munich/NYC), SAP Signavio (Walldorf/Berlin), Software AG / ARIS (Darmstadt), and MEHRWERK / mpmX (Karlsruhe, BI/Qlik + OCPM focus).",
+      "region": "DACH (DE)",
+      "year": "2025–2026",
+      "source_tier": "Vendor",
+      "source_tier_note": null,
+      "coi_flag": true,
+      "coi_note": "Vendor self-reported corporate footprint",
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://www.celonis.com/",
+        "https://www.sap.com/",
+        "https://www.mpmx.com/"
+      ]
+    },
+    {
+      "id": "C04",
+      "axis": "ERP Adoption (Proxy)",
+      "title": "DSAG Investment Report 2025 (Joint SAP Distribution)",
+      "metric_definition": "DSAG Investment Report 2025 (n=243; survey jointly distributed with SAP — sampling bias): SAP ERP/Business Suite usage 51%, S/4HANA On-Premises 42%, Private Cloud 33%, Public Cloud 13%; investment intent S/4HANA Cloud 68% and On-Premises 42%. ERP proxy only — not direct Process Mining adoption.",
+      "region": "DACH",
+      "year": "2025",
+      "source_tier": "Independent",
+      "source_tier_note": "Joint distribution with SAP (sampling bias)",
+      "coi_flag": true,
+      "coi_note": "Distribution bias via SAP — do not merge with DSAG 2026 as homogeneous series",
+      "level": "N2",
+      "sample_size": 243,
+      "urls": [
+        "https://www.dsag.de/"
+      ]
+    },
+    {
+      "id": "C05",
+      "axis": "ERP Adoption (Proxy)",
+      "title": "DSAG Investment Report 2026 (Independent Distribution)",
+      "metric_definition": "DSAG Investment Report 2026 (n=198 DACH member companies; Dec 2025–Jan 2026, independent DSAG distribution): S/4HANA On-Premises usage ~56% (42% plan high/medium investment), Private Cloud 17% usage (~22% investment intent), Public Cloud 5–6%; only 37% expect to complete S/4HANA migration before end of standard support at end of 2027. ERP proxy only.",
+      "region": "DACH",
+      "year": "2026",
+      "source_tier": "Independent",
+      "source_tier_note": "Independent DSAG member survey",
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N2",
+      "sample_size": 198,
+      "urls": [
+        "https://www.dsag.de/"
+      ]
+    },
+    {
+      "id": "C06",
+      "axis": "Industry & AI",
+      "title": "Celonis + Fraunhofer FIT Study on Enterprise AI Action-Value-Gap",
+      "metric_definition": "Joint study by Celonis + Fraunhofer FIT ('Intelligent, aber blind für Geschäftsprozesse', mid-2026): documents the 'Action-Value-Gap' in enterprise AI lacking a Process Intelligence / OCPM layer; combines qualitative executive interviews with survey data (>1,600 leaders).",
+      "region": "DACH / Global",
+      "year": "2026",
+      "source_tier": "Vendor",
+      "source_tier_note": "Academic + Vendor co-authorship",
+      "coi_flag": true,
+      "coi_note": "Vendor co-authored study",
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://idw-online.de/",
+        "https://www.celonis.com/"
+      ]
+    },
+    {
+      "id": "C07",
+      "axis": "Executive Survey",
+      "title": "Celonis Process Optimization Report (10 Countries, Excl. China)",
+      "metric_definition": "Celonis Process Optimization Report (n=1,649 executives at >$500M enterprises across 10 countries: US, UK, DE, FR, CH, AT, ES, JP, KR, AU — excludes China): 89% state AI needs real process context for ROI, 85% target becoming an 'agentic enterprise' within 3 years, 54% report departmental silos.",
+      "region": "Global (incl. DE, AT, CH, USA)",
+      "year": "2025–2026",
+      "source_tier": "Vendor",
+      "source_tier_note": null,
+      "coi_flag": true,
+      "coi_note": "Vendor-commissioned executive survey",
+      "level": "N2",
+      "sample_size": 1649,
+      "urls": [
+        "https://www.celonis.com/"
+      ]
+    },
+    {
+      "id": "C08",
+      "axis": "Regulation (DE)",
+      "title": "Germany — BetrVG § 87(1) Nr. 6 & GDPR Co-Determination",
+      "metric_definition": "Germany — BetrVG § 87 Abs. 1 Nr. 6: mandatory Betriebsrat (works council) co-determination for any technical system objectively capable of monitoring worker behavior or performance (applies to Process Mining on event logs containing User-IDs, even in PoCs with real data). Requires a Betriebsvereinbarung plus GDPR/DSGVO Art. 5, Art. 35 (DPIA/DSFA), and Art. 88.",
+      "region": "DACH (DE)",
+      "year": "in force 2026",
+      "source_tier": "Independent",
+      "source_tier_note": "Primary statute",
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://www.gesetze-im-internet.de/betrvg/__87.html"
+      ]
+    },
+    {
+      "id": "C09",
+      "axis": "Regulation (AT & CH)",
+      "title": "Austria ArbVG §§ 96/96a & Switzerland nDSG (SR 235.1)",
+      "metric_definition": "Austria — ArbVG §§ 96 and 96a: mandatory/substitutable Betriebsrat consent for automated employee data/evaluation systems. Switzerland — nDSG (SR 235.1), in force since 2023-09-01: transparency, data minimization, and personality protection equivalent to GDPR/DSGVO.",
+      "region": "DACH (AT, CH)",
+      "year": "2023–2026",
+      "source_tier": "Independent",
+      "source_tier_note": "Primary statutes",
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://www.ris.bka.gv.at/",
+        "https://www.fedlex.admin.ch/"
+      ]
+    },
+    {
+      "id": "C10",
+      "axis": "Regulation (EU AI Act)",
+      "title": "Regulation (EU) 2024/1689 — High-Risk Workplace Monitoring",
+      "metric_definition": "Regulation (EU) 2024/1689 (EU AI Act), Annex III point 4(b): classifies AI systems intended to monitor and evaluate worker performance/behavior as High-Risk; Art. 6(3) bars exemption whenever natural persons are profiled, and Art. 26(7) mandates informing workers and their representatives.",
+      "region": "DACH (DE, AT) / RoE (EU)",
+      "year": "2024–2026",
+      "source_tier": "Independent",
+      "source_tier_note": "Primary EU law",
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://eur-lex.europa.eu/eli/reg/2024/1689/oj"
+      ]
+    },
+    {
+      "id": "C11",
+      "axis": "Labor Demand (Qualitative)",
+      "title": "DACH Job Portal Taxonomy & Core Technical Stack",
+      "metric_definition": "Public signals across DACH job portals (StepStone, XING, Indeed, Arbeitsagentur) confirm maturity of internal roles (Process Mining Engineer, Process Intelligence Analyst, Value Engineer, Head of Process & Task Mining / CoE Lead) across banking, energy, insurance, automotive, and consulting; core stack: Celonis / SAP Signavio, SAP ECC/S/4HANA tables (BKPF, BSEG, VBFA, EKKO), SQL/Python/BI, and German B2/C1 for change roles.",
+      "region": "DACH (DE)",
+      "year": "2025–2026",
+      "source_tier": "Independent",
+      "source_tier_note": "Qualitative job-portal taxonomy",
+      "coi_flag": false,
+      "coi_note": null,
+      "level": "N2",
+      "sample_size": null,
+      "urls": [
+        "https://www.arbeitsagentur.de/",
+        "https://www.xing.com/",
+        "https://de.indeed.com/"
+      ]
+    }
+  ],
+  "dsag_erp_proxy": {
+    "non_homogeneous_series": true,
+    "methodology_warning": "DSAG 2025 (n=243, jointly distributed with SAP) and DSAG 2026 (n=198, independent DSAG member survey) MUST NOT be plotted as a continuous time series or interpreted as direct Process Mining adoption. Both are SAP ERP/S/4HANA migration proxies only.",
+    "cohorts": [
+      {
+        "id": "DSAG-2025",
+        "finding_ref": "C04",
+        "label": "DSAG Investment Report 2025",
+        "year": 2025,
+        "sample_size": 243,
+        "distribution": "Joint distribution with SAP (sampling bias)",
+        "source_tier": "Independent",
+        "coi_flag": true,
+        "url": "https://www.dsag.de/",
+        "metrics": [
+          { "label": "SAP ERP / Business Suite usage", "value_pct": 51, "display": "51%", "category": "usage" },
+          { "label": "S/4HANA On-Premises usage", "value_pct": 42, "display": "42%", "category": "usage" },
+          { "label": "S/4HANA Private Cloud usage", "value_pct": 33, "display": "33%", "category": "usage" },
+          { "label": "S/4HANA Public Cloud usage", "value_pct": 13, "display": "13%", "category": "usage" },
+          { "label": "S/4HANA Cloud investment intent", "value_pct": 68, "display": "68%", "category": "intent" },
+          { "label": "S/4HANA On-Premises investment intent", "value_pct": 42, "display": "42%", "category": "intent" }
+        ]
+      },
+      {
+        "id": "DSAG-2026",
+        "finding_ref": "C05",
+        "label": "DSAG Investment Report 2026",
+        "year": 2026,
+        "sample_size": 198,
+        "distribution": "Independent DSAG distribution (Dec 2025–Jan 2026)",
+        "source_tier": "Independent",
+        "coi_flag": false,
+        "url": "https://www.dsag.de/",
+        "metrics": [
+          { "label": "S/4HANA On-Premises usage", "value_pct": 56, "display": "~56%", "approx": true, "category": "usage" },
+          { "label": "S/4HANA On-Premises high/medium investment plan", "value_pct": 42, "display": "42%", "category": "intent" },
+          { "label": "S/4HANA Private Cloud usage", "value_pct": 17, "display": "17%", "category": "usage" },
+          { "label": "S/4HANA Private Cloud investment intent", "value_pct": 22, "display": "~22%", "approx": true, "category": "intent" },
+          { "label": "S/4HANA Public Cloud usage", "value_pct": 5.5, "display": "5–6%", "range_pct": [5, 6], "category": "usage" },
+          { "label": "Expect migration complete before end-2027 standard support", "value_pct": 37, "display": "37%", "category": "readiness" }
+        ]
+      }
+    ]
+  },
+  "global_benchmarks": [
+    {
+      "axis_id": "B1",
+      "axis": "1. Academic Ecosystem & Standards",
+      "regions": {
+        "DACH": {
+          "region_label": "DACH (DE, AT, CH)",
+          "summary": "RWTH Aachen (PADS, Wil van der Aalst), Fraunhofer FIT (OCEL 2.0, PM4Py), TU Wien; host of ICPM 2026 (Karlsruhe).",
+          "source_tier": "Academic",
+          "coi_flag": false,
+          "level": "N3",
+          "is_null": false,
+          "urls": ["https://www.ocel-standard.org/", "https://icpmconference.org/"]
+        },
+        "USA": {
+          "region_label": "USA (US)",
+          "summary": "Distributed CS/IS academic presence with corporate adoption focus; lower concentration of foundational Process Mining standards compared with the NL–DE axis.",
+          "source_tier": "Academic",
+          "coi_flag": false,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.tf-pm.org/"]
+        },
+        "China": {
+          "region_label": "China (CN)",
+          "summary": "Tsinghua University (School of Software, Prof. Lijie Wen) leads research in Process Mining, process big data, and Industry 4.0 with active ICPM participation.",
+          "source_tier": "Academic",
+          "coi_flag": false,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.tsinghua.edu.cn/"]
+        },
+        "RoE": {
+          "region_label": "Rest of Europe (NL, EE, FR, UK, IT)",
+          "summary": "TU Eindhoven (NL), University of Tartu (EE); Process Mining Camp community (NL / Marseille, FR); ICPM 2024 (DK) and ICPM 2027 (IT).",
+          "source_tier": "Academic / Vendor",
+          "coi_flag": true,
+          "coi_note": "Mixed academic institutions and vendor-hosted Process Mining Camp",
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.tue.nl/", "https://processminingcamp.com/"]
+        }
+      }
+    },
+    {
+      "axis_id": "B2",
+      "axis": "2. Vendors & Platforms",
+      "regions": {
+        "DACH": {
+          "region_label": "DACH (DE, AT, CH)",
+          "summary": "Celonis (Munich), SAP Signavio (Walldorf/Berlin), Software AG ARIS (Darmstadt), MEHRWERK mpmX (Karlsruhe). Strong focus on SAP S/4HANA migration and OCPM.",
+          "source_tier": "Vendor",
+          "coi_flag": true,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.celonis.com/", "https://www.sap.com/", "https://www.mpmx.com/"]
+        },
+        "USA": {
+          "region_label": "USA (US)",
+          "summary": "Suite consolidation + Agentic AI: UiPath, Microsoft Power Automate Process Mining, IBM Process Mining, ServiceNow, Salesforce (closed Apromore acquisition on 2025-11-03 for Agentforce) + Celonis co-HQ in NYC.",
+          "source_tier": "Vendor",
+          "coi_flag": true,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.salesforce.com/", "https://apromore.com/"]
+        },
+        "China": {
+          "region_label": "China (CN)",
+          "summary": "Hybrid landscape: Celonis/SAP Signavio in multinationals (subject to local/on-prem deployments) plus local vendors such as Proxverse reported in trade press.",
+          "source_tier": "Vendor",
+          "coi_flag": true,
+          "level": "N1–N2",
+          "is_null": false,
+          "urls": ["https://www.processexcellencenetwork.com/"]
+        },
+        "RoE": {
+          "region_label": "Rest of Europe (NL, EE, FR, UK, IT)",
+          "summary": "Fluxicon / Disco (NL), academic roots of Apromore (EE / Melbourne, now owned by Salesforce).",
+          "source_tier": "Vendor",
+          "coi_flag": true,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://fluxicon.com/", "https://apromore.com/"]
+        }
+      }
+    },
+    {
+      "axis_id": "B3",
+      "axis": "3. Labor & Data Regulation",
+      "regions": {
+        "DACH": {
+          "region_label": "DACH (DE, AT, CH)",
+          "summary": "GDPR/DSGVO + binding works-council co-determination (BetrVG § 87(1) Nr. 6 DE, ArbVG §§ 96/96a AT) + nDSG (CH) + EU AI Act Annex III 4(b) (DE/AT).",
+          "source_tier": "Independent",
+          "coi_flag": false,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.gesetze-im-internet.de/betrvg/__87.html", "https://eur-lex.europa.eu/eli/reg/2024/1689/oj"]
+        },
+        "USA": {
+          "region_label": "USA (US)",
+          "summary": "No federal equivalent to Betriebsrat; ECPA (1986) permits monitoring on corporate systems for business purpose/notice; California CPRA removes HR exemption requiring notice/minimization; NLRA protects concerted activity.",
+          "source_tier": "Independent",
+          "coi_flag": false,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://www.ojp.gov/", "https://iapp.org/"]
+        },
+        "China": {
+          "region_label": "China (CN)",
+          "summary": "PIPL (Personal Information Protection Law) and DSL (Data Security Law) impose strict controls on operational event logs, consent, and cross-border transfers.",
+          "source_tier": "Independent",
+          "coi_flag": false,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://iapp.org/"]
+        },
+        "RoE": {
+          "region_label": "Rest of Europe (NL, EE, FR, UK, IT)",
+          "summary": "GDPR + EU AI Act (EU) Annex III 4(b) High-Risk classification; national workplace co-determination varies by member state.",
+          "source_tier": "Independent",
+          "coi_flag": false,
+          "level": "N2",
+          "is_null": false,
+          "urls": ["https://eur-lex.europa.eu/eli/reg/2024/1689/oj"]
+        }
+      }
+    },
+    {
+      "axis_id": "B4",
+      "axis": "4. Open Adoption / Market Metrics",
+      "regions": {
+        "DACH": {
+          "region_label": "DACH (DE, AT, CH)",
+          "summary": "Auditable ERP proxy (DSAG 2025/2026) + vendor surveys (Celonis/Fraunhofer). Direct country-level Process Mining adoption % and vendor market share = NULL.",
+          "source_tier": "Independent / Vendor",
+          "coi_flag": true,
+          "level": "N2",
+          "is_null": false,
+          "partial_null_metrics": ["Direct country adoption %", "Vendor market share %"],
+          "urls": ["https://www.dsag.de/", "https://www.celonis.com/"]
+        },
+        "USA": {
+          "region_label": "USA (US)",
+          "summary": "Global vendor surveys include USA (Celonis n=1,649; Deloitte global 51% active / 48% enterprise-wide, coi_flag: true). Open market size and vendor market share = NULL.",
+          "source_tier": "Vendor",
+          "coi_flag": true,
+          "level": "N2",
+          "is_null": false,
+          "partial_null_metrics": ["Open market size (USD)", "Vendor market share %"],
+          "urls": ["https://www.celonis.com/"]
+        },
+        "China": {
+          "region_label": "China (CN)",
+          "summary": "NULL (unverified): no open verifiable surveys with auditable methodology exist for adoption rate (%) or market size; cited commercial reports are paywalled.",
+          "source_tier": null,
+          "coi_flag": null,
+          "level": null,
+          "is_null": true,
+          "urls": []
+        },
+        "RoE": {
+          "region_label": "Rest of Europe (NL, EE, FR, UK, IT)",
+          "summary": "Global surveys aggregate UK/FR/ES without open country-disaggregated series or verifiable vendor market shares (NULL).",
+          "source_tier": null,
+          "coi_flag": null,
+          "level": null,
+          "is_null": true,
+          "urls": []
+        }
+      }
+    }
+  ],
+  "explicit_gaps": [
+    {
+      "id": "N01",
+      "metric_definition": "Verifiable enterprise adoption rate (%) and market size (USD/EUR) of Process Mining in China.",
+      "region": "CN",
+      "year": "2024–2026",
+      "source_tier": null,
+      "coi_flag": null,
+      "url": null,
+      "value": null,
+      "status": "NULL",
+      "reason": "Cited reports (Data Bridge, QKS, Gartner, MarketsandMarkets) are paywalled or lack reproducible open methodology."
+    },
+    {
+      "id": "N02",
+      "metric_definition": "Exact vendor market share (%) across Celonis vs. SAP Signavio vs. Microsoft vs. UiPath vs. ARIS.",
+      "region": "DACH / USA / CN / RoE",
+      "year": "2025–2026",
+      "source_tier": null,
+      "coi_flag": null,
+      "url": null,
+      "value": null,
+      "status": "NULL",
+      "reason": "Proprietary paywalled data (Gartner MQ / Forrester Wave / Everest PEAK); copying or imputing is strictly prohibited."
+    },
+    {
+      "id": "N03",
+      "metric_definition": "Public auditable time series of job vacancy volume and official median salary for 'Process Mining Engineer/Analyst' in DACH.",
+      "region": "DACH",
+      "year": "2025–2026",
+      "source_tier": null,
+      "coi_flag": null,
+      "url": null,
+      "value": null,
+      "status": "NULL",
+      "reason": "Qualitative signals exist on StepStone/XING/Indeed, but no official sub-occupation statistics; secondary salary ranges (60k–95k EUR) remain N1 / unverified."
+    },
+    {
+      "id": "N04",
+      "metric_definition": "Country-disaggregated enterprise Process Mining adoption rate (DE vs. AT vs. CH or RoE countries) using independent 2025–2026 methodology.",
+      "region": "DACH / RoE",
+      "year": "2025–2026",
+      "source_tier": null,
+      "coi_flag": null,
+      "url": null,
+      "value": null,
+      "status": "NULL",
+      "reason": "Deloitte reports global aggregates (coi_flag: true) without open country breakdowns; DSAG measures S/4HANA (ERP proxy), not direct Process Mining adoption."
+    }
+  ],
+  "traceability": [
+    {
+      "source_label": "IEEE TFPM & ICPM Official Sites",
+      "urls": ["https://www.tf-pm.org/", "https://icpmconference.org/"],
+      "level": "N2",
+      "date": "2026-12-31",
+      "version": "Official sites 2024–2027",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "IEEE TFPM governance, XES standard, and ICPM 2024–2027 venues. No commercial metrics."
+    },
+    {
+      "source_label": "OCEL 2.0 & PM4Py Official Documentation",
+      "urls": ["https://www.ocel-standard.org/", "https://pm4py.fit.fraunhofer.de/"],
+      "level": "N3",
+      "date": "2026-12-31",
+      "version": "OCEL 2.0 / PM4Py official docs",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "OCEL 2.0 technical specification and PM4Py support (RWTH Aachen / Fraunhofer FIT). Real-world enterprise adoption = unverified."
+    },
+    {
+      "source_label": "DSAG Investitionsreport 2025 & 2026",
+      "urls": ["https://www.dsag.de/"],
+      "level": "N2",
+      "date": "2025–2026",
+      "version": "DSAG 2025 (n=243) & 2026 (n=198)",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "SAP ECC vs. S/4HANA context proxy in DACH. 2025 had sampling bias from joint SAP distribution."
+    },
+    {
+      "source_label": "Celonis Process Optimization Report + Celonis/Fraunhofer FIT Study",
+      "urls": ["https://idw-online.de/", "https://www.celonis.com/"],
+      "level": "N2",
+      "date": "2025–2026",
+      "version": "Report (n=1,649) + Joint Study (2026)",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Executive perception at >$500M enterprises across 10 countries (excludes China). High COI (coi_flag: true)."
+    },
+    {
+      "source_label": "Germany BetrVG § 87",
+      "urls": ["https://www.gesetze-im-internet.de/betrvg/__87.html"],
+      "level": "N2",
+      "date": "2026-12-31",
+      "version": "BetrVG § 87 in force",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Primary German statutory text on works council co-determination for technical monitoring."
+    },
+    {
+      "source_label": "Austria ArbVG §§ 96/96a & Switzerland nDSG SR 235.1",
+      "urls": ["https://www.ris.bka.gv.at/", "https://www.fedlex.admin.ch/"],
+      "level": "N2",
+      "date": "2023–2026",
+      "version": "ArbVG §§ 96/96a (AT); nDSG SR 235.1 (CH)",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Primary statutory frameworks for Austria and Switzerland."
+    },
+    {
+      "source_label": "EU AI Act — Regulation (EU) 2024/1689",
+      "urls": ["https://eur-lex.europa.eu/eli/reg/2024/1689/oj"],
+      "level": "N2",
+      "date": "2024–2026",
+      "version": "Regulation (EU) 2024/1689",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Annex III point 4(b), Art. 6(3), and Art. 26(7) governing high-risk workplace monitoring."
+    },
+    {
+      "source_label": "Salesforce Acquisition of Apromore",
+      "urls": ["https://www.salesforce.com/", "https://apromore.com/"],
+      "level": "N2",
+      "date": "2025-11-03",
+      "version": "Acquisition closing notice",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Consolidation of Apromore into Salesforce / Agentforce."
+    },
+    {
+      "source_label": "Tsinghua University (Prof. Lijie Wen) & Trade Press",
+      "urls": ["https://www.tsinghua.edu.cn/", "https://www.processexcellencenetwork.com/"],
+      "level": "N2 / N1",
+      "date": "2024–2026",
+      "version": "Academic profile & industry press",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Tsinghua academic leadership and Proxverse mention; does not quantify China market size (NULL)."
+    },
+    {
+      "source_label": "US ECPA & California CPRA Legal References",
+      "urls": ["https://www.ojp.gov/", "https://iapp.org/"],
+      "level": "N2",
+      "date": "2026-12-31",
+      "version": "ECPA (1986) / CPRA references",
+      "method": "RO Web Search (Pool A)",
+      "scope_limits": "Regulatory asymmetry comparison: USA vs. DACH."
+    }
+  ],
+  "governance": {
+    "coi_map": [
+      "Celonis, SAP Signavio, Salesforce/Apromore, Fluxicon, and Deloitte/PwC are explicitly flagged with coi_flag: true.",
+      "DSAG 2025 (n=243) carries SAP joint-distribution bias (coi_flag: true), corrected in DSAG 2026 (n=198, independent DSAG distribution, coi_flag: false)."
+    ],
+    "lens_review": [
+      {
+        "role": "@DataScientist",
+        "requirement": "Never merge DSAG 2025 and DSAG 2026 into a homogeneous series; always display sample sizes (n) and explicit NULLs."
+      },
+      {
+        "role": "@BILead",
+        "requirement": "Strictly separate ERP migration proxies (DSAG S/4HANA) from direct Process Mining adoption (NULL by country)."
+      },
+      {
+        "role": "@DataVizLead",
+        "requirement": "Enforce explicit Vendor/COI badges, explicit NULL cells with zero fabricated bars, and Okabe-Ito WCAG 2.1 AA dual-theme palette."
+      }
+    ],
+    "steelman_pivot": "Pivoted from commercial 'market sizing' (unverifiable without paywalled analyst tables) to an auditable Structural, Academic & Regulatory Observatory contrasting DACH vs. Global.",
+    "premortem_30_60d": {
+      "tune_triggers": [
+        "Updated EU AI Act Annex III 4(b) regulatory guidance on workplace monitoring.",
+        "Further major Process Mining / Agentic AI M&A consolidation."
+      ],
+      "kill_triggers": [
+        "Any non-NULL finding or metric enters the dataset without a valid https:// URL.",
+        "Any non-NULL finding or metric enters the dataset without an explicit boolean coi_flag."
+      ]
+    }
+  }
+}
