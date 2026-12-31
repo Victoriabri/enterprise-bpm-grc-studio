@@ -25,7 +25,7 @@
       "insight": "Germany concentrates foundational standards (RWTH Aachen, Fraunhofer FIT, OCEL 2.0, PM4Py, ICPM 2026 in Karlsruhe) and flagship vendors (Celonis, SAP Signavio, ARIS, mpmX). Yet adoption is never purely technical: any event log containing User-IDs triggers mandatory Betriebsrat co-determination (BetrVG § 87(1) Nr. 6 in DE; ArbVG §§ 96/96a in AT) plus EU AI Act Annex III 4(b) High-Risk rules — even during a PoC with real data.",
       "implication": "Successful DACH teams design pseudonymization, aggregate-level analytics, and a Betriebsvereinbarung on Day 1 rather than treating governance as an afterthought.",
       "evidence_refs": ["C01", "C02", "C03", "C08", "C09", "C10"],
-      "coi_flag": false
+      "coi_flag": true
     },
     {
       "id": "I02",
@@ -33,7 +33,7 @@
       "title": "ERP migration urgency drives demand — but S/4HANA is a proxy, not direct PM adoption",
       "insight": "In DSAG's independent 2026 member survey (n=198), ~56% run S/4HANA On-Premises, only 17% Private Cloud and 5–6% Public Cloud, and just 37% expect to complete migration before end-2027 standard support. Process Mining is heavily positioned as an X-ray for SAP ECC tables (BKPF, BSEG, VBFA, EKKO) prior to and during migration.",
       "implication": "Treat DSAG numbers as an auditable ERP modernization proxy only; country-level direct Process Mining adoption rates remain explicitly NULL (N04).",
-      "evidence_refs": ["C04", "C05", "C11", "N04"],
+      "evidence_refs": ["C05", "C11", "N04"],
       "coi_flag": false
     },
     {
@@ -178,7 +178,7 @@
         "Use Process Mining to map real ECC variants before S/4HANA redesign instead of migrating broken processes."
       ],
       "evidence_refs": ["C03", "C05", "C08", "C09", "C11"],
-      "coi_flag": false
+      "coi_flag": true
     },
     {
       "id": "SC2",

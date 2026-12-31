@@ -22,7 +22,6 @@ function el(tag, attrs = {}, children = []) {
       key === 'target' ||
       key === 'rel' ||
       key === 'type' ||
-      key === 'style' ||
       key === 'tabindex'
     ) {
       node.setAttribute(key, String(value));
@@ -100,6 +99,17 @@ function safeStorageSet(key, value) {
   } catch {
     // Ignore storage quota/SecurityError in sandboxed or strict privacy contexts.
   }
+}
+
+function initOfflineMonitor() {
+  const banner = document.getElementById('offline-banner');
+  if (!banner) return;
+  const sync = () => {
+    banner.hidden = navigator.onLine !== false;
+  };
+  sync();
+  window.addEventListener('online', sync);
+  window.addEventListener('offline', sync);
 }
 
 function initThemeToggle() {
@@ -643,6 +653,16 @@ function renderAsymmetryMap(data) {
           'aria-label': `${reg} ${axis.label}: ${cell.tier}`,
         });
 
+        // WCAG 2.2 AA 2.5.8 Target Size (>= 24x24 CSS px hit area)
+        g.appendChild(
+          svgEl('circle', {
+            cx,
+            cy,
+            r: '15',
+            fill: 'transparent',
+          }),
+        );
+
         if (isSel) {
           g.appendChild(
             svgEl('circle', {
@@ -734,20 +754,32 @@ function renderDsagProxy(data) {
         visibleMetrics.length === 0
           ? [el('p', { className: 'cohort-sub' }, 'Not measured in this cohort (explicitly omitted — zero imputed bars).')]
           : visibleMetrics.map((m) => {
-              const barClass =
+              const barFill =
                 m.category === 'intent'
-                  ? 'bar-fill bar-intent'
+                  ? 'var(--oi-bar-intent)'
                   : m.category === 'readiness'
-                    ? 'bar-fill bar-readiness'
-                    : 'bar-fill bar-usage';
+                    ? 'var(--oi-bar-readiness)'
+                    : 'var(--oi-bar-usage)';
+              const pct = Math.min(100, Math.max(0, m.value_pct));
+              const barSvg = svgEl(
+                'svg',
+                {
+                  viewBox: '0 0 100 6',
+                  preserveAspectRatio: 'none',
+                  role: 'img',
+                  'aria-label': `${m.label}: ${m.display}`,
+                },
+                [
+                  svgEl('rect', { x: '0', y: '0', width: '100', height: '6', rx: '3', fill: 'var(--surface-alt)' }),
+                  svgEl('rect', { x: '0', y: '0', width: String(pct), height: '6', rx: '3', fill: barFill }),
+                ],
+              );
               return el('div', { className: 'bar-row' }, [
                 el('div', { className: 'bar-row-head' }, [
                   el('span', {}, m.label),
                   el('strong', {}, m.display),
                 ]),
-                el('div', { className: 'bar-track', role: 'img', 'aria-label': `${m.label}: ${m.display}` }, [
-                  el('div', { className: barClass, style: `width: ${Math.min(100, Math.max(0, m.value_pct))}%` }),
-                ]),
+                el('div', { className: 'bar-track' }, [barSvg]),
               ]);
             });
 
@@ -864,6 +896,21 @@ function renderDachExplorer(data) {
     axisSelect.appendChild(el('option', { value: axis }, axis));
   }
 
+  let currentState = { axis: 'ALL', tier: 'ALL', coi: 'ALL', search: '' };
+  let previousState = null;
+
+  function applyFilterState(next, recordUndo = true) {
+    if (recordUndo) {
+      previousState = { ...currentState };
+    }
+    currentState = { ...next };
+    axisSelect.value = currentState.axis;
+    tierSelect.value = currentState.tier;
+    coiSelect.value = currentState.coi;
+    searchInput.value = currentState.search;
+    render();
+  }
+
   function render() {
     const axisVal = axisSelect.value;
     const tierVal = tierSelect.value;
@@ -881,12 +928,32 @@ function renderDachExplorer(data) {
       return true;
     });
 
-    countEl.textContent = `Showing ${filtered.length} of ${data.dach_findings.length} findings`;
+    const countChildren = [`Showing ${filtered.length} of ${data.dach_findings.length} findings`];
+    if (previousState) {
+      const undoBtn = el('button', { type: 'button', className: 'btn btn-secondary' }, 'Undo filter');
+      undoBtn.addEventListener('click', () => {
+        const target = previousState;
+        previousState = null;
+        applyFilterState(target, false);
+      });
+      countChildren.push(el('span', { className: 'state-actions' }, [undoBtn]));
+    }
+    countEl.replaceChildren(...countChildren);
     listEl.replaceChildren();
 
     if (filtered.length === 0) {
+      const resetCta = el('button', { type: 'button', className: 'btn btn-secondary' }, 'Reset all filters');
+      resetCta.addEventListener('click', () => {
+        applyFilterState({ axis: 'ALL', tier: 'ALL', coi: 'ALL', search: '' }, true);
+      });
       listEl.appendChild(
-        el('p', { className: 'alert' }, 'No findings match the active filter combination.'),
+        el('div', { className: 'empty-state', role: 'status' }, [
+          el('div', {}, [
+            el('strong', {}, 'No findings match the active filters. '),
+            'Clear one or more filters to view the full DACH catalog (C01–C11).',
+          ]),
+          resetCta,
+        ]),
       );
       return;
     }
@@ -946,16 +1013,24 @@ function renderDachExplorer(data) {
     }
   }
 
-  axisSelect.addEventListener('change', render);
-  tierSelect.addEventListener('change', render);
-  coiSelect.addEventListener('change', render);
-  searchInput.addEventListener('input', render);
+  const onFilterChange = () => {
+    applyFilterState(
+      {
+        axis: axisSelect.value,
+        tier: tierSelect.value,
+        coi: coiSelect.value,
+        search: searchInput.value,
+      },
+      true,
+    );
+  };
+
+  axisSelect.addEventListener('change', onFilterChange);
+  tierSelect.addEventListener('change', onFilterChange);
+  coiSelect.addEventListener('change', onFilterChange);
+  searchInput.addEventListener('input', onFilterChange);
   resetBtn.addEventListener('click', () => {
-    axisSelect.value = 'ALL';
-    tierSelect.value = 'ALL';
-    coiSelect.value = 'ALL';
-    searchInput.value = '';
-    render();
+    applyFilterState({ axis: 'ALL', tier: 'ALL', coi: 'ALL', search: '' }, true);
   });
 
   render();
@@ -1119,9 +1194,14 @@ function renderGovernanceAndTraceability(data) {
   }
 }
 
-async function boot() {
-  initThemeToggle();
+async function loadObservatory() {
+  const mainEl = document.getElementById('main-content');
+  const skeleton = document.getElementById('loading-skeleton');
   const errBox = document.getElementById('load-error');
+
+  mainEl.setAttribute('aria-busy', 'true');
+  errBox.hidden = true;
+  if (skeleton) skeleton.hidden = false;
 
   try {
     const response = await fetch('./data/observatory.json', { cache: 'no-store' });
@@ -1132,7 +1212,7 @@ async function boot() {
 
     document.getElementById('obs-title').textContent = data.metadata.title;
     document.getElementById('obs-subtitle').textContent = data.metadata.subtitle;
-    document.getElementById('as-of-label').textContent = `As of ${data.metadata.as_of} · ${data.metadata.provenance} · Okabe-Ito WCAG 2.1 AA`;
+    document.getElementById('as-of-label').textContent = `As of ${data.metadata.as_of} · ${data.metadata.provenance} · OKLCH Okabe-Ito WCAG 2.2 AA`;
 
     renderKpisAndInsights(data);
     renderMaturityConceptMap(data);
@@ -1146,13 +1226,22 @@ async function boot() {
     renderGovernanceAndTraceability(data);
   } catch (error) {
     errBox.hidden = false;
+    const retryBtn = el('button', { type: 'button', className: 'btn btn-secondary' }, 'Retry loading dataset');
+    retryBtn.addEventListener('click', () => {
+      loadObservatory();
+    });
     errBox.replaceChildren(
       el('strong', {}, 'Unable to load ./data/observatory.json: '),
       `${error.message}. If opening directly via file://, serve locally with: `,
       el('code', {}, 'python3 -m http.server 8080 --bind 127.0.0.1'),
-      ' inside this directory.',
+      el('span', { className: 'state-actions' }, [retryBtn]),
     );
+  } finally {
+    if (skeleton) skeleton.hidden = true;
+    mainEl.setAttribute('aria-busy', 'false');
   }
 }
 
-boot();
+initThemeToggle();
+initOfflineMonitor();
+loadObservatory();

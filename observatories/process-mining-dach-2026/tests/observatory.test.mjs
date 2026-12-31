@@ -75,14 +75,18 @@ test('exported CSV files match canonical observatory.json byte-for-byte', () => 
   }
 });
 
-test('UI assets enforce 0-deps, safe DOM APIs (no innerHTML), and Okabe-Ito dual-theme tokens', () => {
+test('UI assets enforce 0-deps, Strict CSP (no inline style/innerHTML), WCAG 2.2 AA, and OKLCH tokens', () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const css = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
   const js = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8');
 
   assert.equal(/https?:\/\/cdn|unpkg\.com|jsdelivr\.net|fonts\.googleapis\.com/i.test(html), false, 'HTML must have zero external CDN dependencies');
   assert.equal(/\.innerHTML\b|document\.write\b|eval\s*\(/i.test(js), false, 'app.js must use safe DOM construction without innerHTML/eval');
-  assert.ok(css.includes('[data-theme="dark"]'), 'styles.css must define dark theme tokens');
+  assert.equal(/\bstyle\s*=/.test(html), false, 'HTML must have zero inline style attributes (Strict CSP style-src self)');
+  assert.equal(/style:\s*`width:/.test(js), false, 'app.js must not inject inline style attributes');
+  assert.ok(html.includes('id="offline-banner"') && html.includes('id="loading-skeleton"') && html.includes('id="load-error"'), 'HTML must define loading, error, and offline state containers');
+  assert.ok(css.includes('oklch(') && css.includes('[data-theme="dark"]'), 'styles.css must define OKLCH dual-theme tokens');
+  assert.ok(css.includes('scroll-padding-top') && css.includes('prefers-reduced-motion'), 'styles.css must enforce WCAG 2.2 AA 2.4.11 focus-not-obscured and reduced-motion');
   assert.ok(css.includes('--oi-academic') && css.includes('--oi-coi') && css.includes('--oi-null'), 'styles.css must define Okabe-Ito semantic tokens');
   assert.equal(isValidHttpsUrl('https://www.ocel-standard.org/'), true);
   assert.equal(isValidHttpsUrl('javascript:alert(1)'), false);
