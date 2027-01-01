@@ -18,9 +18,10 @@ concurrency:
 jobs:
   security:
     name: Weekly Gitleaks + Trivy FS
-    uses: Victoriabri/pudu-ci-workflows/.github/workflows/security-weekly.yml@4d073998766c41aef0da2edc71e7ab15fa99be46
+    uses: Victoriabri/pudu-ci-workflows/.github/workflows/security-weekly.yml@92e6dc2a341bfefeeb9fb9bb74c49f07b4716025
     with:
       run-gitleaks: true
       run-trivy: true
       run-npm-audit: false
       trivy-severity: "HIGH,CRITICAL"
+      python-requirements: "quant/requirements.txt"
